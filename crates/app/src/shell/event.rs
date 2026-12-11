@@ -166,6 +166,9 @@ pub enum Event {
     ToggleFreeGrid,
     /// Opens the "Changes" panel on this group.
     ShowChanges(ProjectId),
+    /// The "Changes" panel shows this worktree folder of the group's repository instead of the
+    /// group's folder (`None`: the group's folder again).
+    ViewWorktree(ProjectId, Option<String>),
     /// Command to forward to the agent.
     ToAgent(AgentCmd),
     /// The link to the agent closed: whatever it was asked and has not answered never will be.

@@ -699,6 +699,8 @@ pub struct Texts {
     pub no_terminal_here: &'static str,
     pub last_commit: fn(&str) -> String,
     pub go_to_terminal: &'static str,
+    /// Hover of a worktree's name in the strip: clicking it shows its changes.
+    pub show_worktree_changes: &'static str,
 
     // Worktree cleanup.
     pub cleanup_button: fn(usize) -> String,
@@ -1273,6 +1275,7 @@ pub const EN: Texts = Texts {
     no_terminal_here: "no terminal",
     last_commit: |age| format!("Last commit {age}"),
     go_to_terminal: "Go to this terminal",
+    show_worktree_changes: "Show the changes of this worktree",
 
     cleanup_button: |n| if n == 0 { "♻ Clean up".into() } else { format!("♻ {n} to clean up") },
     cleanup_button_hint: "Merged worktrees and branches that can go",
@@ -1842,6 +1845,7 @@ pub const FR: Texts = Texts {
     no_terminal_here: "aucun terminal",
     last_commit: |age| format!("Dernier commit {age}"),
     go_to_terminal: "Aller à ce terminal",
+    show_worktree_changes: "Voir les changements de ce worktree",
 
     cleanup_button: |n| if n == 0 { "♻ Nettoyer".into() } else { format!("♻ {n} à nettoyer") },
     cleanup_button_hint: "Worktrees et branches fusionnés qui peuvent partir",
