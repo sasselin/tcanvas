@@ -2,7 +2,8 @@
 //! each one. The agent lists them (`AgentEvent::Worktrees`, for every watched folder); this slice
 //! keeps the lists, tells which worktree each card's folder is in (`World::card_worktrees`, read
 //! by the card's branch badge) and draws a one-line strip under the toolbar when the open group's
-//! repository has more than its main checkout. The strip opens the cleanup window (`cleanup`),
+//! repository has more than its main checkout. Clicking a worktree's name there shows its changes
+//! in the changes panel (`Event::ViewWorktree`). The strip opens the cleanup window (`cleanup`),
 //! the only place that asks the agent to delete anything, always after a confirmation. The
 //! window follows the shown group (`World::space`): showing another one closes it. The
 //! new-worktree dialog (`create`) is also opened from the group's menus (`Event::NewWorktree`)
@@ -44,6 +45,17 @@ pub fn contains(root: &str, path: &str) -> bool {
 /// (`.claude/worktrees/x` inside the main checkout) wins. A bare entry has no files.
 pub fn worktree_of<'a>(cwd: &str, worktrees: impl IntoIterator<Item = &'a Worktree>) -> Option<&'a Worktree> {
     worktrees.into_iter().filter(|w| !w.bare && contains(&w.path, cwd)).max_by_key(|w| w.path.trim_end_matches('/').len())
+}
+
+fn same_path(a: &str, b: &str) -> bool {
+    a.trim_end_matches('/') == b.trim_end_matches('/')
+}
+
+/// What clicking a worktree's name in the strip shows in the changes panel: `None` for the
+/// worktree holding the group's folder (the panel's default), its folder otherwise.
+pub fn view_of(wt: &Worktree, list: &WorktreeList, group_cwd: Option<&str>) -> Option<String> {
+    let home = group_cwd.and_then(|cwd| worktree_of(cwd, &list.worktrees));
+    (home.map(|h| &h.path) != Some(&wt.path)).then(|| wt.path.clone())
 }
 
 /// Folder name of a worktree.
@@ -275,6 +287,12 @@ impl Worktrees {
                 if let Some(window) = self.cleanup.as_mut() {
                     window.handle(ev);
                 }
+                // The worktree shown in the changes panel is gone: back to the group's folder.
+                if let Some(viewed) = world.viewed_worktrees.get(&list.key)
+                    && !list.worktrees.iter().any(|w| !w.bare && same_path(&w.path, viewed))
+                {
+                    out.push(Event::ViewWorktree(list.key.clone(), None));
+                }
                 // Outside git (empty list) or for a group that no longer watches: forget it.
                 match world.project(&list.key).and_then(|p| p.cwd.clone()) {
                     Some(folder) if !list.worktrees.is_empty() => {
@@ -379,10 +397,16 @@ fn worktree_ui(ui: &mut Ui, world: &World, list: &WorktreeList, wt: &Worktree, e
     let base = list.default_branch.as_deref().unwrap_or_default();
     let name = if wt.main { t().main_checkout } else { folder_name(wt) };
     let hover = match wt.last_commit {
-        Some(time) => format!("{}\n{}", wt.path, (t().last_commit)(&age(unix_now(), time))),
-        None => wt.path.clone(),
+        Some(time) => format!("{}\n{}\n{}", wt.path, (t().last_commit)(&age(unix_now(), time)), t().show_worktree_changes),
+        None => format!("{}\n{}", wt.path, t().show_worktree_changes),
     };
-    ui.label(RichText::new(name).strong().color(theme::TEXT)).on_hover_text(hover);
+    let view = view_of(wt, list, world.project(&list.key).and_then(|p| p.cwd.as_deref()));
+    let shown = view.as_deref() == world.viewed_worktrees.get(&list.key).map(String::as_str);
+    let text = RichText::new(name).strong().color(if shown { theme::CARD_BG } else { theme::TEXT });
+    let button = egui::Button::selectable(shown, text).fill(if shown { theme::TEXT } else { Color32::TRANSPARENT });
+    if ui.add(button).on_hover_text(hover).clicked() {
+        events.push(Event::ViewWorktree(list.key.clone(), view));
+    }
     ui.label(RichText::new(format!("⎇ {}", wt.branch.as_deref().unwrap_or(t().detached_head))).color(theme::TEXT_DIM));
     if wt.dirty == Some(true) {
         ui.label(RichText::new("●").color(DIRTY)).on_hover_text(t().worktree_dirty_hint);
@@ -505,6 +529,30 @@ mod tests {
 
     fn list(key: &str, worktrees: Vec<Worktree>) -> WorktreeList {
         WorktreeList { key: key.into(), repo: Some("/home/me/shop".into()), default_branch: Some("main".into()), worktrees, merged_branches: vec![] }
+    }
+
+    #[test]
+    fn clicking_the_worktree_of_the_group_folder_shows_the_folder() {
+        let l = list("p", shop());
+        let [main, invoices, taxes] = [&l.worktrees[0], &l.worktrees[1], &l.worktrees[2]];
+        assert_eq!(view_of(main, &l, Some("/home/me/shop/src")), None);
+        assert_eq!(view_of(invoices, &l, Some("/home/me/shop/src")).as_deref(), Some("/home/me/shop/.claude/worktrees/invoices"));
+        // A group living in a linked worktree: the main checkout is the other one.
+        assert_eq!(view_of(taxes, &l, Some("/home/me/shop-taxes")), None);
+        assert_eq!(view_of(main, &l, Some("/home/me/shop-taxes")).as_deref(), Some("/home/me/shop"));
+    }
+
+    #[test]
+    fn a_viewed_worktree_that_goes_away_gives_the_panel_back_to_the_group_folder() {
+        let mut s = Worktrees::default();
+        let (mut w, _) = world_with_cards(&[]);
+        w.viewed_worktrees.insert("p".into(), "/home/me/shop-taxes".into());
+        let mut out = vec![];
+        s.handle(&Event::Agent(AgentEvent::Worktrees(list("p", shop()))), &mut w, &mut out);
+        assert!(out.is_empty(), "still there (trailing slash aside)");
+        let mut out = vec![];
+        s.handle(&Event::Agent(AgentEvent::Worktrees(list("p", shop()[..2].to_vec()))), &mut w, &mut out);
+        assert!(matches!(out.as_slice(), [Event::ViewWorktree(id, None)] if id == "p"));
     }
 
     #[test]

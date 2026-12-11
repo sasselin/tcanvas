@@ -215,6 +215,9 @@ pub struct World {
     pub file_activity: BTreeMap<ProjectId, u64>,
     /// Number of uncommitted files in each project's linked folder (Δ badge).
     pub change_counts: BTreeMap<ProjectId, usize>,
+    /// Worktree folder the "Changes" panel shows instead of the group's folder (kept by the
+    /// `changes` slice, picked in the worktrees strip).
+    pub viewed_worktrees: BTreeMap<ProjectId, String>,
     /// The git worktree each card's folder is in (kept by the `worktrees` slice).
     pub card_worktrees: BTreeMap<CardId, CardWorktree>,
     /// Groups whose folder is in a git repository (kept by the `worktrees` slice): they offer

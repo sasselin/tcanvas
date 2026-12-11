@@ -2251,6 +2251,58 @@ fn cards_stay_put_when_the_worktrees_strip_shows_or_hides() {
     assert!((on_screen(&h).min - before.min).length() < 0.5, "moved: {before:?} -> {:?}", on_screen(&h));
 }
 
+fn worktree_changes(key: &str, root: &str, branch: &str, file: &str) -> Event {
+    let AgentEvent::Changes(set) = changes(key, &[(file, tcanvas::shell::world::unix_now() - 60)]) else { unreachable!() };
+    Event::Agent(AgentEvent::Changes(protocol::ChangeSet { root: Some(root.into()), branch: Some(branch.into()), ..set }))
+}
+
+#[test]
+fn clicking_a_worktree_shows_its_changes() {
+    use tcanvas::features::changes::view_key;
+    let dir = temp_dir("worktrees-view");
+    let mut h = harness(&dir);
+    shop_group(&mut h);
+    h.state_mut().dispatch(vec![shop_worktrees("p-shop"), worktree_changes("p-shop", "/home/me/shop", "main", "front.rs")]);
+    steps(&mut h, 3);
+    assert!(!h.state().world.changes_open);
+
+    h.get_by_label("invoices").click();
+    steps(&mut h, 3);
+    assert!(h.state().world.changes_open, "the panel opens");
+    let path = "/home/me/shop/.claude/worktrees/invoices";
+    let key = view_key("p-shop", path);
+    assert!(h.state().agent_sent().contains(&protocol::AgentCmd::Watch { key: key.clone(), path: path.into() }), "the agent watches the worktree");
+    h.state_mut().dispatch(vec![worktree_changes(&key, path, "feat/invoices", "pdf.rs")]);
+    steps(&mut h, 3);
+    assert!(h.query_by_label(&format!("📁 {path}")).is_some());
+    assert_eq!(h.query_all_by_label("⎇ feat/invoices").count(), 2, "in the strip and the panel");
+    assert!(h.query_by_label("pdf.rs").is_some());
+    assert!(h.query_by_label("front.rs").is_none(), "not the main checkout's files");
+    assert!(h.state().agent_sent().contains(&protocol::AgentCmd::Diff { key: key.clone(), file: "pdf.rs".into() }));
+    // The group's Δ badge still counts its own folder.
+    assert_eq!(h.state().world.change_counts.get("p-shop"), Some(&1));
+
+    // The main checkout (it holds the group's folder) brings the group's folder back.
+    h.get_by_label("copie principale").click();
+    steps(&mut h, 3);
+    assert!(h.query_by_label("front.rs").is_some());
+    assert!(h.query_by_label("pdf.rs").is_none());
+    assert!(h.state().agent_sent().contains(&protocol::AgentCmd::Unwatch { key }), "the worktree is no longer watched");
+}
+
+#[test]
+fn the_worktree_hint_in_english() {
+    let dir = temp_dir("worktrees-view-en");
+    let mut h = harness_in(&dir, Lang::En);
+    shop_group(&mut h);
+    h.state_mut().dispatch(vec![shop_worktrees("p-shop")]);
+    steps(&mut h, 3);
+    let at = h.get_by_label("invoices").rect().center();
+    h.hover_at(at);
+    steps(&mut h, 60);
+    assert!(h.query_by_label_contains("Show the changes of this worktree").is_some());
+}
+
 #[test]
 fn relinking_the_same_folder_keeps_the_worktrees() {
     let dir = temp_dir("worktrees-relink");
