@@ -1,6 +1,8 @@
 //! Changes: modified files in the folder linked to the open group, and their diffs, live.
 //! The agent does the work (git in WSL); this slice keeps the list of watched folders
-//! up to date, shows the side panel and requests diffs.
+//! up to date, shows the side panel and requests diffs. A worktree of the group's repository
+//! picked in the worktrees strip (`World::viewed_worktrees`) is watched too, under its own key
+//! (`view_key`), and the panel shows it instead of the group's folder.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -98,21 +100,42 @@ fn exists(set: &ChangeSet, t: &Target) -> bool {
     }
 }
 
-/// Commands to send so the agent watches exactly the linked folders.
-pub fn reconcile(watched: &mut BTreeMap<ProjectId, String>, projects: &[Project]) -> Vec<AgentCmd> {
-    let wanted: BTreeMap<&str, &str> = projects.iter().filter_map(|p| p.cwd.as_deref().map(|c| (p.id.as_str(), c))).collect();
+/// Separates the group from the worktree folder in a view key (never in a project id).
+const VIEW_SEP: char = '\u{1f}';
+
+/// Watch key of a worktree shown in place of the group's folder.
+pub fn view_key(project: &str, path: &str) -> String {
+    format!("{project}{VIEW_SEP}{path}")
+}
+
+/// Group a watch key belongs to: the key itself, or the group of a view key.
+pub fn project_of(key: &str) -> &str {
+    key.split_once(VIEW_SEP).map_or(key, |(p, _)| p)
+}
+
+/// Commands to send so the agent watches exactly the linked folders, and the worktree each
+/// group shows instead (`viewed`, key: project id).
+pub fn reconcile(watched: &mut BTreeMap<ProjectId, String>, projects: &[Project], viewed: &BTreeMap<ProjectId, String>) -> Vec<AgentCmd> {
+    let mut wanted: BTreeMap<String, &str> = BTreeMap::new();
+    for p in projects {
+        let Some(cwd) = p.cwd.as_deref() else { continue };
+        wanted.insert(p.id.clone(), cwd);
+        if let Some(path) = viewed.get(&p.id) {
+            wanted.insert(view_key(&p.id, path), path);
+        }
+    }
     let mut cmds = Vec::new();
     watched.retain(|key, _| {
-        let keep = wanted.contains_key(key.as_str());
+        let keep = wanted.contains_key(key);
         if !keep {
             cmds.push(AgentCmd::Unwatch { key: key.clone() });
         }
         keep
     });
     for (key, path) in wanted {
-        if watched.get(key).map(String::as_str) != Some(path) {
-            watched.insert(key.to_string(), path.to_string());
-            cmds.push(AgentCmd::Watch { key: key.to_string(), path: path.to_string() });
+        if watched.get(&key).map(String::as_str) != Some(path) {
+            watched.insert(key.clone(), path.to_string());
+            cmds.push(AgentCmd::Watch { key, path: path.to_string() });
         }
     }
     cmds
@@ -200,11 +223,20 @@ impl Changes {
         world.space.as_deref().or(self.shown.as_deref()).and_then(|id| world.project(id)).filter(|p| p.cwd.is_some())
     }
 
+    /// Watch key of what the panel shows: the worktree picked for the group, or its folder.
+    pub fn panel_key(&self, world: &World) -> Option<String> {
+        let p = self.panel_project(world)?;
+        Some(match world.viewed_worktrees.get(&p.id) {
+            Some(path) => view_key(&p.id, path),
+            None => p.id.clone(),
+        })
+    }
+
     /// Every frame: syncs the agent's watches with the linked folders, and re-requests the
-    /// diff when the panel switches to another group.
+    /// diff when the panel switches to another group or worktree.
     pub fn poll(&mut self, world: &World, events: &mut Vec<Event>) {
-        events.extend(reconcile(&mut self.watched, &world.projects).into_iter().map(Event::ToAgent));
-        let panel = self.panel_project(world).map(|p| p.id.clone());
+        events.extend(reconcile(&mut self.watched, &world.projects, &world.viewed_worktrees).into_iter().map(Event::ToAgent));
+        let panel = self.panel_key(world);
         if panel != self.last_panel {
             self.last_panel = panel.clone();
             if let Some(id) = panel
@@ -213,6 +245,25 @@ impl Changes {
             {
                 self.select(&id, t, events);
             }
+        }
+    }
+
+    /// Shows `path` (a worktree folder) in place of the group's folder, or the folder again
+    /// (`None`). What was known about the previous worktree is dropped: its watch goes too.
+    fn view(&mut self, project: &str, path: Option<String>, world: &mut World) {
+        if world.viewed_worktrees.get(project) == path.as_ref() {
+            return;
+        }
+        if let Some(old) = world.viewed_worktrees.remove(project) {
+            let key = view_key(project, &old);
+            self.sets.remove(&key);
+            self.selected.remove(&key);
+            if self.diff.as_ref().is_some_and(|d| d.key == key) {
+                self.diff = None;
+            }
+        }
+        if let Some(path) = path {
+            world.viewed_worktrees.insert(project.to_string(), path);
         }
     }
 
@@ -230,10 +281,13 @@ impl Changes {
     /// New state of a folder: follow the last touched file (or commit), refresh the displayed diff.
     fn on_changes(&mut self, set: ChangeSet, world: &mut World, out: &mut Vec<Event>) {
         let key = set.key.clone();
-        if let Some(t) = set.files.iter().map(|f| f.mtime).max() {
-            world.file_activity.insert(key.clone(), t);
+        // The group's activity and Δ badge are those of its own folder, not of a viewed worktree.
+        if project_of(&key) == key {
+            if let Some(t) = set.files.iter().map(|f| f.mtime).max() {
+                world.file_activity.insert(key.clone(), t);
+            }
+            world.change_counts.insert(key.clone(), set.files.len());
         }
-        world.change_counts.insert(key.clone(), set.files.len());
         let newest = newest(&set);
         self.sets.insert(key.clone(), set);
         let set = &self.sets[&key];
@@ -253,7 +307,7 @@ impl Changes {
         let fp = target_fingerprint(set, &target);
         let shown = self.diff.as_ref().is_some_and(|d| d.key == key && d.target == target && d.fingerprint == fp);
         // Only the panel's group shows a diff: no need to request it for the others.
-        if !shown && self.panel_project(world).is_some_and(|p| p.id == key) {
+        if !shown && self.panel_key(world).is_some_and(|k| k == key) {
             self.select(&key, target, out);
         } else {
             self.selected.insert(key, target);
@@ -281,8 +335,20 @@ impl Changes {
                     self.shown = Some(p);
                 }
             }
+            Event::ViewWorktree(id, path) => {
+                if world.project(id).is_some_and(|p| p.cwd.is_some()) {
+                    self.view(id, path.clone(), world);
+                    self.shown = Some(id.clone());
+                    if !world.changes_open {
+                        world.changes_open = true;
+                        world.touch();
+                    }
+                }
+            }
             Event::Agent(AgentEvent::Changes(set)) => {
-                if world.project(&set.key).is_some_and(|p| p.cwd.is_some()) {
+                let key = project_of(&set.key);
+                let viewed = key == set.key || world.viewed_worktrees.get(key).is_some_and(|path| view_key(key, path) == set.key);
+                if viewed && world.project(key).is_some_and(|p| p.cwd.is_some()) {
                     self.on_changes(set.clone(), world, out);
                 }
             }
@@ -294,6 +360,7 @@ impl Changes {
                 }
             }
             Event::SetProjectCwd(id, _) | Event::RemoveProject(id) => {
+                self.view(id, None, world);
                 self.sets.remove(id);
                 self.selected.remove(id);
                 world.file_activity.remove(id);
@@ -308,8 +375,8 @@ impl Changes {
 
     /// Top bar button: opens or closes the panel.
     pub fn toolbar_ui(&mut self, ui: &mut Ui, world: &World, events: &mut Vec<Event>) {
-        let Some(p) = self.panel_project(world) else { return };
-        let n = self.sets.get(&p.id).map(|s| s.files.len()).unwrap_or(0);
+        let Some(key) = self.panel_key(world) else { return };
+        let n = self.sets.get(&key).map(|s| s.files.len()).unwrap_or(0);
         let on = world.changes_open;
         let text = RichText::new((t().changes_button)(n)).color(if on { theme::CARD_BG } else { theme::TEXT });
         let button = Button::selectable(on, text).fill(if on { theme::TEXT } else { Color32::TRANSPARENT });
@@ -324,6 +391,8 @@ impl Changes {
             return;
         }
         let Some(project) = self.panel_project(world).cloned() else { return };
+        let Some(key) = self.panel_key(world) else { return };
+        let folder = world.viewed_worktrees.get(&key).cloned().or_else(|| project.cwd.clone()).unwrap_or_default();
         Panel::right("changes").resizable(true).default_size(440.0).min_size(260.0).show(ui, |ui| {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
@@ -335,18 +404,18 @@ impl Changes {
                     let follow = ui.checkbox(&mut self.follow, t().follow).on_hover_text(t().follow_hint);
                     if follow.changed()
                         && self.follow
-                        && let Some(n) = self.sets.get(&project.id).and_then(newest)
+                        && let Some(n) = self.sets.get(&key).and_then(newest)
                     {
-                        self.select(&project.id, n, events);
+                        self.select(&key, n, events);
                     }
                 });
             });
-            let Some(set) = self.sets.get(&project.id).cloned() else {
-                ui.label(RichText::new(format!("📁 {}", project.cwd.as_deref().unwrap_or_default())).color(theme::TEXT_DIM));
+            let Some(set) = self.sets.get(&key).cloned() else {
+                ui.label(RichText::new(format!("📁 {folder}")).color(theme::TEXT_DIM));
                 ui.label(RichText::new(t().waiting_for_agent).color(theme::TEXT_DIM));
                 return;
             };
-            self.header(ui, &project, &set);
+            self.header(ui, &folder, &set);
             ui.separator();
             let now = unix_now();
             let list_h = (ui.available_height() * 0.42).max(100.0);
@@ -358,10 +427,10 @@ impl Changes {
                     ui.label(RichText::new(if set.git { t().all_committed } else { t().nothing_modified }).color(theme::TEXT_DIM));
                 }
                 for f in &set.files {
-                    let on = self.selected(&project.id) == Some(f.path.as_str());
+                    let on = self.selected(&key) == Some(f.path.as_str());
                     if self.file_row(ui, f, now, on) {
                         self.follow = false;
-                        self.select(&project.id, Target::File(f.path.clone()), events);
+                        self.select(&key, Target::File(f.path.clone()), events);
                     }
                 }
                 if set.truncated {
@@ -371,10 +440,10 @@ impl Changes {
                     ui.add_space(6.0);
                     ui.label(RichText::new(t().recent_commits).small().strong().color(theme::TEXT_DIM));
                     for c in &set.commits {
-                        let on = self.selected_target(&project.id) == Some(&Target::Commit(c.sha.clone()));
+                        let on = self.selected_target(&key) == Some(&Target::Commit(c.sha.clone()));
                         if self.commit_row(ui, c, now, on) {
                             self.follow = false;
-                            self.select(&project.id, Target::Commit(c.sha.clone()), events);
+                            self.select(&key, Target::Commit(c.sha.clone()), events);
                         }
                     }
                 }
@@ -385,12 +454,12 @@ impl Changes {
                 ui.ctx().request_repaint_after(std::time::Duration::from_secs(5));
             }
             ui.separator();
-            self.diff_ui(ui, &project.id, set.git);
+            self.diff_ui(ui, &key, set.git);
         });
     }
 
-    fn header(&self, ui: &mut Ui, project: &Project, set: &ChangeSet) {
-        let root = set.root.as_deref().or(project.cwd.as_deref()).unwrap_or_default();
+    fn header(&self, ui: &mut Ui, folder: &str, set: &ChangeSet) {
+        let root = set.root.as_deref().unwrap_or(folder);
         ui.label(RichText::new(format!("📁 {root}")).color(theme::TEXT_DIM)).on_hover_text(root);
         if let Some(err) = &set.error {
             ui.label(RichText::new(format!("⚠ {}", t().problem(err))).color(DEL));
@@ -586,15 +655,76 @@ mod tests {
     fn reconcile_watches_linked_folders_only_once() {
         let mut watched = BTreeMap::new();
         let mut projects = vec![project("a", Some("~/a")), project("b", None)];
-        assert_eq!(reconcile(&mut watched, &projects), vec![AgentCmd::Watch { key: "a".into(), path: "~/a".into() }]);
-        assert!(reconcile(&mut watched, &projects).is_empty(), "already watched");
+        assert_eq!(reconcile(&mut watched, &projects, &BTreeMap::new()), vec![AgentCmd::Watch { key: "a".into(), path: "~/a".into() }]);
+        assert!(reconcile(&mut watched, &projects, &BTreeMap::new()).is_empty(), "already watched");
         projects[0].cwd = Some("~/a2".into());
         projects[1].cwd = Some("~/b".into());
-        let mut cmds = reconcile(&mut watched, &projects);
+        let mut cmds = reconcile(&mut watched, &projects, &BTreeMap::new());
         cmds.sort_by_key(|c| format!("{c:?}"));
         assert_eq!(cmds, vec![AgentCmd::Watch { key: "a".into(), path: "~/a2".into() }, AgentCmd::Watch { key: "b".into(), path: "~/b".into() }]);
         projects.remove(0);
-        assert_eq!(reconcile(&mut watched, &projects), vec![AgentCmd::Unwatch { key: "a".into() }]);
+        assert_eq!(reconcile(&mut watched, &projects, &BTreeMap::new()), vec![AgentCmd::Unwatch { key: "a".into() }]);
+    }
+
+    #[test]
+    fn view_keys_name_their_group() {
+        let key = view_key("api", "/home/me/api-taxes");
+        assert_ne!(key, "api");
+        assert_eq!(project_of(&key), "api");
+        assert_eq!(project_of("api"), "api");
+    }
+
+    #[test]
+    fn reconcile_watches_the_viewed_worktree_too() {
+        let mut watched = BTreeMap::new();
+        let projects = vec![project("a", Some("~/a")), project("b", None)];
+        let mut viewed = BTreeMap::from([("a".to_string(), "/w/a-x".to_string()), ("b".to_string(), "/w/b-x".to_string())]);
+        let cmds = reconcile(&mut watched, &projects, &viewed);
+        // A group without a folder watches nothing, not even a worktree.
+        assert_eq!(cmds, vec![AgentCmd::Watch { key: "a".into(), path: "~/a".into() }, AgentCmd::Watch { key: view_key("a", "/w/a-x"), path: "/w/a-x".into() }]);
+        viewed.clear();
+        assert_eq!(reconcile(&mut watched, &projects, &viewed), vec![AgentCmd::Unwatch { key: view_key("a", "/w/a-x") }]);
+    }
+
+    #[test]
+    fn a_viewed_worktree_replaces_the_group_folder_in_the_panel() {
+        let mut c = Changes::default();
+        let mut w = world();
+        c.poll(&w, &mut vec![]);
+        c.handle(&Event::Agent(AgentEvent::Changes(set("api", vec![file("a.rs", 10, 1)]))), &mut w, &mut vec![]);
+        assert_eq!(c.panel_key(&w).as_deref(), Some("api"));
+        c.handle(&Event::ViewWorktree("api".into(), Some("/w/api-x".into())), &mut w, &mut vec![]);
+        assert!(w.changes_open, "clicking a worktree opens the panel");
+        let key = view_key("api", "/w/api-x");
+        assert_eq!(c.panel_key(&w), Some(key.clone()));
+        let mut out = vec![];
+        c.poll(&w, &mut out);
+        assert!(matches!(out.as_slice(), [Event::ToAgent(AgentCmd::Watch { key: k, path })] if *k == key && path == "/w/api-x"));
+        // Its changes: their diff is requested, the group's Δ badge keeps counting its own folder.
+        let mut out = vec![];
+        c.handle(&Event::Agent(AgentEvent::Changes(set(&key, vec![file("x.rs", 50, 1), file("y.rs", 40, 1)]))), &mut w, &mut out);
+        assert!(matches!(out.as_slice(), [Event::ToAgent(AgentCmd::Diff { key: k, file })] if *k == key && file == "x.rs"));
+        assert_eq!(w.change_counts.get("api"), Some(&1));
+        assert_eq!(w.file_activity.get("api"), Some(&10));
+        // Back to the group's folder: the worktree's state and watch go.
+        c.handle(&Event::ViewWorktree("api".into(), None), &mut w, &mut vec![]);
+        assert_eq!(c.panel_key(&w).as_deref(), Some("api"));
+        assert!(c.set(&key).is_none());
+        let mut out = vec![];
+        c.poll(&w, &mut out);
+        assert!(out.iter().any(|e| matches!(e, Event::ToAgent(AgentCmd::Unwatch { key: k }) if *k == key)));
+        // A late answer for the worktree no longer shown is ignored.
+        c.handle(&Event::Agent(AgentEvent::Changes(set(&key, vec![file("x.rs", 60, 1)]))), &mut w, &mut vec![]);
+        assert!(c.set(&key).is_none());
+    }
+
+    #[test]
+    fn relinking_the_group_folder_drops_the_viewed_worktree() {
+        let mut c = Changes::default();
+        let mut w = world();
+        c.handle(&Event::ViewWorktree("api".into(), Some("/w/api-x".into())), &mut w, &mut vec![]);
+        c.handle(&Event::SetProjectCwd("api".into(), Some("~/other".into())), &mut w, &mut vec![]);
+        assert!(w.viewed_worktrees.is_empty());
     }
 
     #[test]
