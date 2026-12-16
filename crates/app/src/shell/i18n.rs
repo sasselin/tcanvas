@@ -62,7 +62,6 @@ impl Texts {
         match s {
             TermStatus::Idle => self.status_idle,
             TermStatus::Running => self.status_running,
-            TermStatus::Stalled => self.status_stalled,
             TermStatus::WaitingInput => self.status_waiting,
             TermStatus::Exited(_) => self.status_failed,
             TermStatus::Dead => self.status_dead,
@@ -298,7 +297,6 @@ pub struct Texts {
     // Terminal statuses.
     pub status_idle: &'static str,
     pub status_running: &'static str,
-    pub status_stalled: &'static str,
     pub status_waiting: &'static str,
     pub status_failed: &'static str,
     pub status_dead: &'static str,
@@ -512,8 +510,6 @@ pub struct Texts {
     pub key_reorder_chips: &'static str,
 
     // Notifications.
-    pub notice_stalled: &'static str,
-    pub notice_stalled_body: fn(&str, u64) -> String,
     pub notice_waiting: &'static str,
     pub notice_failed: fn(i32) -> String,
     pub notice_finished: fn(&str) -> String,
@@ -668,7 +664,6 @@ pub struct Texts {
     pub last_prompt: fn(&str) -> String,
     pub last_prompt_a11y: fn(&str) -> String,
     pub rename_menu: &'static str,
-    pub stall_delay_menu: &'static str,
     pub center_and_zoom: &'static str,
     pub move_to: &'static str,
     pub no_group: &'static str,
@@ -678,7 +673,6 @@ pub struct Texts {
     pub remove: &'static str,
     pub close: &'static str,
     pub terminal_name_prompt: &'static str,
-    pub stall_prompt: &'static str,
     pub close_card_title: fn(&str) -> String,
     pub close_card_running: fn(&str) -> String,
     pub close_card_body: &'static str,
@@ -904,7 +898,6 @@ pub struct Texts {
 pub const EN: Texts = Texts {
     status_idle: "idle",
     status_running: "active",
-    status_stalled: "stalled",
     status_waiting: "waiting for input",
     status_failed: "failed",
     status_dead: "stopped",
@@ -1112,8 +1105,6 @@ pub const EN: Texts = Texts {
     key_delete_wire: "Link between groups: delete it",
     key_reorder_chips: "Group chips of the top bar: reorder",
 
-    notice_stalled: "⏸ Terminal stalled",
-    notice_stalled_body: |t, s| format!("{t}: no output for {s} s"),
     notice_waiting: "⌨ Waiting for an answer",
     notice_failed: |c| format!("✖ Failed (code {c})"),
     notice_finished: |d| format!("✔ Finished in {d}"),
@@ -1246,7 +1237,6 @@ pub const EN: Texts = Texts {
     last_prompt: |p| format!("“{p}”"),
     last_prompt_a11y: |p| format!("Last prompt: {p}"),
     rename_menu: "Rename…",
-    stall_delay_menu: "Delay before “stalled”…",
     center_and_zoom: "Center and zoom",
     move_to: "Move to",
     no_group: "No group",
@@ -1256,7 +1246,6 @@ pub const EN: Texts = Texts {
     remove: "Remove",
     close: "Close",
     terminal_name_prompt: "Terminal name (empty: automatic)",
-    stall_prompt: "Seconds without output before “stalled”",
     close_card_title: |t| format!("Close “{t}”?"),
     close_card_running: |c| format!("“{c}” is running and will be stopped.\nThe shell and all its processes will be closed. This cannot be undone."),
     close_card_body: "The shell and all its processes will be closed. This cannot be undone.",
@@ -1476,7 +1465,6 @@ pub const EN: Texts = Texts {
 pub const FR: Texts = Texts {
     status_idle: "inactif",
     status_running: "actif",
-    status_stalled: "bloqué",
     status_waiting: "attend saisie",
     status_failed: "échec",
     status_dead: "arrêté",
@@ -1682,8 +1670,6 @@ pub const FR: Texts = Texts {
     key_delete_wire: "Lien entre groupes : le supprimer",
     key_reorder_chips: "Pastilles de groupe de la barre du haut : réordonner",
 
-    notice_stalled: "⏸ Terminal bloqué",
-    notice_stalled_body: |t, s| format!("{t} : aucune sortie depuis {s} s"),
     notice_waiting: "⌨ Attend une réponse",
     notice_failed: |c| format!("✖ Échec (code {c})"),
     notice_finished: |d| format!("✔ Terminé en {d}"),
@@ -1816,7 +1802,6 @@ pub const FR: Texts = Texts {
     last_prompt: |p| format!("« {p} »"),
     last_prompt_a11y: |p| format!("Dernier prompt : {p}"),
     rename_menu: "Renommer…",
-    stall_delay_menu: "Délai avant « bloqué »…",
     center_and_zoom: "Centrer et zoomer",
     move_to: "Déplacer vers",
     no_group: "Aucun groupe",
@@ -1826,7 +1811,6 @@ pub const FR: Texts = Texts {
     remove: "Retirer",
     close: "Fermer",
     terminal_name_prompt: "Nom du terminal (vide : automatique)",
-    stall_prompt: "Secondes sans sortie avant « bloqué »",
     close_card_title: |t| format!("Fermer « {t} » ?"),
     close_card_running: |c| format!("« {c} » est en cours d'exécution et sera arrêté.\nLe shell et tous ses processus seront fermés. C'est définitif."),
     close_card_body: "Le shell et tous ses processus seront fermés. C'est définitif.",
@@ -2064,9 +2048,9 @@ mod tests {
     #[test]
     fn language_is_per_thread_and_settable() {
         set(Lang::Fr);
-        assert_eq!((t().follow, t().status(TermStatus::Stalled)), ("Suivre", "bloqué"));
+        assert_eq!((t().follow, t().status(TermStatus::WaitingInput)), ("Suivre", "attend saisie"));
         set(Lang::En);
-        assert_eq!((t().follow, t().status(TermStatus::Stalled)), ("Follow", "stalled"));
+        assert_eq!((t().follow, t().status(TermStatus::WaitingInput)), ("Follow", "waiting for input"));
         // Another thread keeps its own language.
         std::thread::spawn(|| {
             set(Lang::Fr);

@@ -182,7 +182,6 @@ mod tests {
         w.camera = Camera { center: pos2(12.0, -7.5), zoom: 0.42 };
         let mut a = Card::new(Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 200.0)), Some("~/api".into()));
         a.name = Some("server".into());
-        a.stall_secs = 15;
         a.attention = true;
         a.project = Some("p1".into());
         let b = Card::new(Rect::from_min_size(pos2(400.0, 0.0), Vec2::new(300.0, 200.0)), None);
@@ -234,7 +233,7 @@ mod tests {
         assert_eq!(loaded.wires, w.wires);
         assert_eq!(loaded.cards.len(), 2);
         let a = &loaded.cards[0];
-        assert_eq!((a.id.as_str(), a.name.as_deref(), a.cwd.as_deref(), a.stall_secs), (w.cards[0].id.as_str(), Some("server"), Some("~/api"), 15));
+        assert_eq!((a.id.as_str(), a.name.as_deref(), a.cwd.as_deref()), (w.cards[0].id.as_str(), Some("server"), Some("~/api")));
         assert_eq!(a.rect, w.cards[0].rect);
         assert!(!a.attention, "runtime state is not saved");
         assert_eq!((a.project.as_deref(), loaded.cards[1].project.as_deref()), (Some("p1"), None));

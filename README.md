@@ -16,7 +16,7 @@ for watching what Claude (or any other AI agent) is doing while it works.
   also available as a native Linux app (tmux runs locally, no WSL involved).
 - Every card is a **tmux** session inside WSL: close the app and your terminals keep running;
   reopen it and everything is still there.
-- A small Linux agent (`tcanvas-agent`) watches the terminals and reports when one is "stalled",
+- A small Linux agent (`tcanvas-agent`) watches the terminals and reports when one is
   "waiting for input", "failed" or "finished", and tracks file changes in linked folders.
 - The interface is in English or French, following the Windows display language
   (set `TCANVAS_LANG=en` or `TCANVAS_LANG=fr` to override; any language other than French
@@ -38,7 +38,7 @@ for watching what Claude (or any other AI agent) is doing while it works.
 - **Live changes**: modified files, their diffs against `HEAD`, and the branch's recent commits.
 - **Free grid**: inside a group, use the whole canvas: no frame, the group's label becomes a bar
   pinned at the top left, and terminals stay in the group wherever they are dropped.
-- **Status and notifications**: stalled, waiting for input, failed, long command finished,
+- **Status and notifications**: waiting for input, failed, long command finished,
   terminal stopped, as in-app toasts, desktop notifications when the window is in the background
   (Windows toasts, D-Bus on Linux) and a pulsing border on the card.
 - **Status filters, text filter and a "go to" palette** across all projects.
@@ -175,7 +175,7 @@ Agent commands: `tcanvas-agent` (server mode, used by the app), `tcanvas-agent i
 | Right-click the title bar → **Move to** | Send the terminal to another group (or out of any group), even from a space where the others are hidden |
 | Double-click the title bar | Center and zoom on the card |
 | **×** on the title bar | Close the terminal after confirmation: the shell and **all** its processes |
-| Right-click the title bar | Rename, delay before "stalled", center and zoom, move to, close |
+| Right-click the title bar | Rename, center and zoom, move to, close |
 | Right-click inside a terminal · Alt + right-click | Paste · tmux's own menu |
 | **Alt + drag** from a group's label onto another group | Link the two groups with a **wire** |
 | Click a wire · right-click | Fly to the other group · delete the wire |
@@ -293,9 +293,7 @@ left.
 
 **Notifications**: a toast in the app and a pulsing border on the card (plus a desktop
 notification, Windows toast or D-Bus on Linux, when the window is in the background) when a
-terminal is stalled
-(no output for 60 s with an idle CPU; adjustable per card), waits for an answer (`[y/N]`,
-`password:`…), fails (exit code ≠ 0, except Ctrl+C), finishes a command that took more than 30 s,
+terminal waits for an answer (`[y/N]`, `password:`…), fails (exit code ≠ 0, except Ctrl+C), finishes a command that took more than 30 s,
 or stops. Nothing if you are already looking at that terminal. In-app notices also confirm a
 copy, or that a terminal moved to another group (click: go there), without any alert.
 
@@ -369,8 +367,8 @@ cargo test --workspace          # Linux: unit tests, headless UI, real end-to-en
 cargo clippy --workspace --all-targets
 ```
 
-The end-to-end test opens a real terminal, types into it, checks the "stalled" status and the
-notification, **closes and reopens the app** and checks that it is the same shell, then closes
+The end-to-end test opens a real terminal, types into it, checks the
+"waiting for input" status and the notification, **closes and reopens the app** and checks that it is the same shell, then closes
 the terminal. It also links a group to a temporary git repository, checks that a terminal from
 the group opens there and that a file written from that terminal shows up in the changes. It uses
 a throwaway tmux server and never touches your sessions.

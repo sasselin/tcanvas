@@ -441,11 +441,11 @@ fn agent_status_changes_raise_a_clickable_toast() {
         last_prompt: None,
     };
     h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Session(info(TermStatus::Running)))]);
-    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Session(info(TermStatus::Stalled)))]);
+    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Session(info(TermStatus::WaitingInput)))]);
     steps(&mut h, 2);
     assert!(h.state().world.card(&id).unwrap().attention);
     assert_eq!(h.state().pending_toasts(), 1);
-    h.get_by_label("⏸ Terminal bloqué").click();
+    h.get_by_label("⌨ Attend une réponse").click();
     steps(&mut h, 45);
     let app = h.state();
     assert_eq!(app.world.focused.as_deref(), Some(id.as_str()));
@@ -1367,7 +1367,7 @@ fn status_filter_frames_its_terminals_and_clearing_it_brings_the_view_back() {
     let busy = add_card(&mut h, "busy", pos2(0.0, 0.0));
     let idle = add_card(&mut h, "calm", pos2(700.0, 0.0));
     set_status(&mut h, &stuck, TermStatus::Running);
-    set_status(&mut h, &stuck, TermStatus::Stalled);
+    set_status(&mut h, &stuck, TermStatus::WaitingInput);
     set_status(&mut h, &idle, TermStatus::Idle);
     let before = tcanvas::shell::world::Camera { center: pos2(300.0, 150.0), zoom: 0.8 };
     h.state_mut().world.camera = before;
@@ -1375,15 +1375,15 @@ fn status_filter_frames_its_terminals_and_clearing_it_brings_the_view_back() {
 
     // During the click, "busy" flips between running / idle (Claude at work): the bar does not move.
     let flip = |h: &mut Harness<'_, App>, k: usize| set_status(h, &busy, if k.is_multiple_of(2) { TermStatus::Running } else { TermStatus::Idle });
-    click_label_while(&mut h, "bloqué 1", flip);
+    click_label_while(&mut h, "attend saisie 1", flip);
     steps(&mut h, 45);
     let stuck_rect = h.state().world.card(&stuck).unwrap().rect;
     assert!(h.state().filters.is_active());
-    assert!(sees_whole(&h, stuck_rect), "the view frames the stalled terminal");
+    assert!(sees_whole(&h, stuck_rect), "the view frames the waiting terminal");
     assert!(h.query_by_label_contains("× filtre (1/3)").is_some(), "match count");
 
     // Clicking the chip again clears the filter: everything reappears and the previous view returns.
-    click_label_while(&mut h, "bloqué 1", flip);
+    click_label_while(&mut h, "attend saisie 1", flip);
     steps(&mut h, 45);
     assert!(!h.state().filters.is_active(), "filter cleared");
     assert_eq!(h.state().world.camera, before, "back to the view from before the filter");
@@ -1631,9 +1631,9 @@ fn one_click_on_a_filter_is_enough_to_frame_its_terminals() {
     let stuck = add_card(&mut h, "stuck", pos2(6000.0, 4000.0));
     add_card(&mut h, "calm", pos2(0.0, 0.0));
     set_status(&mut h, &stuck, TermStatus::Running);
-    set_status(&mut h, &stuck, TermStatus::Stalled);
+    set_status(&mut h, &stuck, TermStatus::WaitingInput);
     steps(&mut h, 3);
-    let p = h.get_by_label_contains("bloqué 1").rect().center();
+    let p = h.get_by_label_contains("attend saisie 1").rect().center();
     h.event(egui::Event::PointerMoved(p));
     h.step();
     for pressed in [true, false] {
@@ -1643,7 +1643,7 @@ fn one_click_on_a_filter_is_enough_to_frame_its_terminals() {
     // No more events: only the frames the app requested run.
     let _ = h.try_run();
     let stuck_rect = h.state().world.card(&stuck).unwrap().rect;
-    assert!(sees_whole(&h, stuck_rect), "a single click frames the stalled terminal");
+    assert!(sees_whole(&h, stuck_rect), "a single click frames the waiting terminal");
 }
 
 #[test]

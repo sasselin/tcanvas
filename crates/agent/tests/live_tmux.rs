@@ -172,7 +172,7 @@ fn has(bin: &str) -> bool {
 }
 
 #[test]
-fn reports_running_stalled_failed_question_and_gone() {
+fn reports_running_failed_question_and_gone() {
     if !has("tmux") || !has("zsh") {
         eprintln!("tmux or zsh missing: test skipped");
         return;
@@ -192,16 +192,12 @@ fn reports_running_stalled_failed_question_and_gone() {
 
     let mut agent = Agent::spawn(&server.socket);
     agent.wait_for("Hello", |ev| matches!(ev, AgentEvent::Hello { .. }));
-    agent.send(&AgentCmd::SetStall { session: session.into(), secs: 2 });
     agent.wait_status(session, "Idle", |i| i.status == TermStatus::Idle);
 
-    // Stalled needs a poll (about every second) seeing 2 s of silence on the wall clock,
-    // which a step back (up to 2 s, see `ClockWatch`) can cut from the sleep: 6 s leaves room.
     let clock = ClockWatch::start();
     server.type_line(session, "sleep 6");
     let running = agent.wait_status(session, "Running", |i| i.status == TermStatus::Running);
     assert_eq!(running.command.as_deref(), Some("sleep 6"));
-    agent.wait_status(session, "Stalled", |i| i.status == TermStatus::Stalled);
     let done = agent.wait_status(session, "Idle after sleep", |i| i.status == TermStatus::Idle && i.last_exit == Some(0));
     // zsh publishes the start: the agent times the command poll to poll on its monotonic
     // clock, within a poll whatever the wall clock did.

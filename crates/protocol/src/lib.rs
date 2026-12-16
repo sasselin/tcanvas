@@ -7,7 +7,6 @@ use serde::{Deserialize, Serialize};
 pub const TMUX_SOCKET: &str = "tcanvas";
 /// Prefix of the tmux sessions managed by the canvas.
 pub const SESSION_PREFIX: &str = "tc_";
-pub const DEFAULT_STALL_SECS: u64 = 60;
 
 /// Effective tmux socket: `TCANVAS_TMUX_SOCKET` lets tests use a throwaway server.
 pub fn tmux_socket() -> String {
@@ -19,10 +18,9 @@ pub fn tmux_socket() -> String {
 pub enum TermStatus {
     /// The shell is waiting for a command.
     Idle,
-    /// A command is running and producing output (or a full-screen app is open).
+    /// A command is running, even silent for a long time (an idle server), or a full-screen
+    /// app is open.
     Running,
-    /// A command is running but no longer prints anything and uses no CPU.
-    Stalled,
     /// The last line looks like a question (`[y/N]`, `password:`…).
     WaitingInput,
     /// The last command failed with this code.
@@ -1510,10 +1508,6 @@ pub enum AgentEvent {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 #[serde(tag = "type")]
 pub enum AgentCmd {
-    SetStall {
-        session: String,
-        secs: u64,
-    },
     Kill {
         session: String,
     },
@@ -1972,7 +1966,7 @@ mod tests {
 
     #[test]
     fn roundtrip_cmd() {
-        let cmd = AgentCmd::SetStall { session: "tc_x".into(), secs: 5 };
+        let cmd = AgentCmd::Kill { session: "tc_x".into() };
         assert_eq!(decode::<AgentCmd>(&encode(&cmd)).unwrap(), cmd);
         assert_eq!(decode::<AgentCmd>(&encode(&AgentCmd::InstallHooks)).unwrap(), AgentCmd::InstallHooks);
     }

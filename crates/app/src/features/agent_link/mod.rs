@@ -9,7 +9,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use egui::{RichText, Ui};
-use protocol::{AgentCmd, AgentEvent, DEFAULT_STALL_SECS, Hooks, Problem};
+use protocol::{AgentCmd, AgentEvent, Hooks, Problem};
 
 use crate::shell::event::Event;
 use crate::shell::i18n::t;
@@ -214,7 +214,7 @@ impl AgentLink {
                         Some(e) => format!("{}\n\n{}", t().hooks_missing_hint, (t().hooks_failed)(e)),
                         None => t().hooks_missing_hint.to_string(),
                     };
-                    ui.label(RichText::new(t().hooks_missing).color(theme::status_color(Some(protocol::TermStatus::Stalled)))).on_hover_text(&hint);
+                    ui.label(RichText::new(t().hooks_missing).color(theme::WARNING)).on_hover_text(&hint);
                     if ui.add_enabled(!self.hooks_pending, egui::Button::new(t().install_hooks).small()).on_hover_text(&hint).clicked() {
                         self.hooks_pending = true;
                         self.hooks_error = None;
@@ -232,21 +232,12 @@ impl AgentLink {
         }
     }
 
-    pub fn handle(&mut self, ev: &Event, world: &mut World, _out: &mut Vec<Event>) {
+    pub fn handle(&mut self, ev: &Event, _world: &mut World, _out: &mut Vec<Event>) {
         match ev {
-            Event::SetStall(id, secs) => {
-                if let Some(card) = world.card(id) {
-                    let session = card.session();
-                    self.send(&AgentCmd::SetStall { session, secs: *secs });
-                }
-            }
             Event::ToAgent(cmd) => self.send(cmd),
             Event::Agent(AgentEvent::Hello { hooks, .. }) => {
                 self.state = LinkState::Connected { hooks: *hooks };
                 self.hooks_pending = false;
-                for card in world.cards.iter().filter(|c| c.stall_secs != DEFAULT_STALL_SECS) {
-                    self.send(&AgentCmd::SetStall { session: card.session(), secs: card.stall_secs });
-                }
             }
             Event::Agent(AgentEvent::HooksChanged { hooks }) => {
                 self.hooks_pending = false;
