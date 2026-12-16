@@ -368,8 +368,7 @@ fn a_project_space_shows_every_group_of_its_chain_in_one_row_under_its_label() {
     assert!(h.query_by_label("⇄ alone").is_none());
     assert!((db_chip.min.y - web_chip.min.y).abs() < 1.0 && db_chip.max.x < web_chip.min.x, "one row, by name: {db_chip:?} {web_chip:?}");
     let label = widget_rect(&h, "Fermer le groupe api");
-    let frame = screen_of(&h, project_rect(&h, &api));
-    assert!(db_chip.min.y > label.max.y && db_chip.max.y <= frame.min.y + 1.0, "between the label and the frame: {label:?} {db_chip:?} {frame:?}");
+    assert!(db_chip.min.y > label.max.y && db_chip.min.y < label.max.y + 20.0, "right under the label: {label:?} {db_chip:?}");
 
     h.get_by_label("⇄ db").click();
     steps(&mut h, 3);
@@ -378,15 +377,13 @@ fn a_project_space_shows_every_group_of_its_chain_in_one_row_under_its_label() {
 }
 
 #[test]
-fn with_the_free_grid_the_linked_groups_sit_under_the_pinned_bar() {
+fn the_linked_groups_stay_under_the_pinned_bar() {
     let dir = temp_dir("wire-chip-grid");
     let mut h = harness_in(&dir, Lang::En);
     let (api, web) = two_linked_groups(&mut h);
     h.state_mut().dispatch(vec![Event::AddWire(api.clone(), web.clone())]);
     ctrl_shift(&h, Key::Num1);
     steps(&mut h, 45);
-    h.get_by_label("Free grid").click();
-    steps(&mut h, 3);
     let bar = widget_rect(&h, "Close group api");
     let chip = widget_rect(&h, "⇄ web");
     assert!(chip.min.y > bar.max.y && chip.min.y < bar.max.y + 20.0 && chip.min.x < bar.min.x + 200.0, "under the pinned bar: {bar:?} {chip:?}");
@@ -1824,7 +1821,7 @@ fn widget_rect(h: &Harness<'_, App>, label: &str) -> Rect {
 }
 
 #[test]
-fn free_grid_makes_the_open_group_the_whole_canvas() {
+fn the_open_group_is_the_whole_canvas() {
     let dir = temp_dir("free-grid");
     let mut h = harness(&dir);
     add_project(&mut h, "api", Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 500.0)));
@@ -1832,13 +1829,10 @@ fn free_grid_makes_the_open_group_the_whole_canvas() {
     add_card(&mut h, "a", pos2(40.0, 40.0));
     let b = add_card(&mut h, "b", pos2(700.0, 40.0));
     steps(&mut h, 2);
-    assert!(h.query_by_label("Grille libre").is_none(), "no option in \"All\"");
 
     h.get_by_label("● api").click();
     steps(&mut h, 45);
-    h.get_by_label("Grille libre").click();
-    steps(&mut h, 3);
-    assert!(h.state().world.free_grid);
+    assert!(h.query_by_label("Grille libre").is_none(), "not an option");
 
     // The label is a bar pinned at the top left of the canvas, whatever the camera.
     let vp = h.state().viewport();
@@ -1873,10 +1867,9 @@ fn free_grid_makes_the_open_group_the_whole_canvas() {
     steps(&mut h, 3);
     assert_eq!(project_name(&h, "p-api"), "Backend");
 
-    // Back to "All": same layout, the option is hidden, the label is on the frame again.
+    // Back to "All": same layout, the label is on the frame again.
     h.get_by_label("Tous").click();
     steps(&mut h, 3);
-    assert!(h.query_by_label("Grille libre").is_none());
     assert_eq!(group_of(&h, &b).as_deref(), Some("p-api"));
     let frame = screen_of(&h, project_rect(&h, "p-api"));
     let close = widget_rect(&h, "Fermer le groupe Backend");
@@ -1884,7 +1877,7 @@ fn free_grid_makes_the_open_group_the_whole_canvas() {
 }
 
 #[test]
-fn free_grid_toggle_in_english() {
+fn an_open_group_offers_no_free_grid_option_in_english() {
     let dir = temp_dir("free-grid-en");
     let mut h = harness_in(&dir, Lang::En);
     add_project(&mut h, "api", Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 500.0)));
@@ -1892,9 +1885,8 @@ fn free_grid_toggle_in_english() {
     steps(&mut h, 2);
     h.get_by_label("● api").click();
     steps(&mut h, 3);
-    h.get_by_label("Free grid").click();
-    steps(&mut h, 3);
-    assert!(h.state().world.free_grid);
+    assert!(h.query_by_label("Free grid").is_none());
+    assert!(h.query_by_label("Close group api").is_some(), "the group is open");
 }
 
 #[test]

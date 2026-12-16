@@ -36,8 +36,8 @@ for watching what Claude (or any other AI agent) is doing while it works.
   terminals between groups, and nothing ever overlaps.
 - **Linked folder**: new terminals in a group open in its folder, picked with a WSL folder browser.
 - **Live changes**: modified files, their diffs against `HEAD`, and the branch's recent commits.
-- **Free grid**: inside a group, use the whole canvas: no frame, the group's label becomes a bar
-  pinned at the top left, and terminals stay in the group wherever they are dropped.
+- **A whole canvas per group**: an open group has no frame, its label is a bar pinned at the top
+  left, and terminals stay in the group wherever they are dropped.
 - **Status and notifications**: waiting for input, failed, long command finished,
   terminal stopped, as in-app toasts, desktop notifications when the window is in the background
   (Windows toasts, D-Bus on Linux) and a pulsing border on the card.
@@ -50,8 +50,7 @@ for watching what Claude (or any other AI agent) is doing while it works.
   path, which coding agents such as Claude Code turn into an attachment.
 - **Clean shutdown**: closing a terminal really stops its shell and every process it started.
   A terminal whose session ended offers **Restart** or **Remove**.
-- **Persistent layout**: cards, groups, wires, the open project, the view and the free grid
-  option are saved.
+- **Persistent layout**: cards, groups, wires, the open project and the view are saved.
 - **Updates from the app**: a new release shows a toast and an **Update** button with its
   release notes; one click downloads it, checks it against `SHA256SUMS`, swaps the binaries and
   restarts (terminals keep running). After an update, "What's new" lists the changes. Click the
@@ -171,18 +170,17 @@ Agent commands: `tcanvas-agent` (server mode, used by the app), `tcanvas-agent i
 | Mouse wheel · Ctrl + wheel | Scroll · zoom around the cursor |
 | Click a card | Give it the keyboard (a zoomed-out preview card flies in so you can type) |
 | Drag the title bar · bottom-right corner | Move · resize (the terminal follows) |
-| Drop a terminal **on a group's frame** · **outside any frame** | It joins that group · it leaves its group (red dashes while dragging) |
+| In **All**, drop a terminal **on a group's frame** · **outside any frame** | It joins that group · it leaves its group (red dashes while dragging) |
 | Right-click the title bar → **Move to** | Send the terminal to another group (or out of any group), even from a space where the others are hidden |
 | Double-click the title bar | Center and zoom on the card |
 | **×** on the title bar | Close the terminal after confirmation: the shell and **all** its processes |
 | Right-click the title bar | Rename, center and zoom, move to, close |
 | Right-click inside a terminal · Alt + right-click | Paste · tmux's own menu |
-| **Alt + drag** from a group's label onto another group | Link the two groups with a **wire** |
+| In **All**, **Alt + drag** from a group's label onto another group | Link the two groups with a **wire** |
 | Click a wire · right-click | Fly to the other group · delete the wire |
 | Click a linked-group chip (`⇄ web`) in a project's space | Open that group's space |
-| **Free grid** in the top bar (inside a group) | Toggle the free grid: no frame, the whole canvas belongs to the open group |
 | Click the minimap | Go there |
-| Group label: drag · **double-click** · right-click | Move it with its cards · **rename in place** (Enter confirms, Esc cancels) · menu: new terminal here, rename, linked folder, color, remove the frame (keep the terminals), close the group |
+| Group label: drag (in **All**) · **double-click** · right-click | Move it with its cards · **rename in place** (Enter confirms, Esc cancels) · menu: new terminal here, rename, linked folder, color, remove the frame (keep the terminals), close the group |
 | **×** on a group's label | Close the group **and all its terminals**, after confirmation (lists the running commands) |
 | **📁** next to the label | **Link a folder**: a picker that browses WSL (breadcrumb, ⌂, ⬆, recent folders, filter, ⎇ git marker, editable path), opened on the folder of one of the group's terminals; **Unlink** removes it |
 | **Δ n** next to a linked group's label | Number of uncommitted files; opens the Changes panel (also from **All**) |
@@ -209,9 +207,9 @@ A mouse selection (in tmux) is copied to the system clipboard; `Ctrl+Shift+C` ne
 **Spaces**: each project is a separate canvas. Only one is visible at a time; a terminal created
 while a project is open belongs to it. Terminals outside any project only appear in **All**.
 A project always opens framed on its whole content; **All** restores the overview you left.
-The open project and the view are saved. With **Free grid** on, a group's space has no frame:
-its label is a bar pinned at the top left (rename, folder, new terminal, changes, close) and a
-terminal dropped anywhere stays in the group.
+The open project and the view are saved. A group's space has no frame: its label is a bar
+pinned at the top left (rename, folder, new terminal, changes, close) and a terminal dropped
+anywhere stays in the group.
 
 **Nothing overlaps**: a growing group pushes neighboring groups (and their terminals) aside;
 a terminal outside any group, dropped or created against a frame, jumps to the nearest free spot;
@@ -225,9 +223,9 @@ and frames the view on its terminals (Ctrl+click: combine); click again, or **×
 the filter and return to the previous view. Other terminals are dimmed, never hidden.
 
 **Groups**: a terminal belongs to one group, and the group's frame **always wraps its terminals**
-(it grows and shrinks with them). While you drag a terminal, its group's frame stays put: drop it
-outside to take it out of the group, drop it on another frame to move it there. With **Free grid**
-on, the frame is never frozen and a terminal dropped anywhere stays in the open group.
+(it grows and shrinks with them). In **All**, the frame stays put while you drag one of its
+terminals: drop it outside to take it out of the group, drop it on another frame to move it there.
+Inside a group, use **Move to** in the terminal's menu.
 
 **Linked folder and changes**: new terminals in a linked group open in its folder. The agent scans
 the folder every 2 s (`git status` + `git diff HEAD`, untracked files included, without ever

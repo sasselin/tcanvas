@@ -15,7 +15,7 @@ pub const WIRE: Color32 = Color32::from_rgb(120, 130, 150);
 
 /// Height of a group's label above its frame, in screen pixels (readable at any zoom).
 pub const HEADER_H: f32 = 24.0;
-/// Distance between the pinned group bar (free grid) and the canvas corner, in screen pixels.
+/// Distance between the open group's pinned bar and the canvas corner, in screen pixels.
 pub const PINNED_MARGIN: f32 = 12.0;
 /// Height of the row of linked groups under the open group's label, in screen pixels.
 pub const LINKED_ROW_H: f32 = 24.0;

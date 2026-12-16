@@ -233,10 +233,7 @@ impl App {
                     });
                 });
             });
-            ui.horizontal(|ui| {
-                self.filters.ui(ui, &self.world, &mut events);
-                self.spaces.free_grid_ui(ui, &self.world, &mut events);
-            });
+            ui.horizontal(|ui| self.filters.ui(ui, &self.world, &mut events));
             ui.add_space(2.0);
         });
 
