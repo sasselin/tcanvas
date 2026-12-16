@@ -392,7 +392,7 @@ fn demo_canvas(h: &mut Harness<'_, App>) {
         Term { name: "gpu", project: Some(&ml), at: pos2(2060.0, 780.0), size: vec2(560.0, 200.0), command: None, status: TermStatus::Idle, output: gpu_stats() },
         Term { name: "claude", project: Some(&infra), at: pos2(0.0, 1360.0), size: vec2(640.0, 420.0), command: Some("claude"), status: TermStatus::Idle, output: claude_infra() },
         Term { name: "plan", project: Some(&infra), at: pos2(680.0, 1360.0), size: vec2(540.0, 260.0), command: None, status: TermStatus::Idle, output: terraform_plan() },
-        Term { name: "deploy", project: None, at: pos2(2100.0, 1400.0), size: vec2(520.0, 250.0), command: Some("./deploy.sh staging"), status: TermStatus::Stalled, output: deploy_log() },
+        Term { name: "deploy", project: None, at: pos2(2100.0, 1400.0), size: vec2(520.0, 250.0), command: Some("./deploy.sh staging"), status: TermStatus::Running, output: deploy_log() },
     ];
     for (i, t) in terms.into_iter().enumerate() {
         // Ids must be unique: the Claude sessions share a name.

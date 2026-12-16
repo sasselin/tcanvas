@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use egui::{Pos2, Rect, Vec2};
-use protocol::{DEFAULT_STALL_SECS, SESSION_PREFIX, SessionInfo, TermStatus};
+use protocol::{SESSION_PREFIX, SessionInfo, TermStatus};
 use serde::{Deserialize, Serialize};
 
 pub type CardId = String;
@@ -40,7 +40,6 @@ pub struct Card {
     pub rect: Rect,
     /// Starting folder (updated from the agent for restoring).
     pub cwd: Option<String>,
-    pub stall_secs: u64,
     /// Group (project) the terminal belongs to. The group's frame fits its members.
     #[serde(default)]
     pub project: Option<ProjectId>,
@@ -62,7 +61,7 @@ impl Card {
     }
 
     pub fn with_id(id: CardId, rect: Rect, cwd: Option<String>) -> Self {
-        Self { id, name: None, rect, cwd, stall_secs: DEFAULT_STALL_SECS, project: None, info: None, attention: false, pty_dead: false, z: 0 }
+        Self { id, name: None, rect, cwd, project: None, info: None, attention: false, pty_dead: false, z: 0 }
     }
 
     pub fn session(&self) -> String {

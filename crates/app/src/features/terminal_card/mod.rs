@@ -169,7 +169,6 @@ pub struct TerminalCards {
     rename: Option<(CardId, String)>,
     /// Close requested, awaiting confirmation.
     confirm_close: Option<CardId>,
-    stall: Option<(CardId, String)>,
     /// Sessions killed on purpose: no notification, no re-adoption.
     killed: HashSet<String>,
     viewport: Rect,
@@ -204,7 +203,6 @@ impl TerminalCards {
             mods: Modifiers::NONE,
             rename: None,
             confirm_close: None,
-            stall: None,
             killed: HashSet::new(),
             viewport: Rect::NOTHING,
             clipboard: match launcher {
@@ -414,7 +412,7 @@ impl TerminalCards {
     }
 
     pub fn has_dialog(&self) -> bool {
-        self.rename.is_some() || self.stall.is_some() || self.confirm_close.is_some()
+        self.rename.is_some() || self.confirm_close.is_some()
     }
 
     /// Removes everything keyboard-related from `events` and sends it to the focused terminal.
@@ -908,10 +906,6 @@ impl TerminalCards {
             self.rename = Some((card.id.clone(), card.name.clone().unwrap_or_default()));
             ui.close();
         }
-        if ui.button(t().stall_delay_menu).clicked() {
-            self.stall = Some((card.id.clone(), card.stall_secs.to_string()));
-            ui.close();
-        }
         if ui.button(t().center_and_zoom).clicked() {
             events.push(Event::FlyTo(card.id.clone()));
             ui.close();
@@ -1086,18 +1080,6 @@ impl TerminalCards {
                 None => {}
             }
         }
-        if let Some((id, text)) = &mut self.stall {
-            match text_prompt(ctx, "stall-card", t().stall_prompt, text) {
-                Some(true) => {
-                    if let Ok(secs) = text.trim().parse::<u64>() {
-                        events.push(Event::SetStall(id.clone(), secs.max(1)));
-                    }
-                    self.stall = None;
-                }
-                Some(false) => self.stall = None,
-                None => {}
-            }
-        }
     }
 
     pub fn handle(&mut self, ev: &Event, world: &mut World, out: &mut Vec<Event>) {
@@ -1138,12 +1120,6 @@ impl TerminalCards {
             Event::RenameCard(id, name) => {
                 if let Some(card) = world.card_mut(id) {
                     card.name = name.clone();
-                    world.touch();
-                }
-            }
-            Event::SetStall(id, secs) => {
-                if let Some(card) = world.card_mut(id) {
-                    card.stall_secs = *secs;
                     world.touch();
                 }
             }

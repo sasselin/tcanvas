@@ -7,7 +7,6 @@ use super::world::{Camera, CardId, CommandTemplate, ProjectId, QuickMessage};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Notice {
-    Stalled,
     WaitingInput,
     Failed(i32),
     Finished {
@@ -122,7 +121,6 @@ pub enum Event {
     /// Flies the camera back to a given view, e.g. the one from before a filter.
     FlyCamera(Camera),
     RenameCard(CardId, Option<String>),
-    SetStall(CardId, u64),
     /// Asks for confirmation before closing the terminal.
     RequestClose(CardId),
     /// Kills the tmux session (the shell and all its processes) and removes the card.
