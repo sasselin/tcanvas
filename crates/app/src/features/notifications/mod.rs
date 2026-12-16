@@ -53,8 +53,7 @@ pub fn message(notice: &Notice, card: &Card) -> (String, String) {
         Notice::Failed(code) => ((t().notice_failed)(*code), title),
         Notice::Finished { secs } => ((t().notice_finished)(&human_duration(*secs)), title),
         Notice::Stopped => (t().notice_stopped.into(), title),
-        Notice::Moved(Some(group)) => ((t().notice_moved)(group), (t().notice_moved_body)(&title)),
-        Notice::Moved(None) => (t().notice_left_group.into(), (t().notice_left_group_body)(&title)),
+        Notice::Moved(group) => ((t().notice_moved)(group), (t().notice_moved_body)(&title)),
         Notice::Copied => (t().notice_copied.into(), t().notice_copied_body.into()),
         Notice::NotSent(why) => (t().notice_not_sent.into(), (t().text_not_sent)(&title, &t().send_refusal(why))),
         Notice::NotSubmitted(why) => (t().notice_not_submitted.into(), (t().text_not_submitted)(&title, &t().send_refusal(why))),
@@ -247,7 +246,7 @@ fn click_event(target: &ToastTarget) -> Option<Event> {
         ToastTarget::Card(id) => Some(Event::FlyTo(id.clone())),
         ToastTarget::Update => Some(Event::ShowReleaseNotes),
         ToastTarget::Info => None,
-        ToastTarget::Group(id) => Some(Event::EnterSpace(Some(id.clone()))),
+        ToastTarget::Group(id) => Some(Event::EnterSpace(id.clone())),
     }
 }
 
@@ -424,6 +423,6 @@ mod tests {
         assert_eq!(n.pending(), 1);
         assert_eq!((n.toasts[0].title.as_str(), n.toasts[0].body.as_str()), ("t", "b"));
         assert!(!w.cards[0].attention);
-        assert!(matches!(click_event(&n.toasts[0].target), Some(Event::EnterSpace(Some(id))) if id == "p"));
+        assert!(matches!(click_event(&n.toasts[0].target), Some(Event::EnterSpace(id)) if id == "p"));
     }
 }

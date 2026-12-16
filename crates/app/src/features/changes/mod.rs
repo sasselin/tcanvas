@@ -183,15 +183,13 @@ pub struct Changes {
     diff: Option<DiffView>,
     /// Automatically select the latest modified file (or the latest commit).
     pub follow: bool,
-    /// Group shown in the "All" view: that of the last focused terminal, or of the clicked Δ badge.
-    shown: Option<ProjectId>,
     /// Panel group in the previous frame: switching group re-requests its diff.
     last_panel: Option<ProjectId>,
 }
 
 impl Default for Changes {
     fn default() -> Self {
-        Self { watched: BTreeMap::new(), sets: HashMap::new(), selected: HashMap::new(), diff: None, follow: true, shown: None, last_panel: None }
+        Self { watched: BTreeMap::new(), sets: HashMap::new(), selected: HashMap::new(), diff: None, follow: true, last_panel: None }
     }
 }
 
@@ -217,10 +215,9 @@ impl Changes {
         self.diff.as_ref().and_then(|d| d.lines.clone())
     }
 
-    /// Group whose changes the panel shows: the open group, otherwise ("All" view)
-    /// that of the last focused terminal or clicked Δ badge. It must have a linked folder.
+    /// Group whose changes the panel shows: the open group, when it has a linked folder.
     pub fn panel_project<'a>(&self, world: &'a World) -> Option<&'a Project> {
-        world.space.as_deref().or(self.shown.as_deref()).and_then(|id| world.project(id)).filter(|p| p.cwd.is_some())
+        world.open_group().filter(|p| p.cwd.is_some())
     }
 
     /// Watch key of what the panel shows: the worktree picked for the group, or its folder.
@@ -322,23 +319,15 @@ impl Changes {
                 world.changes_open = !world.changes_open;
                 world.touch();
             }
-            Event::ShowChanges(id) => {
-                self.shown = Some(id.clone());
+            Event::ShowChanges => {
                 if !world.changes_open {
                     world.changes_open = true;
                     world.touch();
                 }
             }
-            // In the "All" view, the panel follows the group of the terminal being worked in.
-            Event::FocusCard(id) => {
-                if let Some(p) = world.card(id).and_then(|c| c.project.clone()) {
-                    self.shown = Some(p);
-                }
-            }
             Event::ViewWorktree(id, path) => {
                 if world.project(id).is_some_and(|p| p.cwd.is_some()) {
                     self.view(id, path.clone(), world);
-                    self.shown = Some(id.clone());
                     if !world.changes_open {
                         world.changes_open = true;
                         world.touch();
@@ -814,33 +803,25 @@ mod tests {
     }
 
     #[test]
-    fn in_the_overview_the_panel_follows_the_focused_terminal_or_the_clicked_badge() {
+    fn the_panel_follows_the_open_group() {
         let mut c = Changes::default();
         let mut w = world();
         w.projects.push(project("web", Some("~/web")));
-        w.space = None;
-        assert!(c.panel_project(&w).is_none(), "'All' view, nothing chosen");
+        w.projects.push(project("draft", None));
+        w.space = Some("draft".into());
+        assert!(c.panel_project(&w).is_none(), "no linked folder");
         // Both groups have changes; no diff is requested while none is shown.
         let mut out = vec![];
         c.handle(&Event::Agent(AgentEvent::Changes(set("api", vec![file("a.rs", 10, 1)]))), &mut w, &mut out);
         c.handle(&Event::Agent(AgentEvent::Changes(set("web", vec![file("w.rs", 10, 1)]))), &mut w, &mut out);
         assert!(requests(&out).is_empty());
 
-        let mut card = crate::shell::world::Card::new(egui::Rect::from_min_size(Pos2::ZERO, Vec2::splat(10.0)), None);
-        card.project = Some("web".into());
-        let id = card.id.clone();
-        w.add_card(card);
-        c.handle(&Event::FocusCard(id), &mut w, &mut vec![]);
-        assert_eq!(c.panel_project(&w).map(|p| p.id.as_str()), Some("web"));
+        w.space = Some("web".into());
         let mut out = vec![];
         c.poll(&w, &mut out);
         assert_eq!(diff_requests(&out), vec!["w.rs"], "the shown group's diff is requested");
-
-        c.handle(&Event::ShowChanges("api".into()), &mut w, &mut vec![]);
+        c.handle(&Event::ShowChanges, &mut w, &mut vec![]);
         assert!(w.changes_open, "the badge opens the panel");
-        let mut out = vec![];
-        c.poll(&w, &mut out);
-        assert_eq!(diff_requests(&out), vec!["a.rs"]);
         let mut out = vec![];
         c.poll(&w, &mut out);
         assert!(diff_requests(&out).is_empty(), "only once");

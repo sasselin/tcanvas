@@ -1,7 +1,6 @@
 //! Saves the canvas (cards, projects, wires, camera) to `layout.json`.
 //! Atomic write; an unreadable file is set aside, never silently overwritten.
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -23,11 +22,9 @@ pub struct LayoutFile {
     pub cards: Vec<Card>,
     pub projects: Vec<Project>,
     pub wires: Vec<Wire>,
-    /// Open space and per-space camera (missing from older files).
+    /// Open space (missing from older files, `null` when they were saved on the overview).
     #[serde(default)]
     pub space: Option<ProjectId>,
-    #[serde(default)]
-    pub space_cameras: BTreeMap<String, Camera>,
     #[serde(default)]
     pub changes_open: bool,
     #[serde(default)]
@@ -77,7 +74,6 @@ impl Persistence {
                 // Wires link groups; older layouts linked terminals: those are dropped.
                 world.wires = file.wires.into_iter().filter(|w| w.from != w.to && world.project(&w.from).is_some() && world.project(&w.to).is_some()).collect();
                 world.space = file.space.filter(|id| world.project(id).is_some());
-                world.space_cameras = file.space_cameras;
                 world.changes_open = file.changes_open;
                 world.tasks_open = file.tasks_open;
                 for mut card in file.cards {
@@ -88,8 +84,9 @@ impl Persistence {
                     card.project = card.project.filter(|id| world.project(id).is_some());
                     world.add_card(card);
                 }
+                // Older layouts had terminals outside any group.
+                world.recover_cards();
                 world.refit_projects();
-                world.separate_all();
                 self.saved_revision = world.revision;
             }
             Err(e) => {
@@ -121,7 +118,6 @@ impl Persistence {
             projects: world.projects.clone(),
             wires: world.wires.clone(),
             space: world.space.clone(),
-            space_cameras: world.space_cameras.clone(),
             changes_open: world.changes_open,
             tasks_open: world.tasks_open,
         };
@@ -153,7 +149,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shell::world::{CommandTemplate, QuickMessage};
+    use crate::shell::world::{CommandTemplate, QuickMessage, RECOVERED_PROJECT};
     use egui::{Pos2, Rect, Vec2, pos2};
 
     fn temp_dir(name: &str) -> PathBuf {
@@ -180,7 +176,8 @@ mod tests {
         a.name = Some("server".into());
         a.attention = true;
         a.project = Some("p1".into());
-        let b = Card::new(Rect::from_min_size(pos2(400.0, 0.0), Vec2::new(300.0, 200.0)), None);
+        let mut b = Card::new(Rect::from_min_size(pos2(400.0, 0.0), Vec2::new(300.0, 200.0)), None);
+        b.project = Some("p2".into());
         w.projects.push(Project {
             id: "p1".into(),
             name: "API".into(),
@@ -231,7 +228,7 @@ mod tests {
         assert_eq!((a.id.as_str(), a.name.as_deref(), a.cwd.as_deref()), (w.cards[0].id.as_str(), Some("server"), Some("~/api")));
         assert_eq!(a.rect, w.cards[0].rect);
         assert!(!a.attention, "runtime state is not saved");
-        assert_eq!((a.project.as_deref(), loaded.cards[1].project.as_deref()), (Some("p1"), None));
+        assert_eq!((a.project.as_deref(), loaded.cards[1].project.as_deref()), (Some("p1"), Some("p2")));
         assert!(loaded.changes_open && loaded.tasks_open);
         assert!(!dir.join("layout.json.tmp").exists());
         fs::remove_dir_all(dir).unwrap();
@@ -270,8 +267,8 @@ mod tests {
         p.load(&mut w);
         assert_eq!(p.last_error, None);
         assert_eq!(w.card("inside").unwrap().project.as_deref(), Some("p"));
-        assert_eq!(w.card("outside").unwrap().project, None);
-        assert!(w.projects[0].rect.width() < 1000.0, "the frame fits its only member: {:?}", w.projects[0].rect);
+        assert_eq!(w.card("outside").unwrap().project.as_deref(), Some(RECOVERED_PROJECT), "outside every frame: recovered");
+        assert!(w.projects[0].rect.width() < 1000.0, "the area fits its only member: {:?}", w.projects[0].rect);
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -346,6 +343,36 @@ mod tests {
         let mut w = World::default();
         Persistence::new(&dir).load(&mut w);
         assert_eq!(w.projects[0].messages, vec![QuickMessage { name: "Go".into(), text: "go on".into(), enter: true }]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A layout saved on the overview, which showed every group and terminals outside of them.
+    #[test]
+    fn layouts_saved_on_the_overview_keep_every_terminal_and_link() {
+        let dir = temp_dir("overview");
+        fs::create_dir_all(&dir).unwrap();
+        let rect = r#""rect":{"min":{"x":0.0,"y":0.0},"max":{"x":100.0,"y":100.0}}"#;
+        let card = |id: &str, project: &str| format!(r#"{{"id":"{id}","name":null,{rect},"cwd":null,"project":{project}}}"#);
+        let project = |id: &str| format!(r#"{{"id":"{id}","name":"{id}","color":[1,2,3],{rect},"cwd":null}}"#);
+        let json = format!(
+            r#"{{"version":2,"camera":{{"center":{{"x":0.0,"y":0.0}},"zoom":1.0}},"cards":[{},{},{}],"projects":[{},{}],"wires":[{{"from":"p","to":"q"}}],
+            "space":null,"space_cameras":{{"":{{"center":{{"x":0.0,"y":0.0}},"zoom":0.3}}}},"changes_open":false}}"#,
+            card("in", r#""p""#),
+            card("loose", "null"),
+            card("lost", r#""gone""#),
+            project("p"),
+            project("q")
+        );
+        fs::write(dir.join("layout.json"), json).unwrap();
+        let mut w = World::default();
+        let mut p = Persistence::new(&dir);
+        p.load(&mut w);
+        assert_eq!(p.last_error, None);
+        assert_eq!(w.wires, vec![Wire { from: "p".into(), to: "q".into() }]);
+        let groups: Vec<_> = w.cards.iter().map(|c| c.project.as_deref()).collect();
+        assert_eq!(groups, [Some("p"), Some(RECOVERED_PROJECT), Some(RECOVERED_PROJECT)]);
+        p.save_now(&w);
+        assert!(!fs::read_to_string(dir.join("layout.json")).unwrap().contains("space_cameras"));
         fs::remove_dir_all(dir).unwrap();
     }
 

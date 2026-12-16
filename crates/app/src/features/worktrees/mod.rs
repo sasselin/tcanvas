@@ -203,7 +203,7 @@ impl Worktrees {
         }
         let Some(window) = self.cleanup.as_mut() else { return };
         let open = match self.lists.get(&window.project) {
-            // Another group (or "All") is shown: this one's window goes.
+            // Another group is shown: this one's window goes.
             Some(_) if !cleanup::stays_open(&window.project, world.space.as_deref()) => false,
             Some((_, list)) => window.ui(ctx, list, world, events),
             // The group went, or left git.
@@ -593,7 +593,7 @@ mod tests {
         let (mut w, _) = world_with_cards(&[]);
         let mut s = Worktrees::default();
         s.handle(&Event::Agent(AgentEvent::Worktrees(list("p", shop()))), &mut w, &mut vec![]);
-        assert!(s.shown(&w).is_none(), "'All' view");
+        assert!(s.shown(&w).is_none(), "no open group");
         w.space = Some("p".into());
         assert_eq!(s.shown(&w).map(|l| l.worktrees.len()), Some(3));
         // Only the main checkout: nothing to show.

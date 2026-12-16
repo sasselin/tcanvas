@@ -218,13 +218,15 @@ fn real_terminals_end_to_end() {
     let procs_a = start_stubborn(&mut h, base + 10);
     let in_b = new_card(&mut h, egui::pos2(-500.0, -2500.0), Some("group".into()));
     let procs_b = start_stubborn(&mut h, base + 20);
-    let outside = new_card(&mut h, egui::pos2(5000.0, 5000.0), None);
+    // The group the first terminal got: created with it, as there was none.
+    let first = h.state().world.projects[0].id.clone();
+    let outside = new_card(&mut h, egui::pos2(5000.0, 5000.0), Some(first.clone()));
     type_line(&mut h, &format!("sleep {}", base + 30));
     wait(&mut h, "process outside the group", 10, |_| proc_alive(&format!("sleep {}", base + 30)));
     for id in [&in_a, &in_b] {
         assert_eq!(h.state().world.card(id).unwrap().project.as_deref(), Some("group"));
     }
-    assert_eq!(h.state().world.card(&outside).unwrap().project, None);
+    assert_eq!(h.state().world.card(&outside).unwrap().project.as_ref(), Some(&first));
 
     h.state_mut().dispatch(vec![Event::RequestCloseProject("group".into())]);
     h.step();
@@ -234,8 +236,8 @@ fn real_terminals_end_to_end() {
     wait_closed(&mut h, &socket, &format!("tc_{in_a}"), &procs_a);
     wait_closed(&mut h, &socket, &format!("tc_{in_b}"), &procs_b);
     let app = h.state();
-    assert!(app.world.project("group").is_none(), "frame removed");
-    assert_eq!(app.world.cards.iter().map(|c| c.id.clone()).collect::<Vec<_>>(), vec![outside.clone()], "only the terminal outside the group remains");
+    assert!(app.world.project("group").is_none(), "group removed");
+    assert_eq!(app.world.cards.iter().map(|c| c.id.clone()).collect::<Vec<_>>(), vec![outside.clone()], "only the other group's terminal remains");
     assert!(tmux_ok(&socket, &["has-session", "-t", &format!("tc_{outside}")]), "its session is intact");
     assert!(proc_alive(&format!("sleep {}", base + 30)), "and so are its processes");
     let _ = in_wsl("rm").args(["-rf", &linked]).status();

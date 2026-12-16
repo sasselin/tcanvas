@@ -145,7 +145,7 @@ impl Filters {
             events.push(Event::NewCard { at: None, project: None, command: None, setup: None, cwd: None });
         }
         if ui.button(t().new_project_button).clicked() {
-            events.push(Event::NewProject { at: None });
+            events.push(Event::NewProject);
         }
     }
 
@@ -243,7 +243,9 @@ mod tests {
         });
         a.name = Some("server".into());
         a.project = Some("api".into());
-        let b = Card::new(Rect::from_min_size(pos2(5000.0, 10.0), Vec2::splat(100.0)), Some("/home/me/blog".into()));
+        let mut b = Card::new(Rect::from_min_size(pos2(5000.0, 10.0), Vec2::splat(100.0)), Some("/home/me/blog".into()));
+        b.project = Some("api".into());
+        w.space = Some("api".into());
         w.add_card(a);
         w.add_card(b);
         w
@@ -276,7 +278,7 @@ mod tests {
     #[test]
     fn text_matches_title_cwd_command_and_project_words() {
         let w = world();
-        for (q, expected) in [("server", vec![0]), ("CARGO watch", vec![0]), ("backend", vec![0]), ("blog", vec![1]), ("api blog", vec![]), ("  ", vec![0, 1])] {
+        for (q, expected) in [("server", vec![0]), ("CARGO watch", vec![0]), ("backend", vec![0, 1]), ("blog", vec![1]), ("cargo blog", vec![]), ("  ", vec![0, 1])] {
             let f = Filters { text: q.into(), ..Default::default() };
             assert_eq!(matching(&f, &w), expected, "query {q:?}");
         }
@@ -286,7 +288,7 @@ mod tests {
     fn text_and_status_filters_combine() {
         let w = world();
         let mut f = Filters { text: "backend".into(), ..Default::default() };
-        assert_eq!(matching(&f, &w), vec![0]);
+        assert_eq!(matching(&f, &w), vec![0, 1]);
         f.statuses.insert(StatusKind::Running);
         assert_eq!(matching(&f, &w), Vec::<usize>::new());
         f.statuses.insert(StatusKind::WaitingInput);
@@ -313,8 +315,9 @@ mod tests {
     #[test]
     fn fit_target_stays_in_the_open_space() {
         let mut w = world();
-        w.space = Some("api".into());
-        assert_eq!(Filters::default().fit_target(&w), Some(w.projects[0].rect), "the terminal outside any project is ignored");
+        let other = w.new_project("other".into());
+        w.cards[1].project = Some(other);
+        assert_eq!(Filters::default().fit_target(&w), Some(w.projects[0].rect), "the other project's terminal is ignored");
         let f = Filters { text: "blog".into(), ..Default::default() };
         assert_eq!(f.fit_target(&w), Some(w.projects[0].rect), "no visible match: the whole space");
     }
@@ -370,11 +373,11 @@ mod tests {
         let mut f = Filters::default();
         f.click_status(StatusKind::WaitingInput, false);
         f.after_change(false, true, &w, &mut vec![]);
-        w.space = Some("api".into());
+        w.space = Some("other".into());
         f.clear();
         let mut ev = vec![];
         f.after_change(true, false, &w, &mut ev);
-        assert!(ev.is_empty(), "the remembered view belonged to 'All'");
+        assert!(ev.is_empty(), "the remembered view belonged to the other space");
     }
 
     #[test]
