@@ -196,7 +196,7 @@ fn a_worktree_created_with_its_recipe() {
         messages: Vec::new(),
         worktree_location: None,
     });
-    h.state_mut().dispatch(vec![Event::EnterSpace(Some("shop".into()))]);
+    h.state_mut().dispatch(vec![Event::EnterSpace("shop".into())]);
     wait(&mut h, "the agent and the repository's worktrees", 30, |h| matches!(h.state().agent_state(), LinkState::Connected { .. }) && h.state().worktrees.list("shop").is_some());
 
     // 1. Not ticked: the copies, the template command, not the setup.

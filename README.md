@@ -7,7 +7,7 @@
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](#license)
 
 All your WSL terminals on an **infinite canvas**, Figma- or Miro-style. No more tabs: every
-terminal is a card you can move and resize. Group them by project, filter them, jump straight to
+terminal is a card you can move and resize. Group them by project, link related projects, filter them, jump straight to
 the one you need, and get notified when one of them gets stuck.
 A project linked to a folder shows **changed files and their diffs live**, which makes it ideal
 for watching what Claude (or any other AI agent) is doing while it works.
@@ -22,35 +22,33 @@ for watching what Claude (or any other AI agent) is doing while it works.
   (set `TCANVAS_LANG=en` or `TCANVAS_LANG=fr` to override; any language other than French
   falls back to English).
 
-![Demo: from the overview into a project, Claude Code writes files, the Changes panel follows each diff live, then the card pulses when Claude asks before running the tests](docs/screenshots/demo.gif)
-
-![The canvas: several projects, each a group linked to its folder with a Claude Code session and its tools; wires between related groups, statuses and the minimap](docs/screenshots/overview.png)
+![Demo: from a project to a linked one, Claude Code writes files, the Changes panel follows each diff live, then the card pulses when Claude asks before running the tests](docs/screenshots/demo.gif)
 
 ## Features
 
 - **Infinite canvas**: pan, zoom around the cursor, minimap, smooth camera flights. Zoomed out,
   cards turn into readable previews (title, status, last lines).
 - **Projects as spaces**: each project is its own canvas, opened from a chip in the top bar or
-  with `Ctrl+Shift+1`…`9`; **All** shows every project at once.
-- **Groups that fit their terminals**: the frame always wraps its cards, drag and drop moves
-  terminals between groups, and nothing ever overlaps.
+  with `Ctrl+Shift+1`…`9`. One of them is always open; closing it goes back to the last one
+  visited.
+- **Terminals that never overlap**: the one you drop keeps its place, its neighbors move aside.
 - **Linked folder**: new terminals in a group open in its folder, picked with a WSL folder browser.
 - **Live changes**: modified files, their diffs against `HEAD`, and the branch's recent commits.
-- **A whole canvas per group**: an open group has no frame, its label is a bar pinned at the top
+- **A whole canvas per group**: the label of the open group is a bar pinned at the top
   left, and terminals stay in the group wherever they are dropped.
 - **Status and notifications**: waiting for input, failed, long command finished,
   terminal stopped, as in-app toasts, desktop notifications when the window is in the background
   (Windows toasts, D-Bus on Linux) and a pulsing border on the card.
 - **Status filters, text filter and a "go to" palette** across all projects.
-- **Wires between groups** to show how projects relate (an API and its front end, the infra they
-  run on); a click flies to the other group. Inside a project's space, every group reachable
-  through its wires (the whole chain) shows as a `⇄ name` chip in one row under the label.
+- **Links between projects** that go together (an API and its front end, the infra they run on):
+  every project of the chain, linked directly or through others, is one click away as a `⇄ name`
+  chip under the open project's label.
 - **Clipboard** like Windows Terminal: selection copied on release, right-click or
   `Ctrl+Shift+V` to paste. Pasting an image (a screenshot...) saves it as a PNG and pastes its
   path, which coding agents such as Claude Code turn into an attachment.
 - **Clean shutdown**: closing a terminal really stops its shell and every process it started.
   A terminal whose session ended offers **Restart** or **Remove**.
-- **Persistent layout**: cards, groups, wires, the open project and the view are saved.
+- **Persistent layout**: cards, groups, links, the open project and the view are saved.
 - **Updates from the app**: a new release shows a toast and an **Update** button with its
   release notes; one click downloads it, checks it against `SHA256SUMS`, swaps the binaries and
   restarts (terminals keep running). After an update, "What's new" lists the changes. Click the
@@ -161,32 +159,29 @@ Agent commands: `tcanvas-agent` (server mode, used by the app), `tcanvas-agent i
 
 | Gesture | Effect |
 |---|---|
-| Double-click on empty canvas | New terminal here (in the project under the cursor) |
+| Double-click on empty canvas | New terminal here, in the open project (without any project, one is created for it) |
 | **+ Terminal** in the top bar | New terminal in the open project (`Ctrl+Shift+N`) |
-| **+ Project** in the top bar | New empty project (group) |
+| **+ Project** in the top bar | New empty project (group), opened and ready to be named |
 | **+ Terminal** next to a group's label · big button in the middle of an empty group | New terminal in that group (in its linked folder), placed next to the others |
 | Drag empty canvas · middle-click drag | Pan the view (closed hand) |
 | **Hold Shift** · Shift + drag | Hand tool: pan from anywhere, even over a terminal |
 | Mouse wheel · Ctrl + wheel | Scroll · zoom around the cursor |
 | Click a card | Give it the keyboard (a zoomed-out preview card flies in so you can type) |
 | Drag the title bar · bottom-right corner | Move · resize (the terminal follows) |
-| In **All**, drop a terminal **on a group's frame** · **outside any frame** | It joins that group · it leaves its group (red dashes while dragging) |
-| Right-click the title bar → **Move to** | Send the terminal to another group (or out of any group), even from a space where the others are hidden |
+| Right-click the title bar → **Move to** | Send the terminal to another group |
 | Double-click the title bar | Center and zoom on the card |
 | **×** on the title bar | Close the terminal after confirmation: the shell and **all** its processes |
 | Right-click the title bar | Rename, center and zoom, move to, close |
 | Right-click inside a terminal · Alt + right-click | Paste · tmux's own menu |
-| In **All**, **Alt + drag** from a group's label onto another group | Link the two groups with a **wire** |
-| Click a wire · right-click | Fly to the other group · delete the wire |
-| Click a linked-group chip (`⇄ web`) in a project's space | Open that group's space |
+| **⇄ +** under the group's label | **Link** it to another group, picked in a searchable list (arrows, Enter, Esc) |
+| Click a linked-group chip (`⇄ web`) · right-click | Open that group · **remove the link** (for a group linked through another one, says which) |
 | Click the minimap | Go there |
-| Group label: drag (in **All**) · **double-click** · right-click | Move it with its cards · **rename in place** (Enter confirms, Esc cancels) · menu: new terminal here, rename, linked folder, color, remove the frame (keep the terminals), close the group |
+| Group label: **double-click** · right-click | **rename in place** (Enter confirms, Esc cancels) · menu: new terminal here, rename, linked folder, color, close the group |
 | **×** on a group's label | Close the group **and all its terminals**, after confirmation (lists the running commands) |
 | **📁** next to the label | **Link a folder**: a picker that browses WSL (breadcrumb, ⌂, ⬆, recent folders, filter, ⎇ git marker, editable path), opened on the folder of one of the group's terminals; **Unlink** removes it |
-| **Δ n** next to a linked group's label | Number of uncommitted files; opens the Changes panel (also from **All**) |
+| **Δ n** next to a linked group's label | Number of uncommitted files; opens the Changes panel |
 | **Δ Changes** (top bar, linked group open) | Panel of changed files, recent commits and their diffs, live |
 | A project's chip in the top bar | **Open that project alone**, framed and centered in one click: the other projects are hidden (🔔 = a terminal there needs attention, ✎ = files are being written there) |
-| **All** chip | Overview of every project, for organizing |
 | **🔔 n** in the top bar | Go to the next terminal that needs attention |
 
 Global shortcuts (they work even when a terminal has the keyboard):
@@ -205,15 +200,13 @@ Ctrl+C, Ctrl+K, Ctrl+P, Ctrl+plus/minus, Esc, Tab… go to the terminal. Ctrl+V 
 A mouse selection (in tmux) is copied to the system clipboard; `Ctrl+Shift+C` never sends ^C.
 
 **Spaces**: each project is a separate canvas. Only one is visible at a time; a terminal created
-while a project is open belongs to it. Terminals outside any project only appear in **All**.
-A project always opens framed on its whole content; **All** restores the overview you left.
-The open project and the view are saved. A group's space has no frame: its label is a bar
-pinned at the top left (rename, folder, new terminal, changes, close) and a terminal dropped
-anywhere stays in the group.
+while a project is open belongs to it, and stays in it wherever it is dropped. A project
+always opens framed on its whole content; the open project and the view are saved. Its label is a
+bar pinned at the top left (rename, folder, new terminal, changes, close), above the row of its
+linked projects. A tmux session found without a card, or a terminal an older version kept outside
+any project, goes to a project named **Recovered terminals**.
 
-**Nothing overlaps**: a growing group pushes neighboring groups (and their terminals) aside;
-a terminal outside any group, dropped or created against a frame, jumps to the nearest free spot;
-inside a group, the dropped terminal keeps its place and its neighbors move aside.
+**Nothing overlaps**: a dropped terminal keeps its place and its neighbors move aside.
 
 **Mouse wheel**: it scrolls whatever is under the pointer (terminal, even without the keyboard,
 panel, list, menu, window) and only pans the view over empty canvas.
@@ -222,10 +215,9 @@ panel, list, menu, window) and only pans the view over empty canvas.
 and frames the view on its terminals (Ctrl+click: combine); click again, or **× filter**, to remove
 the filter and return to the previous view. Other terminals are dimmed, never hidden.
 
-**Groups**: a terminal belongs to one group, and the group's frame **always wraps its terminals**
-(it grows and shrinks with them). In **All**, the frame stays put while you drag one of its
-terminals: drop it outside to take it out of the group, drop it on another frame to move it there.
-Inside a group, use **Move to** in the terminal's menu.
+**Links**: a link goes both ways, and the row under the label lists the whole chain: with A linked
+to B and B to C, A offers both B and C. C then depends on the link with B; give A its own link to
+C to keep it.
 
 **Linked folder and changes**: new terminals in a linked group open in its folder. The agent scans
 the folder every 2 s (`git status` + `git diff HEAD`, untracked files included, without ever

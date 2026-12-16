@@ -13,8 +13,8 @@ pub enum Notice {
         secs: u64,
     },
     Stopped,
-    /// The terminal was moved to this group (`None`: outside any group). Information only.
-    Moved(Option<String>),
+    /// The terminal was moved to this group. Information only.
+    Moved(String),
     /// Text copied to the clipboard from this terminal (tmux selection).
     Copied,
     /// Text sent to this terminal by the app did not arrive, for this reason (kept on the card).
@@ -112,12 +112,10 @@ pub enum Event {
     Unfocus,
     /// Smoothly moves the camera to the card, then focuses it.
     FlyTo(CardId),
-    /// Opens a project's space (the only one visible), or "All" with `None`.
-    EnterSpace(Option<ProjectId>),
+    /// Opens a project's space (the only one visible).
+    EnterSpace(ProjectId),
     /// Frames the camera on a world area.
     FitRect(Rect),
-    /// Like `FitRect`, but only if the area isn't already fully visible.
-    RevealRect(Rect),
     /// Flies the camera back to a given view, e.g. the one from before a filter.
     FlyCamera(Camera),
     RenameCard(CardId, Option<String>),
@@ -129,9 +127,8 @@ pub enum Event {
     RespawnCard(CardId),
     /// Removes the card without touching the tmux session.
     RemoveCard(CardId),
-    NewProject {
-        at: Option<Pos2>,
-    },
+    /// New empty group: opened, its name ready to be typed.
+    NewProject,
     RenameProject(ProjectId, String),
     SetProjectCwd(ProjectId, Option<String>),
     SetProjectColor(ProjectId, [u8; 3]),
@@ -139,16 +136,14 @@ pub enum Event {
     MoveProject(ProjectId, usize),
     /// Sorts the groups by name (A to Z, ignoring case), once: they can still be dragged after.
     SortProjects,
-    /// Deletes the frame; the terminals remain.
+    /// Removes the group, once its terminals are closed.
     RemoveProject(ProjectId),
     /// Asks for confirmation before closing the group and all its terminals.
     RequestCloseProject(ProjectId),
-    /// Changes a terminal's group (`None`: outside any group). `relocate`: place it next to the
-    /// target group's members ("Move to" menu), otherwise it stays where it was dropped.
+    /// Moves a terminal to another group, next to its members ("Move to" menu).
     AssignCard {
         card: CardId,
-        project: Option<ProjectId>,
-        relocate: bool,
+        project: ProjectId,
     },
     /// The terminal was just placed or resized: it keeps its spot, its group neighbors move aside.
     SettleCard(CardId),
@@ -160,8 +155,8 @@ pub enum Event {
     ToggleChanges,
     /// Opens or closes the "Tasks" panel.
     ToggleTasks,
-    /// Opens the "Changes" panel on this group.
-    ShowChanges(ProjectId),
+    /// Opens the "Changes" panel if it is closed.
+    ShowChanges,
     /// The "Changes" panel shows this worktree folder of the group's repository instead of the
     /// group's folder (`None`: the group's folder again).
     ViewWorktree(ProjectId, Option<String>),

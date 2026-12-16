@@ -1,14 +1,14 @@
 //! "Go to" palette (Ctrl+Shift+P): fuzzy search among terminals and projects,
 //! Enter to fly there. Also lists the "Keyboard shortcuts" window.
 
-use egui::{Align2, Id, Key, Modal, Modifiers, RichText, TextEdit};
-use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
-use nucleo_matcher::{Config, Matcher};
+use egui::{Align2, Id, Modal, RichText, TextEdit};
 
 use crate::features::shortcuts::keymap;
 use crate::shell::event::Event;
+use crate::shell::fuzzy;
 use crate::shell::i18n::t;
 use crate::shell::theme;
+use crate::shell::widgets::list_keys;
 use crate::shell::world::{Card, CardId, ProjectId, World};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,21 +42,11 @@ pub fn rank(query: &str, candidates: &[Candidate]) -> Vec<Target> {
         order.sort_by(|(ia, a), (ib, b)| group(a).cmp(&group(b)).then(b.z.cmp(&a.z)).then(ia.cmp(ib)));
         return order.into_iter().map(|(_, c)| c.target.clone()).collect();
     }
-    let mut matcher = Matcher::new(Config::DEFAULT.match_paths());
-    let pattern = Pattern::parse(query, CaseMatching::Ignore, Normalization::Smart);
-    let items = candidates.iter().enumerate().map(|(i, c)| Item(i, c.haystack.as_str()));
-    let mut scored: Vec<(usize, u32)> = pattern.match_list(items, &mut matcher).into_iter().map(|(item, score)| (item.0, score)).collect();
+    let texts: Vec<&str> = candidates.iter().map(|c| c.haystack.as_str()).collect();
+    let mut scored = fuzzy::matches(query, &texts);
     let is_project = |i: usize| matches!(candidates[i].target, Target::Project(_));
     scored.sort_by(|a, b| b.1.cmp(&a.1).then(is_project(b.0).cmp(&is_project(a.0))).then(candidates[b.0].z.cmp(&candidates[a.0].z)));
     scored.into_iter().map(|(i, _)| candidates[i].target.clone()).collect()
-}
-
-struct Item<'a>(usize, &'a str);
-
-impl AsRef<str> for Item<'_> {
-    fn as_ref(&self) -> &str {
-        self.1
-    }
 }
 
 pub fn candidates(world: &World) -> Vec<Candidate> {
@@ -74,7 +64,7 @@ pub fn candidates(world: &World) -> Vec<Candidate> {
 pub fn go_to(world: &World, target: &Target) -> Option<Event> {
     match target {
         Target::Card(id) => Some(Event::FlyTo(id.clone())),
-        Target::Project(id) => world.project(id).map(|p| Event::EnterSpace(Some(p.id.clone()))),
+        Target::Project(id) => world.project(id).map(|p| Event::EnterSpace(p.id.clone())),
         Target::Shortcuts => Some(Event::ShowShortcuts),
     }
 }
@@ -102,14 +92,7 @@ impl Jump {
             return;
         }
         let results = rank(&self.query, &candidates(world));
-        let (down, up, enter) = ctx.input_mut(|i| (i.consume_key(Modifiers::NONE, Key::ArrowDown), i.consume_key(Modifiers::NONE, Key::ArrowUp), i.consume_key(Modifiers::NONE, Key::Enter)));
-        if down {
-            self.selected = (self.selected + 1).min(results.len().saturating_sub(1));
-        }
-        if up {
-            self.selected = self.selected.saturating_sub(1);
-        }
-        self.selected = self.selected.min(results.len().saturating_sub(1));
+        let (enter, _) = list_keys(ctx, &mut self.selected, results.len());
 
         let mut chosen = enter.then(|| results.get(self.selected).cloned()).flatten();
         let area = egui::Area::new(Id::unique("jump-area")).anchor(Align2::CENTER_TOP, [0.0, 80.0]);

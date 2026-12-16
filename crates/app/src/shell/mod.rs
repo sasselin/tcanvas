@@ -2,6 +2,7 @@
 
 pub mod event;
 pub mod fonts;
+pub mod fuzzy;
 pub mod i18n;
 pub mod launch;
 pub mod theme;
@@ -12,7 +13,7 @@ pub mod world;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 
-use egui::{Align, Align2, CentralPanel, FontId, Frame, Id, Layout, Panel, RichText, Ui};
+use egui::{Align, CentralPanel, Frame, Id, Layout, Panel, RichText, Ui};
 
 use crate::features::agent_link::{AgentLink, AgentMode};
 use crate::features::canvas::Canvas;
@@ -90,7 +91,7 @@ impl App {
             worktrees: Worktrees::new(&config.config_dir),
             projects: Projects::default(),
             spaces: Spaces::default(),
-            wires: Wires,
+            wires: Wires::default(),
             filters: Filters::default(),
             jump: Jump::default(),
             shortcuts_help: Shortcuts::default(),
@@ -139,6 +140,7 @@ impl App {
             || self.shortcuts_help.is_open()
             || self.cards.has_dialog()
             || self.projects.has_dialog()
+            || self.wires.has_dialog()
             || self.worktrees.has_dialog()
             || self.tasks.has_dialog()
     }
@@ -159,6 +161,8 @@ impl App {
 
     fn run_shortcuts(&mut self, ctx: &egui::Context, events: &mut Vec<Event>) {
         for s in std::mem::take(&mut self.shortcuts) {
+            // The link list keeps the keyboard while it is open: it gives way.
+            self.wires.close_list();
             match s {
                 Shortcut::Jump => self.jump.open(),
                 Shortcut::Help => self.shortcuts_help.open(),
@@ -180,7 +184,7 @@ impl App {
                 }
                 Shortcut::Project(n) => {
                     if let Some(p) = self.world.projects.get(n - 1) {
-                        events.push(Event::EnterSpace(Some(p.id.clone())));
+                        events.push(Event::EnterSpace(p.id.clone()));
                     }
                 }
             }
@@ -246,7 +250,8 @@ impl App {
             self.world.refit_projects();
             self.canvas.background(ui, &mut self.world, &mut events);
             let vp = self.canvas.viewport();
-            self.projects.ui(ui, &mut self.world, vp, &mut events);
+            self.spaces.keep_open(&mut self.world, vp);
+            self.projects.ui(ui, &self.world, vp, &mut events);
             self.wires.ui(ui, &self.world, vp, &mut events);
             let filters = &self.filters;
             let dimmed = |w: &World, c: &Card| filters.dims(w, c);
@@ -255,14 +260,12 @@ impl App {
             self.canvas.hand_tool(ui, &mut self.world);
             self.canvas.navigate(ui, &mut self.world, wheel_taken);
             self.canvas.animate(ui, &mut self.world, &mut events);
-            if self.world.cards.is_empty() && self.world.projects.is_empty() {
-                ui.painter().text(vp.center(), Align2::CENTER_CENTER, t().empty_canvas, FontId::proportional(18.0), theme::TEXT_DIM);
-            }
         });
 
         self.jump.ui(&ctx, &self.world, &mut events);
         self.cards.dialogs(&ctx, &self.world, &mut events);
         self.projects.dialogs(&ctx, &self.world, &mut events);
+        self.wires.dialogs(&ctx, &self.world, &mut events);
         self.worktrees.dialogs(&ctx, &self.world, &mut events);
         self.tasks.dialogs(&ctx, &mut events);
         self.notifications.ui(&ctx, &self.world, &mut events);
@@ -292,12 +295,13 @@ impl App {
             let mut out = Vec::new();
             let w = &mut self.world;
             self.cards.handle(&ev, w, &mut out);
+            // Before the groups: closing the open one needs its neighbors. Before the camera: going
+            // to a hidden terminal opens its space first.
+            self.spaces.handle(&ev, w, &mut out);
             self.projects.handle(&ev, w, &mut out);
             self.changes.handle(&ev, w, &mut out);
             self.tasks.handle(&ev, w, &mut out);
             self.worktrees.handle(&ev, w, &mut out);
-            // Before the camera: going to a hidden terminal opens its space first.
-            self.spaces.handle(&ev, w, &mut out);
             self.wires.handle(&ev, w, &mut out);
             self.canvas.handle(&ev, w, &mut out);
             self.agent.handle(&ev, w, &mut out);
