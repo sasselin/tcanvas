@@ -153,6 +153,10 @@ pub enum Event {
     Agent(AgentEvent),
     /// Opens or closes the "Changes" panel.
     ToggleChanges,
+    /// Sets the share of the "Changes" panel's height its list takes (`None`: the default).
+    SetChangesSplit(Option<f32>),
+    /// Wraps the long diff lines, or not.
+    WrapDiff(bool),
     /// Opens or closes the "Tasks" panel.
     ToggleTasks,
     /// Opens the "Changes" panel if it is closed.

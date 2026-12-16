@@ -27,6 +27,10 @@ pub struct LayoutFile {
     pub space: Option<ProjectId>,
     #[serde(default)]
     pub changes_open: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changes_split: Option<f32>,
+    #[serde(default)]
+    pub changes_wrap: bool,
     #[serde(default)]
     pub tasks_open: bool,
 }
@@ -75,6 +79,8 @@ impl Persistence {
                 world.wires = file.wires.into_iter().filter(|w| w.from != w.to && world.project(&w.from).is_some() && world.project(&w.to).is_some()).collect();
                 world.space = file.space.filter(|id| world.project(id).is_some());
                 world.changes_open = file.changes_open;
+                world.changes_split = file.changes_split;
+                world.changes_wrap = file.changes_wrap;
                 world.tasks_open = file.tasks_open;
                 for mut card in file.cards {
                     // Version 1: a card belonged to the frame containing its center.
@@ -119,6 +125,8 @@ impl Persistence {
             wires: world.wires.clone(),
             space: world.space.clone(),
             changes_open: world.changes_open,
+            changes_split: world.changes_split,
+            changes_wrap: world.changes_wrap,
             tasks_open: world.tasks_open,
         };
         match write_atomic(&self.path, &serde_json::to_vec_pretty(&file).expect("layout serializes")) {
@@ -203,6 +211,8 @@ mod tests {
         w.add_card(b);
         w.refit_projects();
         w.changes_open = true;
+        w.changes_split = Some(0.625);
+        w.changes_wrap = true;
         w.tasks_open = true;
         w
     }
@@ -230,6 +240,7 @@ mod tests {
         assert!(!a.attention, "runtime state is not saved");
         assert_eq!((a.project.as_deref(), loaded.cards[1].project.as_deref()), (Some("p1"), Some("p2")));
         assert!(loaded.changes_open && loaded.tasks_open);
+        assert_eq!((loaded.changes_split, loaded.changes_wrap), (Some(0.625), true));
         assert!(!dir.join("layout.json.tmp").exists());
         fs::remove_dir_all(dir).unwrap();
     }
@@ -314,6 +325,7 @@ mod tests {
         assert!(w.projects[0].templates.is_empty());
         assert!(w.projects[0].messages.is_empty());
         assert_eq!(w.projects[0].worktree_location, None, "worktrees go to the default location");
+        assert_eq!((w.changes_split, w.changes_wrap), (None, false), "the Changes panel looks as before");
         p.save_now(&w);
         let saved = fs::read_to_string(dir.join("layout.json")).unwrap();
         assert!(!saved.contains("templates") && !saved.contains("messages") && !saved.contains("worktree_location"), "{saved}");

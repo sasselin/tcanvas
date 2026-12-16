@@ -208,6 +208,11 @@ pub struct World {
     pub focused: Option<CardId>,
     /// "Changes" panel open (saved).
     pub changes_open: bool,
+    /// Share of the "Changes" panel's height its list takes, once set by hand (saved). `None`: what
+    /// the list needs, up to a default share.
+    pub changes_split: Option<f32>,
+    /// Long diff lines wrap inside the panel (saved).
+    pub changes_wrap: bool,
     /// "Tasks" panel open (saved).
     pub tasks_open: bool,
     /// Last file modification seen in each project's linked folder (Unix seconds).

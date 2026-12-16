@@ -4335,3 +4335,117 @@ fn closing_a_project_during_a_camera_flight_still_frames_the_next_one() {
     assert_eq!(h.state().world.space.as_deref(), Some("p-web"));
     assert!(sees_whole(&h, project_rect(&h, "p-web")));
 }
+
+// --- Changes panel: split and line wrap ------------------------------------------------------
+
+/// The `api` project with its Changes panel open on two files, and the diff of the first one.
+fn changes_open(h: &mut Harness<'_, App>, diff: &str) {
+    if h.state().world.project("p-api").is_none() {
+        add_project(h, "api", Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 500.0)));
+        h.state_mut().world.projects[0].cwd = Some("~/api".into());
+        h.state_mut().world.changes_open = true;
+    }
+    steps(h, 3);
+    let now = tcanvas::shell::world::unix_now();
+    h.state_mut().dispatch(vec![Event::Agent(changes("p-api", &[("src/main.rs", now - 60), ("src/old.rs", now - 600)]))]);
+    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Diff { key: "p-api".into(), file: "src/main.rs".into(), text: diff.into(), truncated: false, problem: None })]);
+    steps(h, 5);
+}
+
+const SPLIT_FR: &str = "Glisser pour redimensionner la liste et le diff · double-clic : taille par défaut";
+const SPLIT_EN: &str = "Drag to resize the list and the diff · double-click: default size";
+
+#[test]
+fn the_list_and_the_diff_are_resized_by_dragging_the_line_between_them() {
+    let dir = temp_dir("changes-split");
+    let y;
+    {
+        let mut h = harness(&dir);
+        changes_open(&mut h, "+new\n");
+        let start = widget_rect(&h, SPLIT_FR).center();
+        let diff = h.get_by_label("+new").rect().min.y;
+        drag(&mut h, start, start + Vec2::new(0.0, 250.0));
+        y = widget_rect(&h, SPLIT_FR).center().y;
+        assert!((y - start.y - 250.0).abs() < 12.0, "follows the pointer even with a short list: {} -> {y}", start.y);
+        assert!((h.get_by_label("+new").rect().min.y - diff - (y - start.y)).abs() < 1.0, "the diff starts lower");
+
+        // Never out of sight, at either end.
+        let at = widget_rect(&h, SPLIT_FR).center();
+        drag(&mut h, at, pos2(at.x, 895.0));
+        let low = widget_rect(&h, SPLIT_FR).center();
+        assert!(low.y < 900.0 - 80.0 && low.y > y, "room left for the diff: {low:?}");
+        drag(&mut h, low, pos2(low.x, 5.0));
+        let high = widget_rect(&h, SPLIT_FR).center();
+        assert!(high.y > h.get_by_label("Fichier modifié src/main.rs").rect().max.y, "room left for the list: {high:?}");
+
+        drag(&mut h, high, pos2(high.x, y));
+        h.state_mut().save_now();
+    }
+    // Kept after a restart, then back to the default with a double-click.
+    let mut h = harness(&dir);
+    changes_open(&mut h, "+new\n");
+    let split = widget_rect(&h, SPLIT_FR).center();
+    assert!((split.y - y).abs() < 12.0, "{} vs {y}", split.y);
+    for _ in 0..2 {
+        h.drag_at(split);
+        h.step();
+        h.drop_at(split);
+        h.step();
+    }
+    steps(&mut h, 3);
+    assert!(widget_rect(&h, SPLIT_FR).center().y < split.y - 100.0, "default: the list takes what it needs");
+}
+
+#[test]
+fn long_diff_lines_wrap_inside_the_panel_on_request() {
+    for (lang, wrap, split) in [(Lang::Fr, "Retour à la ligne", SPLIT_FR), (Lang::En, "Wrap", SPLIT_EN)] {
+        let dir = temp_dir(&format!("changes-wrap-{lang:?}"));
+        let words = format!("+{}", "some words ".repeat(30)).trim_end().to_string();
+        let path = format!("+{}", "x".repeat(300));
+        let diff = format!("{words}\n{path}\n+last\n");
+        {
+            let mut h = harness_in(&dir, lang);
+            changes_open(&mut h, &diff);
+            assert!(h.query_by_label(split).is_some());
+            let line = h.get_by_label("+last").rect().height();
+            assert!(h.get_by_label(&words).rect().height() < 1.5 * line, "off by default: one row");
+            h.get_by_label(wrap).click();
+            steps(&mut h, 3);
+            for long in [&words, &path] {
+                let r = h.get_by_label(long).rect();
+                assert!(r.height() > 2.5 * line && r.max.x <= 1400.0, "{lang:?}: several rows, inside the panel: {r:?}");
+            }
+            assert!(h.get_by_label("+last").rect().min.y >= h.get_by_label(&path).rect().max.y, "nothing overlaps");
+            h.state_mut().save_now();
+        }
+        let mut h = harness_in(&dir, lang);
+        changes_open(&mut h, &diff);
+        assert!(h.get_by_label(&words).rect().height() > 30.0, "kept after a restart");
+    }
+}
+
+#[test]
+fn a_long_wrapped_diff_scrolls_to_its_last_line() {
+    let dir = temp_dir("changes-wrap-long");
+    let mut h = harness_in(&dir, Lang::En);
+    let mut diff: String = (0..500).map(|i| format!("+line {i}{}\n", " some words".repeat(i % 40))).collect();
+    diff.push_str("+the end\n");
+    changes_open(&mut h, &diff);
+    h.get_by_label("Wrap").click();
+    steps(&mut h, 3);
+    assert!(h.query_by_label("+the end").is_none(), "only the visible lines are drawn");
+    let over = h.get_by_label("+line 0").rect().center();
+    wheel_at(&mut h, over, -1_000_000.0);
+    let end = h.get_by_label("+the end").rect();
+    // Turned off and on again in the middle: the same lines stay in view.
+    wheel_at(&mut h, over, 9_000.0);
+    let first = |h: &Harness<'_, App>| (0..500).find(|i| h.query_by_label(&format!("+line {i}{}", " some words".repeat(i % 40))).is_some()).expect("a line in view");
+    let wrapped = first(&h);
+    assert!((50..480).contains(&wrapped), "in the middle: {wrapped}");
+    for _ in 0..2 {
+        h.get_by_label("Wrap").click();
+        steps(&mut h, 5);
+        assert!(first(&h).abs_diff(wrapped) <= 1, "{} vs {wrapped}", first(&h));
+    }
+    assert!(end.max.y <= 900.0 && end.min.y > 700.0, "at the bottom of the panel: {end:?}");
+}

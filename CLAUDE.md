@@ -186,5 +186,8 @@ cargo build --release --target x86_64-pc-windows-gnu -p tcanvas   # Windows cros
 - One project is always open; no view shows several. Wires link **groups**, not terminals, from
   inside the open one: the **⇄ +** button under its label adds a link, right-click on a chip
   removes it. A terminal always belongs to a group (`World::recover_cards`).
+- **The "Keyboard shortcuts" window (`shortcuts/keymap.rs`, `sections()`) and the README tables
+  list every shortcut and mouse gesture**: any change that adds, removes or alters one updates
+  both in the same PR, including the wording of the rows around it.
 - Global shortcuts are Ctrl+Shift+<key> (`shortcut_of` in `shell/mod.rs`); digits use the
   physical key so they work on AZERTY layouts.
