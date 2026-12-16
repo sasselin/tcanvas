@@ -32,8 +32,6 @@ pub struct LayoutFile {
     pub changes_open: bool,
     #[serde(default)]
     pub tasks_open: bool,
-    #[serde(default)]
-    pub free_grid: bool,
 }
 
 /// `%APPDATA%\tcanvas\config` on Windows, `~/.config/tcanvas` on Linux.
@@ -82,7 +80,6 @@ impl Persistence {
                 world.space_cameras = file.space_cameras;
                 world.changes_open = file.changes_open;
                 world.tasks_open = file.tasks_open;
-                world.free_grid = file.free_grid;
                 for mut card in file.cards {
                     // Version 1: a card belonged to the frame containing its center.
                     if file.version < 2 {
@@ -127,7 +124,6 @@ impl Persistence {
             space_cameras: world.space_cameras.clone(),
             changes_open: world.changes_open,
             tasks_open: world.tasks_open,
-            free_grid: world.free_grid,
         };
         match write_atomic(&self.path, &serde_json::to_vec_pretty(&file).expect("layout serializes")) {
             Ok(()) => {
@@ -211,7 +207,6 @@ mod tests {
         w.refit_projects();
         w.changes_open = true;
         w.tasks_open = true;
-        w.free_grid = true;
         w
     }
 
@@ -238,7 +233,6 @@ mod tests {
         assert!(!a.attention, "runtime state is not saved");
         assert_eq!((a.project.as_deref(), loaded.cards[1].project.as_deref()), (Some("p1"), None));
         assert!(loaded.changes_open && loaded.tasks_open);
-        assert!(loaded.free_grid);
         assert!(!dir.join("layout.json.tmp").exists());
         fs::remove_dir_all(dir).unwrap();
     }
@@ -279,6 +273,29 @@ mod tests {
         assert_eq!(w.card("outside").unwrap().project, None);
         assert!(w.projects[0].rect.width() < 1000.0, "the frame fits its only member: {:?}", w.projects[0].rect);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The free grid used to be an option: its saved value, on or off, is ignored and dropped.
+    #[test]
+    fn layouts_with_the_old_free_grid_option_still_load() {
+        for old in [true, false] {
+            let dir = temp_dir(&format!("free-grid-{old}"));
+            fs::create_dir_all(&dir).unwrap();
+            let json = format!(
+                r#"{{"version":2,"camera":{{"center":{{"x":0.0,"y":0.0}},"zoom":1.0}},"cards":[],
+                "projects":[{{"id":"p","name":"API","color":[1,2,3],"rect":{{"min":{{"x":0.0,"y":0.0}},"max":{{"x":600.0,"y":400.0}}}},"cwd":null}}],
+                "wires":[],"space":"p","space_cameras":{{}},"changes_open":false,"free_grid":{old}}}"#
+            );
+            fs::write(dir.join("layout.json"), json).unwrap();
+            let mut w = World::default();
+            let mut p = Persistence::new(&dir);
+            p.load(&mut w);
+            assert_eq!(p.last_error, None);
+            assert_eq!(w.open_group().map(|p| p.name.as_str()), Some("API"));
+            p.save_now(&w);
+            assert!(!fs::read_to_string(dir.join("layout.json")).unwrap().contains("free_grid"));
+            fs::remove_dir_all(dir).unwrap();
+        }
     }
 
     /// A layout written before command templates: groups load without any, and a group without

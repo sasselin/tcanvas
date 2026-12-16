@@ -9,7 +9,7 @@ mod folder_picker;
 
 use crate::shell::event::{Event, Notice};
 use crate::shell::i18n::t;
-use crate::shell::theme::{self, HEADER_H, LINKED_ROW_GAP, LINKED_ROW_H, PINNED_MARGIN};
+use crate::shell::theme::{self, HEADER_H, PINNED_MARGIN};
 use crate::shell::widgets::confirm;
 use crate::shell::world::{Body, CardId, CommandTemplate, EMPTY_PROJECT, PROJECT_COLORS, Project, ProjectId, QuickMessage, World, new_id};
 use folder_picker::{Choice, FolderPicker};
@@ -422,11 +422,12 @@ impl Projects {
         self.editing = Some(Editing { id: p.id.clone(), text: p.name.clone(), fresh: true });
     }
 
-    /// Frames (below the cards) and their labels. With the free grid, the open group has no
-    /// frame and its label is a bar pinned at the top left of the canvas, above the cards.
+    /// "All": frames (below the cards) and their labels. The open group is the whole canvas: no
+    /// frame, and its label is a bar pinned at the top left, above the cards.
     pub fn ui(&mut self, ui: &mut Ui, world: &mut World, vp: Rect, events: &mut Vec<Event>) {
-        if world.free_grid_active() {
-            let Some(i) = world.projects.iter().position(|p| world.space.as_ref() == Some(&p.id)) else { return };
+        if let Some(space) = &world.space {
+            self.wire_from = None;
+            let Some(i) = world.projects.iter().position(|p| &p.id == space) else { return };
             let id = Id::unique(("pinned-group", &world.projects[i].id));
             // Above the cards (canvas layer), below menus and the palette.
             egui::Area::new(id).order(egui::Order::Middle).fixed_pos(vp.min).show(ui.ctx(), |ui| {
@@ -441,29 +442,23 @@ impl Projects {
         let cam = world.camera;
         for i in 0..world.projects.len() {
             let p = &world.projects[i];
-            if !world.shows_project(p) {
-                continue;
-            }
             let id = p.id.clone();
             let color = theme::rgb(p.color);
             let screen = cam.rect_to_screen(p.rect, vp);
-            if !vp.intersects(screen.expand(HEADER_H + LINKED_ROW_H + LINKED_ROW_GAP)) {
+            if !vp.intersects(screen.expand(HEADER_H + 4.0)) {
                 continue;
             }
             painter.rect_filled(screen, CornerRadius::same(10), color.gamma_multiply(0.07));
             painter.rect_stroke(screen, CornerRadius::same(10), Stroke::new(1.5, color.gamma_multiply(0.6)), StrokeKind::Inside);
             self.drag_feedback(ui, world, &id, screen, color);
-            // Open group with links: its label rises to leave room for the row of linked
-            // groups (see the `wires` slice) between the label and the frame.
-            let lift = if world.space.as_ref() == Some(&id) && !world.linked_groups(&id).is_empty() { LINKED_ROW_H + LINKED_ROW_GAP } else { 0.0 };
-            self.label(ui, world, i, pos2(screen.min.x, screen.min.y - HEADER_H - 4.0 - lift), screen, vp, false, events);
+            self.label(ui, world, i, pos2(screen.min.x, screen.min.y - HEADER_H - 4.0), screen, vp, false, events);
         }
         self.wire_drag(ui, world, vp, events);
     }
 
     /// A group's label (name, folder, new terminal, changes, ×) from `header_min`, and the
-    /// empty-group button in the middle of `body`, clipped to `clip`. `pinned`: fixed bar of the
-    /// free grid. Returns the screen area covered by the label.
+    /// empty-group button in the middle of `body`, clipped to `clip`. `pinned`: fixed bar of
+    /// the open group. Returns the screen area covered by the label.
     #[allow(clippy::too_many_arguments)]
     fn label(&mut self, ui: &mut Ui, world: &mut World, i: usize, header_min: Pos2, body: Rect, clip: Rect, pinned: bool, events: &mut Vec<Event>) -> Rect {
         let painter = ui.painter_at(clip);
@@ -567,7 +562,7 @@ impl Projects {
             }
         }
 
-        let head = ui.interact(header, eid.with("head"), Sense::click_and_drag()).on_hover_text(t().group_header_hint);
+        let head = ui.interact(header, eid.with("head"), Sense::click_and_drag()).on_hover_text(if pinned { t().open_group_header_hint } else { t().group_header_hint });
         // × button at the end of the label, registered after: it wins the click.
         let close_rect = Rect::from_min_size(pos2(header.max.x - CLOSE_W, header.min.y), vec2(CLOSE_W, HEADER_H));
         let close = ui.interact(close_rect, eid.with("close"), Sense::click()).on_hover_text(t().close_group_hint);
@@ -584,7 +579,7 @@ impl Projects {
         if close.clicked() {
             events.push(Event::RequestCloseProject(id.clone()));
         }
-        // Pinned bar (free grid): the group is the whole canvas, there is nothing to move it
+        // Pinned bar: the group is the whole canvas, there is nothing to move it
         // against nor to link it to.
         if !pinned && head.drag_started_by(PointerButton::Primary) && ui.input(|inp| inp.modifiers.alt) {
             self.wire_from = Some(id.clone());
@@ -630,8 +625,8 @@ impl Projects {
         }
     }
 
-    /// While a terminal is dragged: the frame it will land in lights up; leaving the open
-    /// group is signaled (red dashes), since the terminal will then leave this space.
+    /// While a terminal is dragged: the frame it will land in lights up; leaving
+    /// its group is signaled (red dashes).
     fn drag_feedback(&self, ui: &Ui, world: &World, id: &str, screen: Rect, color: egui::Color32) {
         let Some(card) = world.dragging.as_deref().and_then(|c| world.card(c)) else { return };
         let target = world.drop_target(card.rect.center());

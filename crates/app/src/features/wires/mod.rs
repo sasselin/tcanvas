@@ -77,13 +77,6 @@ pub fn row_rects(origin: Pos2, sizes: &[Vec2], max_x: f32) -> Vec<Rect> {
         .collect()
 }
 
-/// `r` moved (not resized) so it fits in `area` when it can.
-pub fn keep_inside(r: Rect, area: Rect) -> Rect {
-    let dx = (area.max.x - r.max.x).min(0.0) + (area.min.x - r.min.x).max(0.0);
-    let dy = (area.max.y - r.max.y).min(0.0) + (area.min.y - r.min.y).max(0.0);
-    r.translate(vec2(dx, dy))
-}
-
 #[derive(Default)]
 pub struct Wires;
 
@@ -135,20 +128,13 @@ impl Wires {
         }
     }
 
-    /// The row of linked groups under the open group's label: under the pinned bar with the
-    /// free grid, otherwise between the label (lifted by `projects`) and the frame.
+    /// The row of linked groups under the open group's pinned bar.
     fn linked_row_ui(&mut self, ui: &mut Ui, world: &World, space: &str, vp: Rect, events: &mut Vec<Event>) {
-        let Some(home) = world.project(space) else { return };
         let linked = world.linked_groups(space);
         if linked.is_empty() {
             return;
         }
-        let origin = if world.free_grid_active() {
-            vp.min + vec2(PINNED_MARGIN, PINNED_MARGIN + HEADER_H + LINKED_ROW_GAP)
-        } else {
-            let frame = world.camera.rect_to_screen(home.rect, vp);
-            pos2(frame.min.x, frame.min.y - 4.0 - LINKED_ROW_H)
-        };
+        let origin = vp.min + vec2(PINNED_MARGIN, PINNED_MARGIN + HEADER_H + LINKED_ROW_GAP);
         let font = FontId::proportional(13.0);
         let labels: Vec<(String, Vec2)> = linked
             .iter()
@@ -159,18 +145,14 @@ impl Wires {
             })
             .collect();
         let sizes: Vec<Vec2> = labels.iter().map(|(_, s)| *s).collect();
-        let area = vp.shrink(CHIP_GAP);
-        let rects = row_rects(origin, &sizes, area.max.x);
-        // A frame bigger than the view would push the row off screen: keep it inside.
-        let bounds = rects.iter().copied().reduce(|a, b| a.union(b)).unwrap_or(Rect::NOTHING);
-        let shift = keep_inside(bounds, area).min - bounds.min;
+        let rects = row_rects(origin, &sizes, vp.max.x - CHIP_GAP);
         // Above the cards (canvas layer), like the pinned bar, below menus and the palette.
         egui::Area::new(Id::unique(("linked-row", space))).order(egui::Order::Middle).fixed_pos(vp.min).show(ui.ctx(), |ui| {
             ui.set_clip_rect(vp);
             let painter = ui.painter_at(vp);
             for ((other, (text, _)), rect) in linked.iter().zip(&labels).zip(rects) {
                 // Rounded to the UI grid, like egui's own widgets.
-                let rect = rect.translate(shift).round_ui();
+                let rect = rect.round_ui();
                 let resp = ui.interact(rect, Id::unique(("wire-chip", space, &other.id)), Sense::click()).on_hover_text((t().linked_group_hint)(&other.name));
                 resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text));
                 let color = theme::rgb(other.color);
@@ -235,17 +217,6 @@ mod tests {
         let s = sample(p, 10);
         assert_eq!(s.len(), 11);
         assert!((s[0] - p[0]).length() < 1e-3 && (s[10] - p[3]).length() < 1e-3);
-    }
-
-    #[test]
-    fn chips_are_kept_on_screen() {
-        let area = Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 800.0));
-        let off_right = Rect::from_min_size(pos2(980.0, 100.0), Vec2::new(80.0, 24.0));
-        assert_eq!(keep_inside(off_right, area), Rect::from_min_size(pos2(920.0, 100.0), Vec2::new(80.0, 24.0)));
-        let below = Rect::from_min_size(pos2(10.0, 790.0), Vec2::new(80.0, 24.0));
-        assert_eq!(keep_inside(below, area).max.y, 800.0);
-        let inside = Rect::from_min_size(pos2(10.0, 10.0), Vec2::new(80.0, 24.0));
-        assert_eq!(keep_inside(inside, area), inside);
     }
 
     #[test]

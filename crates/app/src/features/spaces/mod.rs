@@ -242,19 +242,6 @@ impl Spaces {
         resp.response.on_hover_text(t().all_groups_menu_hint);
     }
 
-    /// Inside a group only: the "free grid" option (the group is the whole canvas).
-    pub fn free_grid_ui(&mut self, ui: &mut Ui, world: &World, events: &mut Vec<Event>) {
-        if world.space.is_none() {
-            return;
-        }
-        ui.separator();
-        let on = world.free_grid;
-        let chip = Button::selectable(on, RichText::new(t().free_grid).color(if on { theme::CARD_BG } else { theme::TEXT })).fill(if on { theme::TEXT } else { Color32::TRANSPARENT });
-        if ui.add(chip).on_hover_text(t().free_grid_hint).clicked() {
-            events.push(Event::ToggleFreeGrid);
-        }
-    }
-
     pub fn handle(&mut self, ev: &Event, world: &mut World, out: &mut Vec<Event>) {
         let vp = self.viewport();
         match ev {
@@ -284,10 +271,6 @@ impl Spaces {
                 if sort_by_name(&mut world.projects) {
                     world.touch();
                 }
-            }
-            Event::ToggleFreeGrid => {
-                world.free_grid = !world.free_grid;
-                world.touch();
             }
             Event::RemoveProject(id) => {
                 world.space_cameras.remove(id.as_str());
@@ -377,17 +360,6 @@ mod tests {
         handle(&mut s, &mut w, Event::EnterSpace(Some("api".into())));
         let out = handle(&mut s, &mut w, Event::EnterSpace(Some("api".into())));
         assert!(matches!(out.as_slice(), [Event::FitRect(r)] if r.contains_rect(w.projects[0].rect)));
-    }
-
-    #[test]
-    fn free_grid_toggles_and_is_saved() {
-        let mut w = world();
-        let mut s = Spaces::default();
-        let rev = w.revision;
-        handle(&mut s, &mut w, Event::ToggleFreeGrid);
-        assert!(w.free_grid && w.revision > rev);
-        handle(&mut s, &mut w, Event::ToggleFreeGrid);
-        assert!(!w.free_grid);
     }
 
     fn order(w: &World) -> Vec<&str> {
