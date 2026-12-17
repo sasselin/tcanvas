@@ -1163,6 +1163,11 @@ fn an_agent_killed_during_the_fast_forward_is_never_said_to_have_applied_nothing
     on_main_moving(&s.shop, &format!("    touch '{}'; i=0; while [ ! -e '{}' ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done", started.display(), go_file.display()));
     go(&pauses, "prepared");
     until("git mid fast-forward", || started.exists());
+    // The agent writes git's pid down just after starting it: killed before that, it could not be told.
+    let records = s.home().join(".local/share/tcanvas/merge/in-progress");
+    until("git's pid on record", || {
+        std::fs::read_dir(&records).unwrap().flatten().any(|f| std::fs::read_to_string(f.path()).is_ok_and(|t| t.contains("\"git_pid\":") && !t.contains("\"git_pid\":null")))
+    });
     agent.child.kill().unwrap();
     let _ = agent.child.wait();
     // The next agent, at once: still running (its git is alive), and merges there wait.
