@@ -181,7 +181,9 @@ Agent commands: `tcanvas-agent` (server mode, used by the app), `tcanvas-agent i
 | **📁** next to the label | **Link a folder**: a picker that browses WSL (breadcrumb, ⌂, ⬆, recent folders, filter, ⎇ git marker, editable path), opened on the folder of one of the group's terminals; **Unlink** removes it |
 | **Δ n** next to a linked group's label | Number of uncommitted files; opens the Changes panel |
 | **Δ Changes** (top bar, linked group open) | Panel of changed files, recent commits and their diffs, live |
-| A project's chip in the top bar | **Open that project alone**, framed and centered in one click: the other projects are hidden (🔔 = a terminal there needs attention, ✎ = files are being written there) |
+| Changes panel: drag the line between the list and the diff · **double-click** it | Resize them · back to the default size (kept after a restart) |
+| **Wrap** in the Changes panel | Continue long diff lines on the next row instead of scrolling sideways |
+| A project's chip in the top bar | **Open that project alone**, framed and centered in one click: the other projects are hidden (🔔 = a terminal there needs attention, ✎ = files are being written there). Drag it to move it, right-click to sort them by name |
 | **🔔 n** in the top bar | Go to the next terminal that needs attention |
 
 Global shortcuts (they work even when a terminal has the keyboard):
@@ -193,7 +195,8 @@ Global shortcuts (they work even when a terminal has the keyboard):
 | `Ctrl+Shift+N` | New terminal |
 | `Ctrl+Shift+W` | Close the focused terminal (confirmation: Enter closes, Esc cancels) |
 | `Ctrl+Shift+F` | Filter (Enter: frame the matches) |
-| `Ctrl+Shift+0` | Show all (in the open space) |
+| `Ctrl+Shift+0` | Frame the whole open project (or the filter's matches) |
+| `Ctrl+Shift+T` | Open or close the Tasks panel |
 | `Ctrl+Shift+K` | Every shortcut and mouse gesture (also the ⌨ button of the top bar, or the "Go to" palette) |
 
 Ctrl+C, Ctrl+K, Ctrl+P, Ctrl+plus/minus, Esc, Tab… go to the terminal. Ctrl+V and `Ctrl+Shift+V` paste (an image pastes the path of a saved PNG).
