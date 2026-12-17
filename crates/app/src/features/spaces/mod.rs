@@ -1,7 +1,6 @@
-//! Spaces: each project is a separate canvas, only one is visible at a time. "All" remains
-//! available as an overview for organizing. Each space remembers its own camera. The group
-//! chips of the top bar can be dragged to reorder them, or sorted by name from their
-//! right-click menu (the order is saved).
+//! Spaces: each project is a separate canvas, and one of them is always open. Closing it goes
+//! back to the last one visited. The group chips of the top bar can be dragged to reorder them,
+//! or sorted by name from their right-click menu (the order is saved).
 
 use egui::scroll_area::{ScrollBarVisibility, ScrollSource};
 use egui::{Align, Button, Color32, CursorIcon, Layout, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, Ui, Vec2};
@@ -21,20 +20,28 @@ const FALLBACK_VIEWPORT: Vec2 = Vec2::new(1280.0, 800.0);
 pub struct Spaces {
     viewport: Option<Rect>,
     /// The space whose chip was last scrolled into view.
-    revealed: Option<Option<ProjectId>>,
+    revealed: Option<ProjectId>,
+    /// Spaces left so far, the last one at the end (each one once).
+    visited: Vec<ProjectId>,
     /// Group chips out of view at the last frame (they fill the "▾ N" menu).
     hidden: usize,
 }
 
-fn camera_key(space: Option<&str>) -> String {
-    space.unwrap_or_default().to_string()
+/// Everything the open space shows.
+pub fn space_bounds(world: &World) -> Option<Rect> {
+    let p = world.open_group()?;
+    Some(world.members(&p.id).map(|c| c.rect).fold(p.rect, |a, b| a.union(b)))
 }
 
-/// Everything the current space shows: its cards and frames.
-pub fn space_bounds(world: &World) -> Option<Rect> {
-    let cards = world.cards.iter().filter(|c| world.shows_card(c)).map(|c| c.rect);
-    let projects = world.projects.iter().filter(|p| world.shows_project(p)).map(|p| p.rect);
-    cards.chain(projects).reduce(|a, b| a.union(b))
+/// The space to open when `closed` (still in the list) goes: the last visited one that exists,
+/// otherwise its right neighbor in the top bar, otherwise the left one.
+pub fn after_closing(projects: &[Project], visited: &[ProjectId], closed: &str) -> Option<ProjectId> {
+    let exists = |id: &&ProjectId| *id != closed && projects.iter().any(|p| &p.id == *id);
+    if let Some(id) = visited.iter().rev().find(exists) {
+        return Some(id.clone());
+    }
+    let at = projects.iter().position(|p| p.id == closed)?;
+    projects.get(at + 1).or_else(|| projects.get(at.checked_sub(1)?)).map(|p| p.id.clone())
 }
 
 /// Insertion index for a chip dropped at `pointer_x`, given the chips' horizontal centers
@@ -76,21 +83,17 @@ pub fn sort_by_name(projects: &mut [Project]) -> bool {
     true
 }
 
-/// Switches to `target`. A project always opens framed on all its content (centered, ready,
-/// in a single click); "All" restores the overview left last time. The focused terminal
-/// loses the keyboard if it is not in the new space. Returns `false` if `target`
-/// does not exist.
-pub fn enter(world: &mut World, target: Option<ProjectId>, vp: Rect) -> bool {
-    if target.as_ref().is_some_and(|id| world.project(id).is_none()) {
+/// Switches to `target`, framed on all its content (centered, ready, in a single click). The
+/// focused terminal loses the keyboard if it is not in the new space. Returns `false` if
+/// `target` does not exist.
+pub fn enter(world: &mut World, target: &str, vp: Rect) -> bool {
+    if world.project(target).is_none() {
         return false;
     }
-    world.space_cameras.insert(camera_key(world.space.as_deref()), world.camera);
-    world.space = target;
-    let fitted = || space_bounds(world).map(|r| Camera::fitting(r, vp, FIT_MARGIN, FIT_MAX_ZOOM)).unwrap_or(world.camera);
-    world.camera = match (&world.space, world.space_cameras.get(&camera_key(world.space.as_deref()))) {
-        (None, Some(cam)) => *cam,
-        _ => fitted(),
-    };
+    world.space = Some(target.to_string());
+    if let Some(r) = space_bounds(world) {
+        world.camera = Camera::fitting(r, vp, FIT_MARGIN, FIT_MAX_ZOOM);
+    }
     let focused_hidden = world.focused.as_deref().and_then(|id| world.card(id)).is_some_and(|c| !world.shows_card(c));
     if focused_hidden {
         world.focused = None;
@@ -140,22 +143,36 @@ impl Spaces {
         self.viewport.filter(|r| r.is_positive()).unwrap_or(Rect::from_min_size(Pos2::ZERO, FALLBACK_VIEWPORT))
     }
 
-    /// Top bar chips: "All", then one project per chip. Only one is active. The group chips
+    /// Switches to `target` and remembers the space left.
+    fn go(&mut self, world: &mut World, target: &str) {
+        let left = world.space.clone();
+        if enter(world, target, self.viewport()) {
+            self.visited.retain(|id| left.as_ref() != Some(id));
+            self.visited.extend(left);
+        }
+    }
+
+    /// Every frame, once the canvas is measured: as soon as there is a project, one is open (a
+    /// layout saved without any, a first terminal, sessions found without a card).
+    pub fn keep_open(&mut self, world: &mut World, vp: Rect) {
+        if world.open_group().is_none()
+            && let Some(first) = world.projects.first().map(|p| p.id.clone())
+        {
+            enter(world, &first, vp);
+        }
+    }
+
+    /// Top bar: one chip per project. Only one is active. The chips
     /// take the width left over: they scroll sideways (mouse wheel) when they do not fit, the
     /// active one is scrolled into view when the space changes, and a "▾ N" menu lists them all.
     pub fn ui(&mut self, ui: &mut Ui, world: &World, vp: Rect, events: &mut Vec<Event>) {
         self.viewport = Some(vp);
-        if world.projects.is_empty() && world.space.is_none() {
+        if world.projects.is_empty() {
             return;
         }
-        let all = world.space.is_none();
         let now = crate::shell::world::unix_now();
         if world.file_activity.values().any(|&t| now.saturating_sub(t) < WRITING_SECS) {
             ui.ctx().request_repaint_after(std::time::Duration::from_secs(2));
-        }
-        let chip = Button::selectable(all, RichText::new(t().all_spaces).color(if all { theme::CARD_BG } else { theme::TEXT })).fill(if all { theme::TEXT } else { Color32::TRANSPARENT });
-        if ui.add(chip).on_hover_text(t().all_spaces_hint).clicked() {
-            events.push(Event::EnterSpace(None));
         }
         let marks: Vec<Marks> = world
             .projects
@@ -181,8 +198,8 @@ impl Spaces {
 
     /// The group chips, in a horizontal scroll area filling the available width.
     fn chips_ui(&mut self, ui: &mut Ui, world: &World, marks: &[Marks], events: &mut Vec<Event>) {
-        let reveal = self.revealed.as_ref() != Some(&world.space);
-        self.revealed = Some(world.space.clone());
+        let reveal = self.revealed != world.space;
+        self.revealed.clone_from(&world.space);
         // The vertical wheel scrolls the chips: no Shift needed.
         ui.style_mut().always_scroll_the_only_direction = true;
         let out = ScrollArea::horizontal().id_salt("space-chips").scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden).scroll_source(ScrollSource::MOUSE_WHEEL).show(ui, |ui| {
@@ -205,7 +222,7 @@ impl Spaces {
                 }
                 let resp = if resp.dragged() { resp } else { resp.on_hover_text(hint) };
                 if resp.clicked() {
-                    events.push(Event::EnterSpace(Some(p.id.clone())));
+                    events.push(Event::EnterSpace(p.id.clone()));
                 }
                 resp.context_menu(|ui| {
                     if ui.add_enabled(!is_sorted_by_name(&world.projects), Button::new(t().sort_projects)).clicked() {
@@ -235,7 +252,7 @@ impl Spaces {
                 let on = world.space.as_ref() == Some(&p.id);
                 let text = RichText::new(chip_label(&p.name, marks[n])).color(theme::rgb(p.color));
                 if ui.add(Button::selectable(on, text)).clicked() {
-                    events.push(Event::EnterSpace(Some(p.id.clone())));
+                    events.push(Event::EnterSpace(p.id.clone()));
                     ui.close();
                 }
             }
@@ -243,43 +260,28 @@ impl Spaces {
         resp.response.on_hover_text(t().all_groups_menu_hint);
     }
 
-    /// Inside a group only: the "free grid" option (the group is the whole canvas).
-    pub fn free_grid_ui(&mut self, ui: &mut Ui, world: &World, events: &mut Vec<Event>) {
-        if world.space.is_none() {
-            return;
-        }
-        ui.separator();
-        let on = world.free_grid;
-        let chip = Button::selectable(on, RichText::new(t().free_grid).color(if on { theme::CARD_BG } else { theme::TEXT })).fill(if on { theme::TEXT } else { Color32::TRANSPARENT });
-        if ui.add(chip).on_hover_text(t().free_grid_hint).clicked() {
-            events.push(Event::ToggleFreeGrid);
-        }
-    }
-
     pub fn handle(&mut self, ev: &Event, world: &mut World, out: &mut Vec<Event>) {
-        let vp = self.viewport();
         match ev {
             Event::EnterSpace(target) => {
-                if &world.space == target {
+                if world.space.as_ref() == Some(target) {
                     // Requesting the current space again reframes it.
                     if let Some(r) = space_bounds(world) {
                         out.push(Event::FitRect(r));
                     }
                 } else {
-                    enter(world, target.clone(), vp);
+                    self.go(world, target);
                 }
             }
             // Going to a hidden terminal: open its space first (before the camera flight).
             Event::FlyTo(id) => {
-                if let Some(card) = world.card(id).filter(|c| !world.shows_card(c)) {
-                    let target = world.project_of(card).map(|p| p.id.clone());
-                    enter(world, target, vp);
+                if let Some(target) = world.card(id).filter(|c| !world.shows_card(c)).and_then(|c| c.project.clone()) {
+                    self.go(world, &target);
                 }
             }
             // A task is shown in its group's space.
             Event::ShowTask { project, .. } => {
                 if world.space.as_ref() != Some(project) {
-                    enter(world, Some(project.clone()), vp);
+                    self.go(world, project);
                 }
             }
             Event::MoveProject(id, to) => {
@@ -292,19 +294,18 @@ impl Spaces {
                     world.touch();
                 }
             }
-            Event::ToggleFreeGrid => {
-                world.free_grid = !world.free_grid;
-                world.touch();
-            }
+            // The group is still in the list: its neighbors are known (see `App::dispatch`).
             Event::RemoveProject(id) => {
-                world.space_cameras.remove(id.as_str());
                 if world.space.as_ref() == Some(id) {
-                    world.space = None;
-                    if let Some(cam) = world.space_cameras.get("") {
-                        world.camera = *cam;
+                    match after_closing(&world.projects, &self.visited, id) {
+                        Some(next) => {
+                            enter(world, &next, self.viewport());
+                        }
+                        None => world.space = None,
                     }
                     world.touch();
                 }
+                self.visited.retain(|v| v != id && world.space.as_ref() != Some(v));
             }
             _ => {}
         }
@@ -341,7 +342,6 @@ mod tests {
             c.project = Some(id.into());
             w.add_card(c);
         }
-        w.add_card(Card::with_id("alone".into(), Rect::from_min_size(pos2(-9000.0, 0.0), Vec2::new(500.0, 300.0)), None));
         w
     }
 
@@ -355,48 +355,49 @@ mod tests {
     fn entering_a_project_frames_it_the_first_time() {
         let mut w = world();
         let mut s = Spaces { viewport: Some(vp()), ..Default::default() };
-        handle(&mut s, &mut w, Event::EnterSpace(Some("web".into())));
+        handle(&mut s, &mut w, Event::EnterSpace("web".into()));
         assert_eq!(w.space.as_deref(), Some("web"));
         let on_screen = w.camera.rect_to_screen(w.projects[1].rect, vp());
         assert!(vp().contains_rect(on_screen.shrink(1.0)), "{on_screen:?}");
     }
 
     #[test]
-    fn a_project_always_opens_framed_and_the_overview_keeps_its_view() {
+    fn a_project_always_opens_framed() {
         let mut w = world();
         let mut s = Spaces { viewport: Some(vp()), ..Default::default() };
-        let overview = Camera { center: pos2(123.0, 45.0), zoom: 0.3 };
-        w.camera = overview;
-        handle(&mut s, &mut w, Event::EnterSpace(Some("api".into())));
+        handle(&mut s, &mut w, Event::EnterSpace("api".into()));
         let framed = w.camera;
         // Wander off in api, go through web, then come back: api is framed again.
         w.camera = Camera { center: pos2(-5000.0, 9000.0), zoom: 2.0 };
-        handle(&mut s, &mut w, Event::EnterSpace(Some("web".into())));
+        handle(&mut s, &mut w, Event::EnterSpace("web".into()));
         assert!(vp().contains_rect(w.camera.rect_to_screen(w.projects[1].rect, vp()).shrink(1.0)), "web framed on the first click");
-        handle(&mut s, &mut w, Event::EnterSpace(Some("api".into())));
+        handle(&mut s, &mut w, Event::EnterSpace("api".into()));
         assert_eq!(w.camera, framed);
-        handle(&mut s, &mut w, Event::EnterSpace(None));
-        assert_eq!(w.camera, overview, "'All' restores the overview");
+    }
+
+    #[test]
+    fn a_project_is_open_as_soon_as_there_is_one() {
+        let mut s = Spaces::default();
+        let mut empty = World::default();
+        s.keep_open(&mut empty, vp());
+        assert_eq!(empty.space, None);
+        let mut w = world();
+        s.keep_open(&mut w, vp());
+        assert_eq!(w.space.as_deref(), Some("api"), "the first one");
+        assert!(vp().contains_rect(w.camera.rect_to_screen(w.projects[0].rect, vp()).shrink(1.0)), "framed");
+        handle(&mut s, &mut w, Event::EnterSpace("web".into()));
+        let cam = w.camera;
+        s.keep_open(&mut w, vp());
+        assert_eq!((w.space.as_deref(), w.camera), (Some("web"), cam), "the open one stays");
     }
 
     #[test]
     fn re_entering_the_current_space_reframes_it() {
         let mut w = world();
         let mut s = Spaces { viewport: Some(vp()), ..Default::default() };
-        handle(&mut s, &mut w, Event::EnterSpace(Some("api".into())));
-        let out = handle(&mut s, &mut w, Event::EnterSpace(Some("api".into())));
+        handle(&mut s, &mut w, Event::EnterSpace("api".into()));
+        let out = handle(&mut s, &mut w, Event::EnterSpace("api".into()));
         assert!(matches!(out.as_slice(), [Event::FitRect(r)] if r.contains_rect(w.projects[0].rect)));
-    }
-
-    #[test]
-    fn free_grid_toggles_and_is_saved() {
-        let mut w = world();
-        let mut s = Spaces::default();
-        let rev = w.revision;
-        handle(&mut s, &mut w, Event::ToggleFreeGrid);
-        assert!(w.free_grid && w.revision > rev);
-        handle(&mut s, &mut w, Event::ToggleFreeGrid);
-        assert!(!w.free_grid);
     }
 
     fn order(w: &World) -> Vec<&str> {
@@ -490,7 +491,7 @@ mod tests {
         let mut w = world();
         let mut s = Spaces::default();
         let cam = w.camera;
-        handle(&mut s, &mut w, Event::EnterSpace(Some("absent".into())));
+        handle(&mut s, &mut w, Event::EnterSpace("absent".into()));
         assert_eq!((w.space.as_deref(), w.camera), (None, cam));
     }
 
@@ -499,9 +500,9 @@ mod tests {
         let mut w = world();
         let mut s = Spaces::default();
         w.focused = Some("api-1".into());
-        handle(&mut s, &mut w, Event::EnterSpace(Some("api".into())));
+        handle(&mut s, &mut w, Event::EnterSpace("api".into()));
         assert_eq!(w.focused.as_deref(), Some("api-1"), "still visible: keeps the keyboard");
-        handle(&mut s, &mut w, Event::EnterSpace(Some("web".into())));
+        handle(&mut s, &mut w, Event::EnterSpace("web".into()));
         assert_eq!(w.focused, None);
     }
 
@@ -509,13 +510,17 @@ mod tests {
     fn flying_to_a_hidden_terminal_opens_its_space() {
         let mut w = world();
         let mut s = Spaces::default();
-        handle(&mut s, &mut w, Event::EnterSpace(Some("api".into())));
+        handle(&mut s, &mut w, Event::EnterSpace("api".into()));
         handle(&mut s, &mut w, Event::FlyTo("web-1".into()));
         assert_eq!(w.space.as_deref(), Some("web"));
-        handle(&mut s, &mut w, Event::FlyTo("alone".into()));
-        assert_eq!(w.space, None, "a terminal outside any project only exists in 'All'");
-        handle(&mut s, &mut w, Event::FlyTo("api-1".into()));
-        assert_eq!(w.space, None, "already visible: stay");
+        let cam = w.camera;
+        handle(&mut s, &mut w, Event::FlyTo("web-1".into()));
+        assert_eq!((w.space.as_deref(), w.camera), (Some("web"), cam), "already visible: stay");
+    }
+
+    fn close(s: &mut Spaces, w: &mut World, id: &str) {
+        handle(s, w, Event::RemoveProject(id.into()));
+        w.projects.retain(|p| p.id != id);
     }
 
     #[test]
@@ -531,15 +536,31 @@ mod tests {
     }
 
     #[test]
-    fn removing_the_active_project_returns_to_the_overview() {
+    fn closing_the_open_project_returns_to_the_last_visited_one() {
         let mut w = world();
-        let mut s = Spaces::default();
-        let overview = Camera { center: pos2(1.0, 2.0), zoom: 0.5 };
-        w.camera = overview;
-        handle(&mut s, &mut w, Event::EnterSpace(Some("api".into())));
-        w.projects.retain(|p| p.id != "api");
-        handle(&mut s, &mut w, Event::RemoveProject("api".into()));
-        assert_eq!((w.space.as_deref(), w.camera), (None, overview));
-        assert!(!w.space_cameras.contains_key("api"));
+        w.new_project("db".into());
+        let db = w.projects[2].id.clone();
+        let mut s = Spaces { viewport: Some(vp()), ..Default::default() };
+        for id in ["api", "web", &db, "web", "api"] {
+            handle(&mut s, &mut w, Event::EnterSpace(id.into()));
+        }
+        close(&mut s, &mut w, "web");
+        assert_eq!(w.space.as_deref(), Some("api"), "closing another one changes nothing");
+        close(&mut s, &mut w, "api");
+        assert_eq!(w.space.as_deref(), Some(db.as_str()), "web is gone: the one before");
+        assert!(vp().contains_rect(w.camera.rect_to_screen(w.projects[0].rect, vp()).shrink(1.0)), "framed");
+        close(&mut s, &mut w, &db);
+        assert_eq!(w.space, None, "nothing left");
+    }
+
+    #[test]
+    fn without_history_closing_goes_to_the_neighbor() {
+        let mut w = world();
+        w.new_project("db".into());
+        let db = w.projects[2].id.clone();
+        assert_eq!(after_closing(&w.projects, &[], "api").as_deref(), Some("web"), "on the right");
+        assert_eq!(after_closing(&w.projects, &[], &db).as_deref(), Some("web"), "last: on the left");
+        assert_eq!(after_closing(&w.projects, &["gone".into(), "web".into()], "web").as_deref(), Some(db.as_str()), "neither a closed one nor itself");
+        assert_eq!(after_closing(&w.projects[..1], &[], "api"), None);
     }
 }

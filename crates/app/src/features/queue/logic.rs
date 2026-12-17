@@ -5,9 +5,9 @@
 //! 1. `Waiting`: a terminal (or its coding agent) asking for permission or input, for as long as
 //!    it asks.
 //! 2. `Review`: a task in review.
-//! 3. `Alert`: a terminal stalled, failed (not a Ctrl+C) or ended, while its alert is not looked
+//! 3. `Alert`: a terminal failed (not a Ctrl+C) or ended, while its alert is not looked
 //!    at (`Card::attention`): the same statuses `event::alert` reports, and gone once the user
-//!    looked at the card, as the alert is. A stalled `tail -f` or an old failed command does not
+//!    looked at the card, as the alert is. An old failed command does not
 //!    stay in the queue forever.
 //! 4. `Ready`: a task to do whose dependencies are all finished, and that no live card works on
 //!    yet (between its start and its agent's first prompt, or moved back to todo while its card
@@ -35,7 +35,6 @@ use crate::shell::world::{Card, QueueEntry, QueueKey, QueueKind, QueueTask, Worl
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Cause {
     Waiting,
-    Stalled,
     Failed(i32),
     Stopped,
 }
@@ -51,7 +50,6 @@ fn card_cause(card: &Card) -> Option<(QueueKind, Cause)> {
     match alert(status)? {
         Notice::WaitingInput => Some((QueueKind::Waiting, Cause::Waiting)),
         _ if !card.attention => None,
-        Notice::Stalled => Some((QueueKind::Alert, Cause::Stalled)),
         Notice::Failed(code) => Some((QueueKind::Alert, Cause::Failed(code))),
         _ => Some((QueueKind::Alert, Cause::Stopped)),
     }
@@ -282,7 +280,7 @@ mod tests {
         use TermStatus::*;
         let mut w = world(&[
             ("idle", Some("api"), Idle, true),
-            ("stalled", Some("api"), Stalled, true),
+            ("broken", Some("api"), Exited(1), true),
             ("asks", Some("web"), WaitingInput, false),
             ("failed", None, Exited(2), true),
             ("ctrl-c", None, Exited(130), true),
@@ -303,7 +301,7 @@ mod tests {
         );
         let rows = build(&w, &mut Since::default(), 100);
         // Alerts of the same age: by group, outside any group last.
-        assert_eq!(keys(&rows), ["asks", "#review", "stalled", "dead", "failed", "#todo"]);
+        assert_eq!(keys(&rows), ["asks", "#review", "broken", "dead", "failed", "#todo"]);
         let kinds: Vec<QueueKind> = rows.iter().map(|r| r.kind).collect();
         use QueueKind::*;
         assert_eq!(kinds, [Waiting, Review, Alert, Alert, Alert, Ready]);
@@ -315,7 +313,7 @@ mod tests {
     #[test]
     fn alerts_leave_once_looked_at_but_a_question_stays_until_answered() {
         use TermStatus::*;
-        let mut w = world(&[("asks", None, WaitingInput, false), ("stalled", None, Stalled, false), ("failed", None, Exited(1), false)]);
+        let mut w = world(&[("asks", None, WaitingInput, false), ("dead", None, Dead, false), ("failed", None, Exited(1), false)]);
         assert_eq!(keys(&build(&w, &mut Since::default(), 0)), ["asks"]);
         w.cards[0].info.as_mut().unwrap().status = Running;
         assert!(build(&w, &mut Since::default(), 0).is_empty(), "answered");
@@ -342,7 +340,7 @@ mod tests {
         assert_eq!(keys(&rows), ["b", "a", "#y", "#x"], "the review waiting since longest first");
         assert_eq!(rows.iter().map(|r| r.since).collect::<Vec<_>>(), [10, 50, 3, 5]);
         // A new cause restarts a card's clock.
-        w.cards[1].info.as_mut().unwrap().status = Stalled;
+        w.cards[1].info.as_mut().unwrap().status = Exited(1);
         w.cards[1].attention = true;
         let rows = build(&w, &mut since, 80);
         assert_eq!(keys(&rows), ["a", "#y", "#x", "b"]);

@@ -6,7 +6,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use protocol::{AgentCmd, AgentEvent, DEFAULT_STALL_SECS, Problem, SessionInfo, TermStatus};
+use protocol::{AgentCmd, AgentEvent, Problem, SessionInfo, TermStatus};
 
 use super::{agent_hooks, changes, hooks, kill, merge, send as send_text, status, tasks, timing, tmux};
 
@@ -15,12 +15,9 @@ const TAIL_LINES: usize = 3;
 
 #[derive(Default)]
 struct Tracked {
-    stall_secs: u64,
     /// The last screen capture.
     captured: Option<tmux::Capture>,
     tail: Vec<String>,
-    /// (foreground pid, CPU ticks) at the previous observation.
-    prev_cpu: Option<(u32, u64)>,
     last_sent: Option<SessionInfo>,
     /// Start of the current run of screen output (no pause over `BUSY_GAP_SECS`).
     busy_since: Option<Instant>,
@@ -85,7 +82,6 @@ fn serve() -> io::Result<()> {
     loop {
         while let Ok(cmd) = cmds.try_recv() {
             match cmd {
-                AgentCmd::SetStall { session, secs } => tracked.entry(session).or_default().stall_secs = secs,
                 AgentCmd::Kill { session } => {
                     thread::spawn(move || kill::kill_session(&session));
                 }
@@ -171,11 +167,6 @@ fn observe(row: &tmux::PaneRow, t: &mut Tracked, now: u64, mono: Instant, clock:
     }
 
     let fg = if row.dead { None } else { status::foreground(row.pane_pid) };
-    let cpu_delta = fg.as_ref().and_then(|f| match t.prev_cpu {
-        Some((pid, ticks)) if pid == f.pid => Some(f.cpu_ticks.saturating_sub(ticks)),
-        _ => None,
-    });
-    t.prev_cpu = fg.as_ref().map(|f| (f.pid, f.cpu_ticks));
 
     // Output stamped after `now` (the clock stepped back) is recent output.
     let (busy_since, busy_secs) = status::busy_run(t.busy_since, mono, now.saturating_sub(row.activity));
@@ -200,10 +191,8 @@ fn observe(row: &tmux::PaneRow, t: &mut Tracked, now: u64, mono: Instant, clock:
         alternate: row.alternate,
         fg_running: fg.is_some(),
         activity: row.activity,
-        cpu_delta,
         last_line: t.tail.last().map(String::as_str),
         last_exit: last.and_then(|l| l.exit),
-        stall_secs: if t.stall_secs == 0 { DEFAULT_STALL_SECS } else { t.stall_secs },
         agent: mark.map(|m| m.state),
         coding_agent: fg.as_ref().is_some_and(|f| status::is_coding_agent(&f.cmdline)),
         busy_secs,

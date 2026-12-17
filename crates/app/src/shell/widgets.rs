@@ -108,6 +108,20 @@ fn modal_dialog(ctx: &egui::Context, id: &str, title: &str, ok_label: &str, widt
     result
 }
 
+/// Keys of a searchable list of `len` rows: the arrows move `selected`. Returns whether Enter was
+/// pressed, and whether the selection moved.
+pub fn list_keys(ctx: &egui::Context, selected: &mut usize, len: usize) -> (bool, bool) {
+    let (down, up, enter) = ctx.input_mut(|i| (i.consume_key(Modifiers::NONE, Key::ArrowDown), i.consume_key(Modifiers::NONE, Key::ArrowUp), i.consume_key(Modifiers::NONE, Key::Enter)));
+    if down {
+        *selected += 1;
+    }
+    if up {
+        *selected = selected.saturating_sub(1);
+    }
+    *selected = (*selected).min(len.saturating_sub(1));
+    (enter, down || up)
+}
+
 /// Modal input box. `Some(true)`: confirmed, `Some(false)`: cancelled, `None`: still open.
 pub fn text_prompt(ctx: &egui::Context, id: &str, title: &str, text: &mut String) -> Option<bool> {
     let mut result = None;

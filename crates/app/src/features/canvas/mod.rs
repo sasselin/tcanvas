@@ -9,7 +9,7 @@ use egui::{Color32, CornerRadius, CursorIcon, Id, PointerButton, Pos2, Rect, Sen
 
 use crate::shell::event::Event;
 use crate::shell::theme;
-use crate::shell::world::{Camera, CardId, World, project_at};
+use crate::shell::world::{Camera, CardId, World};
 use camera::{ease_in_out, leading_edge_moved};
 use minimap::MiniMap;
 
@@ -78,8 +78,7 @@ impl Canvas {
         if bg.double_clicked() {
             if let Some(p) = bg.interact_pointer_pos() {
                 let at = world.camera.to_world(p, vp);
-                let project = project_at(&world.projects, at).filter(|p| world.shows_project(p)).map(|p| p.id.clone()).or(world.space.clone());
-                events.push(Event::NewCard { at: Some(at), project, command: None, setup: None, cwd: None });
+                events.push(Event::NewCard { at: Some(at), project: None, command: None, setup: None, cwd: None });
             }
         } else if bg.clicked() {
             events.push(Event::Unfocus);
@@ -171,7 +170,7 @@ impl Canvas {
 
         let painter = ui.painter_at(screen);
         painter.rect_filled(screen, CornerRadius::same(6), Color32::from_black_alpha(200));
-        for p in world.projects.iter().filter(|p| world.shows_project(p)) {
+        if let Some(p) = world.open_group() {
             painter.rect_stroke(map.rect_to_map(p.rect), CornerRadius::same(2), Stroke::new(1.0, theme::rgb(p.color)), StrokeKind::Inside);
         }
         for c in world.cards.iter().filter(|c| world.shows_card(c)) {
@@ -201,14 +200,10 @@ impl Canvas {
                 }
             }
             Event::FitRect(r) => self.fly(world.camera, Camera::fitting(*r, vp, FIT_MARGIN, FIT_MAX_ZOOM), None, Some(*r)),
-            Event::RevealRect(r) => {
-                if !world.camera.visible_world(vp).contains_rect(*r) {
-                    self.fly(world.camera, Camera::fitting(*r, vp, FIT_MARGIN, FIT_MAX_ZOOM), None, Some(*r));
-                }
-            }
             Event::FlyCamera(to) => self.fly(world.camera, *to, None, None),
-            // Switching space replaces the camera: an in-progress flight no longer makes sense.
-            Event::EnterSpace(_) => self.flight = None,
+            // Switching space (closing a group does too) replaces the camera: an in-progress flight
+            // no longer makes sense.
+            Event::EnterSpace(_) | Event::RemoveProject(_) => self.flight = None,
             _ => {}
         }
     }
@@ -314,7 +309,7 @@ mod tests {
         c.handle(&Event::Unfocus, &mut w, &mut vec![]);
         w.space = Some("api".into());
         w.camera = Camera::fitting(group(), vp(), FIT_MARGIN, FIT_MAX_ZOOM);
-        c.handle(&Event::EnterSpace(Some("api".into())), &mut w, &mut vec![]);
+        c.handle(&Event::EnterSpace("api".into()), &mut w, &mut vec![]);
         (c, w)
     }
 
