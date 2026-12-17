@@ -5,16 +5,18 @@
 //! line, not counted). Ctrl+Shift+Q shows or hides the list, Ctrl+Shift+J goes to its next row. The
 //! rows are published in the world, where the "Go to" palette reads its first entries.
 //!
-//! The list never takes the keyboard: a terminal keeps it until a row is chosen. A long command
+//! The list never takes the keyboard: a terminal keeps it until a row is chosen, or a reply is
+//! written (`reply`: the field under the row of a coding agent that expects a message). A long command
 //! that finished is not in it (nothing waits): the bell of its terminal and of its project tells
 //! it, in the list of projects below.
 
 pub mod logic;
+pub mod reply;
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use egui::{Align, Button, Color32, CornerRadius, CursorIcon, FontId, Frame, Galley, Id, Layout, Margin, Pos2, Rect, Response, RichText, ScrollArea, Sense, Stroke, Ui, Vec2, pos2, vec2};
+use egui::{Align, Button, Color32, CornerRadius, CursorIcon, FontId, Frame, Galley, Id, Layout, Margin, Pos2, Rect, Response, RichText, ScrollArea, Sense, Shape, Stroke, Ui, Vec2, pos2, vec2};
 use protocol::TermStatus;
 
 use crate::features::shortcuts::keymap::{Shortcut, combo_of};
@@ -27,6 +29,7 @@ use crate::shell::theme;
 use crate::shell::widgets::{self, badge, elide_middle, named, priority_mark, strong};
 use crate::shell::world::{Card, QueueEntry, QueueKey, QueueKind, World, unix_now};
 use logic::{Since, build, inputs, working};
+use reply::{Replies, expects_message};
 
 /// Share of the rail's height the queue takes at most: past it, its list scrolls by itself and the
 /// projects stay in reach.
@@ -189,6 +192,8 @@ pub struct Queue {
     ready_unfolded: bool,
     /// The row the last "next" went to, and its place then.
     last_jump: Option<(QueueKey, usize)>,
+    /// The reply being written, and the drafts.
+    pub replies: Replies,
 }
 
 impl Queue {
@@ -196,23 +201,35 @@ impl Queue {
     /// other slices.
     pub fn poll(&mut self, world: &mut World) {
         let now = inputs(world);
-        if self.built_from == Some(now) {
-            return;
+        if self.built_from != Some(now) {
+            self.built_from = Some(now);
+            let rows = build(world, &mut self.since, unix_now());
+            if rows != world.queue {
+                world.queue = rows;
+            }
         }
-        self.built_from = Some(now);
-        let rows = build(world, &mut self.since, unix_now());
-        if rows != world.queue {
-            world.queue = rows;
-        }
+        self.replies.poll(world);
+    }
+
+    pub fn handle(&mut self, ev: &Event, world: &World) {
+        self.replies.handle(ev, world);
     }
 
     /// Ctrl+Shift+J: the first row; again, while still on the row it went to, the one after it
     /// (round the list). When that row has left meanwhile (answered), the one now at its place:
-    /// never back to an older row left unanswered on purpose.
+    /// never back to an older row left unanswered on purpose. From a reply being written, the row
+    /// after it: the field closes, its draft is kept, and the keyboard goes where "next" goes.
     pub fn next(&mut self, world: &World) -> Option<Event> {
         let rows = &world.queue;
         if rows.is_empty() {
             return None;
+        }
+        let replying = world.replying_to.as_ref().and_then(|card| rows.iter().position(|r| r.card.as_ref() == Some(card)));
+        self.replies.close();
+        if let Some(at) = replying {
+            let row = &rows[(at + 1) % rows.len()];
+            self.last_jump = Some((row.key.clone(), (at + 1) % rows.len()));
+            return go_to(row);
         }
         let on = |key: &QueueKey| match key {
             QueueKey::Card(id) => world.focused.as_ref() == Some(id),
@@ -259,7 +276,12 @@ impl Queue {
             ScrollArea::vertical().id_salt("rail-queue").auto_shrink([false, true]).min_scrolled_height(0.0).max_height(room.max(ROW_H)).show(ui, |ui| {
                 let now = unix_now();
                 for entry in world.queue.iter().filter(|e| e.kind.needs_user()) {
-                    entry_row(ui, world, entry, now, events);
+                    // Around the row and its reply, drawn once their height is known.
+                    let (behind, top) = (ui.painter().add(Shape::Noop), ui.cursor().min.y);
+                    entry_row(ui, world, entry, now, &mut self.replies, events);
+                    if self.replies.is_open_in(&entry.key) {
+                        self.replies.ui(ui, world, top, behind, events);
+                    }
                 }
                 self.ready_ui(ui, world, now, events);
                 for card in agents {
@@ -328,13 +350,15 @@ impl Queue {
         }
         if self.ready_unfolded {
             for entry in ready {
-                entry_row(ui, world, entry, now, events);
+                entry_row(ui, world, entry, now, &mut self.replies, events);
             }
         }
     }
 
-    /// The collapsed rail's square: the count (nothing at zero); a click goes to the next row.
+    /// The collapsed rail's square: the count (nothing at zero); a click goes to the next row. No
+    /// room for a reply there: its field closes.
     pub fn square_ui(&mut self, ui: &mut Ui, world: &World, events: &mut Vec<Event>) {
+        self.replies.close();
         let n = waiting_count(world);
         if n == 0 {
             return;
@@ -399,7 +423,7 @@ fn title_and_project(ui: &Ui, rect: Rect, right: f32, (title, project): (&str, &
 
 /// A row of the queue. Its id comes from what it is about: a click goes to the row that was under
 /// the pointer when pressed, even if the rows moved since.
-fn entry_row(ui: &mut Ui, world: &World, entry: &QueueEntry, now: u64, events: &mut Vec<Event>) {
+fn entry_row(ui: &mut Ui, world: &World, entry: &QueueEntry, now: u64, replies: &mut Replies, events: &mut Vec<Event>) {
     let height = if entry.kind == QueueKind::Waiting { WAITING_ROW_H } else { ROW_H };
     let (_, rect) = ui.allocate_space(vec2(ui.available_width(), height));
     let age = (t().waited)(now.saturating_sub(entry.since));
@@ -413,6 +437,7 @@ fn entry_row(ui: &mut Ui, world: &World, entry: &QueueEntry, now: u64, events: &
         return;
     }
     let review = review_of(world, entry);
+    let reply = entry.card.as_deref().and_then(|id| world.card(id)).filter(|c| expects_message(c) && !replies.is_open_in(&entry.key));
     let small = FontId::proportional(13.0);
     // From the right: since when, then what it is. A review's word is the button that opens it.
     let mut right = rect.max.x - PAD - 1.0;
@@ -425,13 +450,28 @@ fn entry_row(ui: &mut Ui, world: &World, entry: &QueueEntry, now: u64, events: &
         right -= PAD;
         paint_mark(ui, entry, rect);
     }
+    // A coding agent that expects a message is answered from here.
+    if let Some(card) = reply.filter(|_| entry.kind == QueueKind::Waiting) {
+        let word = rail::line(ui, t().queue_reply_word, small.clone(), theme::FOCUS, rect.width());
+        right -= word.size().x;
+        let button = Rect::from_min_max(pos2(right - 5.0, y - 11.0), pos2(right + word.size().x + 5.0, y + 11.0));
+        let name = (t().queue_reply_a11y)(&world.told_apart(card), project_name(world, entry.project.as_deref()));
+        let resp = word_button(ui, Id::unique(("queue-reply-button", &card.id)), button, true, &name).on_hover_text(t().queue_reply_hint);
+        if chosen(ui, &resp) {
+            replies.start(world, &card.id, events);
+        }
+        text_at(ui, right, rect, word);
+        right -= PAD;
+    }
     if let Some((word, color)) = verdict(entry) {
         let usable = review.is_some() && !world.review_unsupported;
         let word = rail::line(ui, word, small, if review.is_some() && !usable { theme::TEXT_DIM } else { color }, rect.width());
         right -= word.size().x;
         if let Some(review) = &review {
             let button = Rect::from_min_max(pos2(right - 5.0, y - 11.0), pos2(right + word.size().x + 5.0, y + 11.0));
-            let resp = review_button(ui, entry, button, usable);
+            let title = entry.task.as_ref().map(|t| t.title.as_str()).unwrap_or_default();
+            let resp = word_button(ui, Id::unique(("queue-review", &entry.key)), button, usable, &(t().queue_review_a11y)(title));
+            let resp = resp.on_hover_text(if usable { t().review_button_hint } else { t().review_agent_too_old });
             if resp.clicked() {
                 resp.surrender_focus();
                 events.push(review.clone());
@@ -442,7 +482,7 @@ fn entry_row(ui: &mut Ui, world: &World, entry: &QueueEntry, now: u64, events: &
     }
     let (font, color) = if entry.kind == QueueKind::Ready { (FontId::proportional(14.0), theme::TEXT_DIM) } else { (FontId::new(14.0, fonts::strong()), theme::TEXT) };
     title_and_project(ui, rect, right, (&label(world, entry), project_name(world, entry.project.as_deref())), font, color);
-    // A task's other ways: its terminal, its review.
+    // A task's other ways: its terminal, a reply to its agent, its review.
     let terminal = entry.card.as_ref().filter(|_| matches!(entry.key, QueueKey::Task { .. }));
     if terminal.is_some() || review.is_some() {
         resp.context_menu(|ui| {
@@ -450,6 +490,12 @@ fn entry_row(ui: &mut Ui, world: &World, entry: &QueueEntry, now: u64, events: &
                 && ui.button(t().queue_go_to_card).clicked()
             {
                 events.push(Event::FlyTo(card.clone()));
+                ui.close();
+            }
+            if let Some(card) = reply
+                && ui.button(t().queue_reply_menu).on_hover_text(t().queue_reply_hint).clicked()
+            {
+                replies.start(world, &card.id, events);
                 ui.close();
             }
             if let Some(review) = review {
@@ -469,16 +515,15 @@ fn entry_row(ui: &mut Ui, world: &World, entry: &QueueEntry, now: u64, events: &
     }
 }
 
-/// What makes the word of a review row a button (`usable`: the agent can review branches).
-fn review_button(ui: &mut Ui, entry: &QueueEntry, rect: Rect, usable: bool) -> Response {
-    let title = entry.task.as_ref().map(|t| t.title.as_str()).unwrap_or_default();
-    let resp = ui.interact(rect, Id::unique(("queue-review", &entry.key)), if usable { Sense::click() } else { Sense::hover() });
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, usable, (t().queue_review_a11y)(title)));
+/// What makes a word of a row a button, named `name` (`usable`: it can be clicked).
+fn word_button(ui: &mut Ui, id: Id, rect: Rect, usable: bool, name: &str) -> Response {
+    let resp = ui.interact(rect, id, if usable { Sense::click() } else { Sense::hover() });
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, usable, name));
     if usable && (resp.hovered() || resp.has_focus()) {
         ui.painter().rect_filled(rect, CornerRadius::same(theme::RADIUS), theme::LINE);
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
-    resp.on_hover_text(if usable { t().review_button_hint } else { t().review_agent_too_old })
+    resp
 }
 
 /// A coding agent at work, dimmed: a click goes to it.

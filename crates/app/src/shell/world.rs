@@ -316,6 +316,10 @@ pub struct World {
     pub keyboard_owner: Option<CardId>,
     /// The filter field of the status bar has the keyboard (by filters).
     pub filter_typing: bool,
+    /// The terminal being answered from "Your turn", while the reply's field has the keyboard (by
+    /// queue): no terminal takes it, nor is given it back, until the user leaves the field
+    /// (`Event::FocusCard`, `ReturnKeyboard`).
+    pub replying_to: Option<CardId>,
     /// The rail is collapsed (saved). A narrow window shows it collapsed too, without changing this.
     pub rail_collapsed: bool,
     /// The list of the "Your turn" queue is hidden in the rail (saved).

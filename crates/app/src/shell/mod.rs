@@ -36,7 +36,7 @@ use crate::features::updates::Updates;
 use crate::features::wires::{self, Wires};
 use crate::features::worktrees::Worktrees;
 use crate::features::worktrees::menu::ButtonWidths;
-use event::Event;
+use event::{Event, SendOutcome};
 use world::{Card, Project, World};
 
 pub struct Config {
@@ -74,6 +74,8 @@ pub struct App {
     persistence: Persistence,
     pub updates: Updates,
     shortcuts: Vec<Shortcut>,
+    /// The window was asked to close while a text was being sent: it closes once that went through.
+    closing: bool,
     /// Shown in the rail: `version::current()`, pinned by the screenshot scenes so the README
     /// images don't change on every release.
     pub version: &'static str,
@@ -108,6 +110,7 @@ impl App {
             updates: Updates::new(ctx.clone(), &config.config_dir, version::current(), config.update_check),
             persistence,
             shortcuts: Vec::new(),
+            closing: false,
             version: version::current(),
         }
     }
@@ -188,10 +191,13 @@ impl App {
     }
 
     /// Escape, when neither a terminal nor anything else has the keyboard (after a click in the
-    /// drawer, say): it goes back to the terminal it was borrowed from.
+    /// drawer, say): it goes back to the terminal it was borrowed from, if that one is in view. Not
+    /// the Escape that closes a reply: the view is on another terminal by then, and the user may type
+    /// on.
     fn gives_keyboard_back(&self, pending: &[egui::Event], typing_elsewhere: bool) -> bool {
         let escape = pending.iter().any(|ev| matches!(ev, egui::Event::Key { key: egui::Key::Escape, pressed: true, .. }));
-        escape && !typing_elsewhere && self.world.focused.is_none() && self.world.keyboard_owner.is_some()
+        let in_view = |id: &String| self.world.card(id).is_some_and(|c| self.world.shows_card(c) && self.viewport().intersects(self.world.camera.rect_to_screen(c.rect, self.viewport())));
+        escape && !typing_elsewhere && self.world.replying_to.is_none() && self.world.focused.is_none() && self.world.keyboard_owner.as_ref().is_some_and(in_view)
     }
 
     fn run_shortcuts(&mut self, ctx: &egui::Context, events: &mut Vec<Event>) {
@@ -208,7 +214,11 @@ impl App {
                 Shortcut::Queue | Shortcut::QueueNext if self.dialog_open() => {}
                 Shortcut::Queue => events.push(Event::ToggleQueue),
                 Shortcut::QueueNext => events.extend(self.queue.next(&self.world)),
-                Shortcut::NewCard => events.push(Event::NewCard { at: None, project: None, command: None, setup: None, cwd: None }),
+                Shortcut::NewCard => {
+                    // Asked for: it gets the keyboard, even from a reply (its draft is kept).
+                    self.queue.replies.close();
+                    events.push(Event::NewCard { at: None, project: None, command: None, setup: None, cwd: None });
+                }
                 Shortcut::Search => self.filters.open_search(ctx, events),
                 Shortcut::FitAll => {
                     if let Some(r) = self.filters.fit_target(&self.world) {
@@ -258,6 +268,7 @@ impl App {
 
         // The rail first: it takes the whole height, on the left of everything else.
         self.rail_ui(ui, &mut events);
+        self.world.replying_to = self.queue.replies.typing(&ctx);
 
         self.header_ui(ui, &mut events);
         // From the bottom up: the status bar, then the drawer.
@@ -297,7 +308,12 @@ impl App {
         self.dispatch(events);
 
         let (persistence, world) = (&mut self.persistence, &self.world);
-        self.updates.restart_when_ready(&ctx, || persistence.save_now(world));
+        if !self.cards.sending() {
+            self.updates.restart_when_ready(&ctx, || persistence.save_now(world));
+        }
+        if self.closing && !self.cards.sending() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
 
         self.persistence.tick(&self.world);
         if self.persistence.wants_repaint() {
@@ -426,6 +442,8 @@ impl App {
                 eprintln!("event loop cut short at {ev:?}");
                 break;
             }
+            // Not sent after all: the window stays, to say so.
+            self.closing &= !matches!(&ev, Event::TextSendOutcome { outcome, .. } if *outcome != SendOutcome::Sent);
             let mut out = Vec::new();
             let w = &mut self.world;
             self.cards.handle(&ev, w, &mut out);
@@ -442,6 +460,7 @@ impl App {
             self.canvas.handle(&ev, w, &mut out);
             self.agent.handle(&ev, w, &mut out);
             self.notifications.handle(&ev, w, &mut out);
+            self.queue.handle(&ev, w);
             self.updates.handle(&ev);
             self.shortcuts_help.handle(&ev);
             queue.extend(out);
@@ -458,6 +477,19 @@ impl eframe::App for App {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         let typing = self.typing_elsewhere(ctx);
         self.route_input(&mut raw_input.events, typing);
+    }
+
+    /// Before each frame, and without one while the window is minimized.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // A text on its way: the agent stops with the app, maybe between the paste and its Enter.
+        // The window waits for the answer, shown: nothing is settled while it is minimized.
+        if ctx.input(|i| i.viewport().close_requested()) && self.cards.sending() {
+            self.closing = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            if ctx.input(|i| i.viewport().minimized) == Some(true) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            }
+        }
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {

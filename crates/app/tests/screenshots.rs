@@ -303,6 +303,14 @@ fn waiting_since(h: &mut Harness<'_, App>, cards: &[(&str, u64)]) {
     steps(h, 2);
 }
 
+/// The coding agent of a card ended its turn, started by `prompt`: the queue offers to answer it.
+fn expects_message(h: &mut Harness<'_, App>, id: &str, prompt: &str) {
+    let mut info = h.state().world.card(id).and_then(|c| c.info.clone()).expect("a status");
+    (info.status, info.waiting_for, info.last_prompt) = (TermStatus::WaitingInput, Some(protocol::WaitingFor::Message), Some(prompt.into()));
+    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Session(info))]);
+    steps(h, 2);
+}
+
 /// A group whose area starts at `at` (it then fits its members).
 fn add_project(h: &mut Harness<'_, App>, name: &str, color: [u8; 3], at: Pos2) -> String {
     let id = format!("p-{name}");
@@ -766,6 +774,39 @@ fn queue() {
     steps(&mut h, 3);
     h.event(egui::Event::PointerGone);
     save(&mut h, "queue");
+}
+
+/// Answering the blog's Claude Code from its row, its terminal in view.
+#[test]
+#[ignore = "renders README screenshots; run ./scripts/screenshots.sh"]
+fn reply() {
+    let mut h = harness("reply");
+    demo_canvas(&mut h);
+    let hello = AgentEvent::Hello {
+        version: "X.X.X".into(),
+        hooks: protocol::Hooks::Installed,
+        send_text: true,
+        tasks: true,
+        task_hooks: None,
+        task_links: true,
+        worktree_refresh: true,
+        review: true,
+        merge: true,
+        shell: None,
+    };
+    h.state_mut().dispatch(vec![Event::Agent(hello)]);
+    ctrl_shift(&h, Key::Num1);
+    steps(&mut h, 45);
+    expects_message(&mut h, "t6", "draft a post about our move to Postgres 15");
+    waiting_since(&mut h, &[("t0", 12), ("t6", 3)]);
+    h.get_by_label("Reply to claude, blog").click();
+    steps(&mut h, 45);
+    h.event(egui::Event::Text("Good. Shorten the intro,".into()));
+    h.key_press_modifiers(Modifiers::SHIFT, Key::Enter);
+    h.event(egui::Event::Text("then add a screenshot".into()));
+    steps(&mut h, 3);
+    h.event(egui::Event::PointerGone);
+    save(&mut h, "reply");
 }
 
 /// Starting a task: the API's Claude Code card works on the rate limit (its header names the
@@ -1555,4 +1596,29 @@ fn mockup() {
     steps(&mut h, 45);
     h.event(egui::Event::PointerGone);
     save(&mut h, "mockup-tasks");
+
+    // A reply, in another project.
+    h.state_mut().world.drawer_height = None;
+    h.get_by_label("Tasks 3").click();
+    steps(&mut h, 3);
+    let card = h.state_mut().world.card_mut("m4").expect("the mobile app's agent");
+    card.rect = Rect::from_min_size(card.rect.min, vec2(624.0, 432.0));
+    let canned = h.state_mut();
+    canned.cards.show_canned(&canned.world, "m4", b"Which icon set?");
+    h.state_mut().world.projects.iter_mut().find(|p| p.id == "p-mobile-app").expect("the project").cwd = Some("/home/me/mobile-app".into());
+    let main = api_worktrees().worktrees[0].clone();
+    let worktrees = WorktreeList {
+        key: "p-mobile-app".into(),
+        repo: Some("/home/me/mobile-app".into()),
+        default_branch: Some("main".into()),
+        worktrees: vec![Worktree { path: "/home/me/mobile-app".into(), branch: Some("feat/onboarding".into()), ..main }],
+        merged_branches: vec![],
+    };
+    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Worktrees(worktrees))]);
+    h.state_mut().world.card_mut("m4").expect("the mobile app's agent").cwd = Some("/home/me/mobile-app".into());
+    expects_message(&mut h, "m4", "which icon set should the tab bar use?");
+    h.get_by_label("Reply to claude, mobile-app").click();
+    steps(&mut h, 45);
+    h.event(egui::Event::PointerGone);
+    save(&mut h, "mockup-reply");
 }

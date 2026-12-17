@@ -110,13 +110,13 @@ impl Notifications {
         }
     }
 
-    /// The terminal the user is looking at (window focused, card focused) needs no alert:
-    /// one raised while they were away is acknowledged as soon as they look at it again.
+    /// The terminal the user is looking at (window focused, card focused or being answered) needs no
+    /// alert: one raised while they were away is acknowledged as soon as they look at it again.
     pub fn acknowledge_watched(&mut self, world: &mut World) {
         if !world.window_focused {
             return;
         }
-        let Some(id) = world.focused.clone() else { return };
+        let Some(id) = world.focused.clone().or_else(|| world.replying_to.clone()) else { return };
         if let Some(card) = world.card_mut(&id) {
             card.attention = false;
         }
@@ -162,7 +162,7 @@ impl Notifications {
 
     fn notify(&mut self, world: &mut World, id: &CardId, notice: &Notice) {
         let window_focused = world.window_focused;
-        let watching = window_focused && world.focused.as_ref() == Some(id);
+        let watching = window_focused && [&world.focused, &world.replying_to].contains(&&Some(id.clone()));
         let Some(card) = world.card_mut(id) else { return };
         // A move, a copy, text not sent: shown even to a user watching the card (the text may
         // have been sent from elsewhere), with no alert border and no Windows toast.

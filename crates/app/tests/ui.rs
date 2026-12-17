@@ -8439,3 +8439,755 @@ fn the_status_bar_and_the_drawer_in_english() {
     steps(&mut h, 3);
     assert!(h.query_by_label("Clear filter (1/1)").is_some());
 }
+
+// --- Replies from "Your turn" ----------------------------------------------------------------
+
+use protocol::{Problem, WaitingFor};
+
+/// A coding agent's state in a card: what it waits for (`Some`), or at work (`None`).
+fn agent_state(h: &mut Harness<'_, App>, id: &str, waiting_for: Option<WaitingFor>) {
+    agent_info(h, id, |i| (i.status, i.waiting_for) = (if waiting_for.is_some() { TermStatus::WaitingInput } else { TermStatus::Running }, waiting_for));
+}
+
+fn agent_info(h: &mut Harness<'_, App>, id: &str, change: impl FnOnce(&mut SessionInfo)) {
+    let mut info = h.state().world.card(id).unwrap().info.clone().expect("a status first");
+    change(&mut info);
+    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Session(info))]);
+}
+
+/// The agent asks for a permission: no message is expected any more.
+fn asks(h: &mut Harness<'_, App>, id: &str) {
+    agent_state(h, id, Some(WaitingFor::Choice));
+}
+
+/// `shop` open, its `shell` terminal with the keyboard; a Claude Code named `writer` in `blog`, and
+/// another one in `shop`, both expecting a message. Returns `shell`, the `writer` of `blog` and the
+/// one of `shop`.
+fn reply_scene(h: &mut Harness<'_, App>) -> (String, String, String) {
+    let shop = add_project(h, "shop", Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 500.0)));
+    add_project(h, "blog", Rect::from_min_size(pos2(0.0, 4000.0), Vec2::new(1400.0, 500.0)));
+    let shell = add_card(h, "shell", pos2(40.0, 40.0));
+    let blog = add_card(h, "writer", pos2(40.0, 4040.0));
+    let near = add_card(h, "writer", pos2(700.0, 40.0));
+    agent_hello(h);
+    h.state_mut().dispatch(vec![Event::EnterSpace(shop), Event::FocusCard(shell.clone())]);
+    set_status(h, &shell, TermStatus::Idle);
+    for id in [&blog, &near] {
+        set_status(h, id, TermStatus::Running);
+        agent_info(h, id, |i| (i.command, i.last_prompt, i.agent_prompt_mark) = (Some("claude".into()), Some("which icon set?".into()), Some("m1".into())));
+        agent_state(h, id, Some(WaitingFor::Message));
+    }
+    steps(h, 3);
+    (shell, blog, near)
+}
+
+fn reply_button(project: &str) -> String {
+    (i18n::t().queue_reply_a11y)("writer", project)
+}
+
+fn open_reply(h: &mut Harness<'_, App>, project: &str) {
+    h.get_by_label(&reply_button(project)).click();
+    steps(h, 3);
+}
+
+/// The text of the open reply field, if one is open.
+fn reply_field(h: &Harness<'_, App>) -> Option<String> {
+    h.query_by_role(egui::accesskit::Role::MultilineTextInput).map(|n| n.value().unwrap_or_default())
+}
+
+/// What is typed on the very next frame, then a while later.
+fn type_on(h: &mut Harness<'_, App>) {
+    for _ in 0..4 {
+        h.event(egui::Event::Text("x".into()));
+        h.key_press(Key::Enter);
+        h.step();
+    }
+    steps(h, 40);
+    h.event(egui::Event::Text("y".into()));
+    h.key_press(Key::Enter);
+    steps(h, 2);
+}
+
+fn enter(pressed: bool) -> egui::Event {
+    egui::Event::Key { key: Key::Enter, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE }
+}
+
+/// Input that comes within one frame (the harness gives each event its own).
+fn one_frame(h: &mut Harness<'_, App>, events: Vec<egui::Event>) {
+    h.input_mut().events.extend(events);
+    h.step();
+}
+
+fn nothing_typed(h: &Harness<'_, App>, what: &str) {
+    for card in &h.state().world.cards {
+        assert_eq!(String::from_utf8_lossy(&h.state().cards.written(&card.id)), "", "{what}: {}", card.title());
+    }
+}
+
+fn session(id: &str) -> String {
+    format!("tc_{id}")
+}
+
+/// Every reply asked of the agent: (session, text). Each one only for an agent that expects it.
+fn replies_sent(h: &Harness<'_, App>) -> Vec<(String, String)> {
+    let sent = h.state().agent_sent().iter().filter_map(|c| match c {
+        protocol::AgentCmd::SendText { session, text, enter, only_if_ready, .. } => {
+            assert!(*enter && *only_if_ready, "{c:?}");
+            Some((session.clone(), text.clone()))
+        }
+        _ => None,
+    });
+    sent.collect()
+}
+
+fn answer(h: &mut Harness<'_, App>, request: u64, problem: Option<Problem>, pasted: bool) {
+    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::TextSent { id: request, session: String::new(), problem, pasted })]);
+    steps(h, 3);
+}
+
+fn draft(h: &Harness<'_, App>, id: &str) -> Option<String> {
+    h.state().queue.replies.draft(id).map(String::from)
+}
+
+#[test]
+fn a_ready_row_offers_a_reply() {
+    let dir = temp_dir("reply-offer");
+    let mut h = harness(&dir);
+    let (_, blog, _) = reply_scene(&mut h);
+    open_reply(&mut h, "blog");
+    assert_eq!(reply_field(&h).as_deref(), Some(""));
+    assert!(h.query_by_label("Votre réponse à writer, blog").is_some() && h.query_by_label("Envoyer").is_some());
+    assert!(h.query_by_label(&reply_button("blog")).is_none() && h.query_by_label(&reply_button("shop")).is_some(), "one field at a time");
+    assert_eq!(h.state().queue.replies.open_card(), Some(blog.as_str()));
+    let field = h.get_by_label("Votre réponse à writer, blog").rect();
+    assert!(field.min.x >= 10.0 && field.max.x <= 278.0 && field.max.y < widget_rect(&h, "Tous 2").min.y, "{field:?}");
+}
+
+#[test]
+fn a_choice_offers_only_the_terminal() {
+    let dir = temp_dir("reply-choice");
+    let mut h = harness(&dir);
+    let (_, blog, near) = reply_scene(&mut h);
+    asks(&mut h, &blog);
+    // Unknown: no hooks, or an older agent.
+    agent_info(&mut h, &near, |i| i.waiting_for = None);
+    steps(&mut h, 3);
+    assert!(h.query_by_label_contains("Répondre à").is_none());
+    // Not even asked for from elsewhere.
+    let mut out = vec![];
+    let app = h.state_mut();
+    app.queue.replies.start(&app.world, &blog, &mut out);
+    assert!(out.is_empty() && app.queue.replies.open_card().is_none());
+    queue_row(&h, "writer, blog").click();
+    steps(&mut h, 45);
+    assert_eq!(h.state().world.focused.as_deref(), Some(blog.as_str()));
+}
+
+#[test]
+fn opening_a_reply_shows_the_terminal_without_giving_it_the_keyboard() {
+    let dir = temp_dir("reply-open");
+    let mut h = harness(&dir);
+    let (shell, blog, _) = reply_scene(&mut h);
+    h.get_by_label(&reply_button("blog")).click();
+    // Typed while the view flies there, then once it landed.
+    h.step();
+    h.step();
+    for c in ["a", "b"] {
+        h.event(egui::Event::Text(c.into()));
+        h.step();
+    }
+    steps(&mut h, 45);
+    type_text(&mut h, "c");
+    let app = h.state();
+    assert_eq!(app.world.space.as_deref(), Some("p-blog"));
+    let rect = screen_of(&h, app.world.card(&blog).unwrap().rect);
+    assert!(app.viewport().contains_rect(rect.shrink(1.0)) && (rect.center() - app.viewport().center()).length() < 2.0, "framed alone: {rect:?}");
+    assert_eq!((app.world.focused.as_deref(), app.world.keyboard_owner.as_deref()), (None, Some(shell.as_str())));
+    assert_eq!(reply_field(&h).as_deref(), Some("abc"));
+    assert!(!h.state().world.card(&blog).unwrap().attention, "looked at");
+    nothing_typed(&h, "opened");
+    // Opened with the keyboard: the key that did it types nothing and sends nothing.
+    h.key_press(Key::Escape);
+    steps(&mut h, 3);
+    h.get_by_label(&reply_button("blog")).focus();
+    h.step();
+    h.key_down(Key::Enter);
+    h.step();
+    h.key_down(Key::Enter);
+    steps(&mut h, 3);
+    assert_eq!((reply_field(&h).as_deref(), replies_sent(&h).len()), (Some("abc"), 0));
+}
+
+#[test]
+fn the_reply_goes_to_its_terminal_only() {
+    let dir = temp_dir("reply-target");
+    let mut h = harness(&dir);
+    let (shell, blog, near) = reply_scene(&mut h);
+    // The other one, of the same name, right above.
+    open_reply(&mut h, "blog");
+    type_text(&mut h, "use the outline set");
+    // The row above leaves, then comes back: the field follows its terminal.
+    let before = h.get_by_label("Votre réponse à writer, blog").rect();
+    agent_state(&mut h, &near, None);
+    h.event(egui::Event::Text("!".into()));
+    h.step();
+    h.step();
+    assert!(h.get_by_label("Votre réponse à writer, blog").rect().min.y < before.min.y, "moved up");
+    agent_state(&mut h, &near, Some(WaitingFor::Message));
+    h.event(egui::Event::Text("?".into()));
+    steps(&mut h, 2);
+    // Another project opens meanwhile.
+    ctrl_shift(&h, Key::Num1);
+    h.event(egui::Event::Text("!".into()));
+    steps(&mut h, 30);
+    assert_eq!(h.state().world.space.as_deref(), Some("p-shop"));
+    h.key_press(Key::Enter);
+    steps(&mut h, 2);
+    assert_eq!(replies_sent(&h), vec![(session(&blog), "use the outline set!?!".into())]);
+    nothing_typed(&h, "sent through the agent");
+    assert!(h.state().cards.last_outcome(&near).is_none() && h.state().cards.last_outcome(&shell).is_none());
+}
+
+/// Whatever closes the field, or moves its row, the terminal that had the keyboard before gets
+/// nothing of what is typed on, from the very next frame.
+#[test]
+fn typing_on_after_the_field_closed_reaches_no_terminal() {
+    type Closing = (&'static str, fn(&mut Harness<'_, App>, &str));
+    let closings: [Closing; 12] = [
+        ("the agent works", |h, id| agent_state(h, id, None)),
+        ("the agent asks", asks),
+        ("unknown", |h, id| agent_info(h, id, |i| i.waiting_for = None)),
+        ("the agent quit", |h, id| agent_info(h, id, |i| (i.status, i.waiting_for) = (TermStatus::Idle, None))),
+        ("the agent failed", |h, id| agent_info(h, id, |i| (i.status, i.waiting_for) = (TermStatus::Exited(1), None))),
+        ("the session is gone", |h, id| h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Gone { session: session(id) })])),
+        ("its client stopped", |h, id| h.state_mut().world.card_mut(id).unwrap().pty_dead = true),
+        ("the list is hidden", |h, _| ctrl_shift(h, Key::Q)),
+        ("the rail is collapsed", |h, _| h.state_mut().dispatch(vec![Event::ToggleRail])),
+        ("Escape", |h, _| h.key_press(Key::Escape)),
+        ("the window is narrow", |h, _| {
+            h.set_size(Vec2::new(900.0, 700.0));
+        }),
+        ("the terminal closes", |h, id| h.state_mut().dispatch(vec![Event::RemoveCard(id.into())])),
+    ];
+    for (what, close) in closings {
+        let dir = temp_dir("reply-closed");
+        let mut h = harness(&dir);
+        let (_, _, near) = reply_scene(&mut h);
+        open_reply(&mut h, "shop");
+        type_text(&mut h, "draft");
+        close(&mut h, &near);
+        type_on(&mut h);
+        nothing_typed(&h, what);
+        assert_eq!(h.state().world.focused, None, "{what}");
+        assert_eq!(reply_field(&h), None, "{what}");
+        assert!(replies_sent(&h).is_empty(), "{what}");
+        let kept = draft(&h, &near);
+        match what {
+            "the terminal closes" => assert_eq!(kept, None),
+            // One frame may go by before the field closes: what was typed then is in the draft.
+            _ => assert!(kept.as_deref().is_some_and(|d| d.starts_with("draft") && d.len() <= "draftx".len()), "{what}: {kept:?}"),
+        }
+    }
+}
+
+/// Events that would give the keyboard to a terminal by themselves do not while a reply is written.
+#[test]
+fn the_keyboard_never_leaves_a_reply_by_itself() {
+    let dir = temp_dir("reply-keyboard");
+    let mut h = harness(&dir);
+    let (shell, _, near) = reply_scene(&mut h);
+    h.state_mut().dispatch(vec![Event::ToggleTasks]);
+    steps(&mut h, 3);
+    open_reply(&mut h, "shop");
+    steps(&mut h, 40);
+    let view = h.state().world.camera;
+    // A worktree's terminal opens: in its project, without moving the view.
+    h.state_mut().dispatch(vec![Event::NewCard { at: None, project: Some("p-blog".into()), command: None, setup: None, cwd: None }]);
+    type_text(&mut h, "a");
+    steps(&mut h, 40);
+    assert_eq!((h.state().world.camera, h.state().world.cards.len()), (view, 4));
+    // A flight that lands, and the drawer that closes.
+    h.state_mut().dispatch(vec![Event::FocusCard(shell.clone())]);
+    type_text(&mut h, "b");
+    ctrl_shift(&h, Key::T);
+    h.step();
+    type_text(&mut h, "c");
+    assert_eq!(reply_field(&h).as_deref(), Some("abc"));
+    agent_state(&mut h, &near, None);
+    type_on(&mut h);
+    nothing_typed(&h, "by themselves");
+    assert_eq!(h.state().world.focused, None);
+}
+
+/// A window over the field: what is typed there is not for the reply, nor its Enter.
+#[test]
+fn a_window_over_a_reply_takes_its_keys() {
+    let dir = temp_dir("reply-window");
+    let mut h = harness(&dir);
+    let (_, _, near) = reply_scene(&mut h);
+    open_reply(&mut h, "shop");
+    type_text(&mut h, "draft");
+    for (key, open) in [(Key::K, App::shortcuts_open as fn(&App) -> bool), (Key::P, App::jump_open)] {
+        ctrl_shift(&h, key);
+        steps(&mut h, 2);
+        assert!(open(h.state()), "{key:?}");
+        type_text(&mut h, "zzz");
+        h.key_press(Key::Enter);
+        steps(&mut h, 2);
+        assert_eq!((draft(&h, &near).as_deref(), replies_sent(&h).len()), (Some("draft"), 0), "{key:?}");
+        h.key_press(Key::Escape);
+        steps(&mut h, 3);
+        assert!(!open(h.state()));
+        nothing_typed(&h, "over the field");
+        if h.state().queue.replies.open_card().is_some() {
+            h.get_by_label("Votre réponse à writer, shop").click();
+            steps(&mut h, 2);
+        } else {
+            open_reply(&mut h, "shop");
+        }
+    }
+}
+
+/// Tab goes from the field to its button: still in the reply.
+#[test]
+fn the_send_button_works_with_the_keyboard() {
+    let dir = temp_dir("reply-tab");
+    let mut h = harness(&dir);
+    let (shell, _, near) = reply_scene(&mut h);
+    open_reply(&mut h, "shop");
+    type_text(&mut h, "go on");
+    h.key_press(Key::Tab);
+    steps(&mut h, 2);
+    assert!(h.get_by_label("Envoyer").is_focused());
+    h.state_mut().dispatch(vec![Event::FocusCard(shell)]);
+    h.step();
+    assert_eq!(h.state().world.focused, None, "still in the reply");
+    h.key_press(Key::Escape);
+    steps(&mut h, 3);
+    assert_eq!((reply_field(&h), h.state().world.focused.as_deref()), (None, None));
+    // Long enough not to be a double-click.
+    steps(&mut h, 30);
+    open_reply(&mut h, "shop");
+    h.key_press(Key::Tab);
+    steps(&mut h, 2);
+    assert!(h.get_by_label("Envoyer").is_focused(), "again");
+    h.key_press(Key::Enter);
+    steps(&mut h, 2);
+    assert_eq!(replies_sent(&h), vec![(session(&near), "go on".into())]);
+    nothing_typed(&h, "the button");
+}
+
+#[test]
+fn escape_closes_a_reply_then_gives_the_keyboard_back() {
+    let dir = temp_dir("reply-escape");
+    let mut h = harness(&dir);
+    let (shell, blog, _) = reply_scene(&mut h);
+    open_reply(&mut h, "blog");
+    type_text(&mut h, "draft");
+    steps(&mut h, 40);
+    h.key_press(Key::Escape);
+    steps(&mut h, 3);
+    assert_eq!((reply_field(&h), draft(&h, &blog).as_deref(), h.state().world.focused.as_deref()), (None, Some("draft"), None));
+    // Its terminal is in view, in its project: the first one is out of sight.
+    h.key_press(Key::Escape);
+    steps(&mut h, 3);
+    type_text(&mut h, "x");
+    assert_eq!(h.state().world.focused, None);
+    ctrl_shift(&h, Key::Num1);
+    steps(&mut h, 45);
+    h.key_press(Key::Escape);
+    steps(&mut h, 3);
+    assert_eq!(h.state().world.focused.as_deref(), Some(shell.as_str()));
+    nothing_typed(&h, "Escape would interrupt what runs there");
+}
+
+/// A click in a terminal gives it the keyboard; the field stays open, and takes it back on a click.
+#[test]
+fn a_click_moves_the_keyboard_between_the_reply_and_a_terminal() {
+    let dir = temp_dir("reply-click");
+    let mut h = harness(&dir);
+    let (_, _, near) = reply_scene(&mut h);
+    open_reply(&mut h, "shop");
+    steps(&mut h, 40);
+    type_text(&mut h, "a");
+    let body = screen_of(&h, h.state().world.card(&near).unwrap().rect).center();
+    click_at(&mut h, body);
+    type_text(&mut h, "ls");
+    assert_eq!(h.state().cards.written(&near), b"ls");
+    h.get_by_label("Votre réponse à writer, shop").click();
+    steps(&mut h, 3);
+    type_text(&mut h, "b");
+    assert_eq!((reply_field(&h).as_deref(), h.state().world.focused.as_deref()), (Some("ab"), None));
+    assert_eq!(h.state().cards.written(&near), b"ls");
+}
+
+#[test]
+fn a_draft_survives_its_row_leaving_and_coming_back() {
+    let dir = temp_dir("reply-draft");
+    let mut h = harness(&dir);
+    let (_, blog, near) = reply_scene(&mut h);
+    open_reply(&mut h, "shop");
+    type_text(&mut h, "for shop");
+    open_reply(&mut h, "blog");
+    assert_eq!(reply_field(&h).as_deref(), Some(""), "one draft per terminal");
+    type_text(&mut h, "for blog");
+    agent_state(&mut h, &blog, None);
+    agent_state(&mut h, &near, None);
+    steps(&mut h, 3);
+    assert_eq!(reply_field(&h), None);
+    agent_state(&mut h, &blog, Some(WaitingFor::Message));
+    agent_state(&mut h, &near, Some(WaitingFor::Message));
+    steps(&mut h, 3);
+    assert_eq!(reply_field(&h), None, "it does not open again by itself");
+    for (project, text) in [("shop", "for shop"), ("blog", "for blog")] {
+        open_reply(&mut h, project);
+        assert_eq!(reply_field(&h).as_deref(), Some(text));
+    }
+    // Nothing of it on the disk.
+    h.state_mut().save_now();
+    for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+        assert!(!String::from_utf8_lossy(&std::fs::read(entry.path()).unwrap_or_default()).contains("for blog"), "{entry:?}");
+    }
+    h.state_mut().dispatch(vec![Event::KillCard(blog.clone())]);
+    steps(&mut h, 3);
+    assert_eq!((draft(&h, &blog), draft(&h, &near).as_deref()), (None, Some("for shop")));
+}
+
+#[test]
+fn shift_enter_adds_a_line_enter_sends() {
+    let dir = temp_dir("reply-enter");
+    let mut h = harness(&dir);
+    let (_, _, near) = reply_scene(&mut h);
+    open_reply(&mut h, "shop");
+    // Blank: nothing is sent, and what is typed right after the Enter is not lost.
+    one_frame(&mut h, vec![egui::Event::Text(" ".into()), enter(true), enter(false), egui::Event::Text("one".into())]);
+    steps(&mut h, 2);
+    assert_eq!((reply_field(&h).as_deref(), replies_sent(&h).len()), (Some(" one"), 0));
+    h.key_press_modifiers(Modifiers::SHIFT, Key::Enter);
+    h.step();
+    // A paste with line breaks and control characters: text, not sent.
+    h.event(egui::Event::Paste("two\r\nthree\x1b\x03\r".into()));
+    for modifiers in [Modifiers::CTRL, Modifiers::ALT] {
+        h.key_press_modifiers(modifiers, Key::Enter);
+    }
+    steps(&mut h, 2);
+    assert_eq!((reply_field(&h).as_deref(), replies_sent(&h).len()), (Some(" one\ntwo\nthree\n"), 0));
+    // Held down, and what is typed while it is sent: one reply, its text unchanged.
+    for _ in 0..5 {
+        h.key_down(Key::Enter);
+        h.event(egui::Event::Text("z".into()));
+        h.step();
+    }
+    assert_eq!(replies_sent(&h), vec![(session(&near), " one\ntwo\nthree".into())]);
+    assert!(h.query_by_label("Envoi…").is_some());
+    h.get_by_label("Envoi…").click();
+    h.key_up(Key::Enter);
+    h.key_press(Key::Enter);
+    steps(&mut h, 3);
+    assert_eq!(replies_sent(&h).len(), 1, "still under way");
+    nothing_typed(&h, "while sending");
+    // Refused with Enter still down: not tried again by its repeats.
+    h.key_down(Key::Enter);
+    h.step();
+    answer(&mut h, 0, Some(Problem::NotReady), false);
+    h.key_down(Key::Enter);
+    steps(&mut h, 2);
+    assert_eq!(replies_sent(&h).len(), 1);
+    h.key_up(Key::Enter);
+    h.key_press(Key::Enter);
+    steps(&mut h, 2);
+    assert_eq!(replies_sent(&h).len(), 2);
+}
+
+#[test]
+fn the_enter_of_a_composition_sends_nothing() {
+    let dir = temp_dir("reply-ime");
+    let mut h = harness(&dir);
+    reply_scene(&mut h);
+    open_reply(&mut h, "shop");
+    let preedit = |text: &str| egui::Event::Ime(egui::ImeEvent::Preedit { text: text.into(), active_range_chars: None });
+    h.event(preedit("ni"));
+    h.step();
+    h.key_press(Key::Enter);
+    h.step();
+    one_frame(&mut h, vec![preedit(""), egui::Event::Ime(egui::ImeEvent::Commit("ñ".into())), enter(true), enter(false)]);
+    steps(&mut h, 2);
+    assert_eq!((reply_field(&h).as_deref(), replies_sent(&h).len()), (Some("ñ"), 0));
+    // Dead keys: the accented letter comes alone, or as a composition.
+    h.event(egui::Event::Text("ê".into()));
+    h.step();
+    h.event(preedit("¨"));
+    h.step();
+    h.event(egui::Event::Ime(egui::ImeEvent::Commit("ï".into())));
+    h.step();
+    h.key_press(Key::Enter);
+    steps(&mut h, 2);
+    assert_eq!(replies_sent(&h).into_iter().map(|(_, text)| text).collect::<Vec<_>>(), ["ñêï"]);
+}
+
+#[test]
+fn a_reply_too_long_says_so_before_it_is_sent() {
+    let dir = temp_dir("reply-long");
+    let mut h = harness(&dir);
+    let (_, _, near) = reply_scene(&mut h);
+    open_reply(&mut h, "shop");
+    let max = tcanvas::features::queue::reply::MAX_BYTES;
+    h.event(egui::Event::Paste("a b ".repeat(max / 4)));
+    steps(&mut h, 3);
+    assert!(h.query_by_label_contains("Trop long").is_none());
+    type_text(&mut h, "c");
+    assert!(h.query_by_label("Trop long pour être envoyé : 65 Ko, au plus 64. Mettez-le dans un fichier et nommez-le.").is_some());
+    h.key_press(Key::Enter);
+    steps(&mut h, 2);
+    h.get_by_label("Envoyer").click();
+    steps(&mut h, 2);
+    assert!(replies_sent(&h).is_empty());
+    assert_eq!(draft(&h, &near).map(|d| d.len()), Some(max + 1), "kept whole");
+    assert!(widget_rect(&h, "Tous 2").min.y <= 54.0 + 0.4 * 900.0 + 10.0, "the projects stay in reach");
+}
+
+/// A reply typed and sent to `shop`'s agent, not answered yet.
+fn send_reply(h: &mut Harness<'_, App>, text: &str) {
+    open_reply(h, "shop");
+    type_text(h, text);
+    h.key_press(Key::Enter);
+    steps(h, 2);
+}
+
+#[test]
+fn a_reply_sent_clears_its_draft_and_closes_its_field() {
+    let dir = temp_dir("reply-sent");
+    let mut h = harness(&dir);
+    let (_, _, near) = reply_scene(&mut h);
+    send_reply(&mut h, "go on");
+    let toasts = h.state().pending_toasts();
+    // A quick message sent to it meanwhile has its own outcome.
+    h.state_mut().dispatch(vec![Event::SendText { card: near.clone(), text: "note".into(), enter: false, only_if_ready: false }]);
+    answer(&mut h, 1, None, false);
+    assert_eq!((draft(&h, &near).as_deref(), reply_field(&h).as_deref()), (Some("go on"), Some("go on")));
+    answer(&mut h, 0, None, false);
+    assert_eq!((draft(&h, &near), reply_field(&h)), (None, None));
+    type_on(&mut h);
+    nothing_typed(&h, "sent");
+    agent_state(&mut h, &near, None);
+    steps(&mut h, 3);
+    assert!(h.query_by_label("writer, shop, au travail").is_some(), "the row left");
+    assert_eq!(h.state().pending_toasts(), toasts, "nothing more to say");
+}
+
+#[test]
+fn the_agent_at_work_before_the_answer_still_clears_the_draft() {
+    let dir = temp_dir("reply-sent-late");
+    let mut h = harness(&dir);
+    let (_, _, near) = reply_scene(&mut h);
+    send_reply(&mut h, "go on");
+    agent_state(&mut h, &near, None);
+    steps(&mut h, 3);
+    assert_eq!((draft(&h, &near).as_deref(), reply_field(&h)), (Some("go on"), None));
+    answer(&mut h, 0, None, false);
+    assert_eq!(draft(&h, &near), None);
+}
+
+#[test]
+fn a_reply_refused_is_kept_with_the_reason() {
+    let dir = temp_dir("reply-refused");
+    let mut h = harness(&dir);
+    let (_, _, near) = reply_scene(&mut h);
+    send_reply(&mut h, "go on");
+    answer(&mut h, 0, Some(Problem::NotReady), false);
+    let why = "Non envoyé : aucun agent de code n'y attend de message.";
+    assert!(h.query_by_label(why).is_some());
+    assert_eq!(reply_field(&h).as_deref(), Some("go on"));
+    // The row leaves with the question the agent asks; the reason comes back with the draft.
+    asks(&mut h, &near);
+    steps(&mut h, 3);
+    assert!(h.query_by_label(why).is_none());
+    agent_state(&mut h, &near, Some(WaitingFor::Message));
+    steps(&mut h, 3);
+    open_reply(&mut h, "shop");
+    assert!(h.query_by_label(why).is_some());
+    type_text(&mut h, "!");
+    assert!(h.query_by_label(why).is_none() && reply_field(&h).as_deref() == Some("go on!"));
+    // Refused by the app itself: no agent to deliver it.
+    h.state_mut().dispatch(vec![Event::AgentLost]);
+    h.key_press(Key::Enter);
+    steps(&mut h, 3);
+    assert_eq!(replies_sent(&h).len(), 1);
+    assert!(h.query_by_label("Non envoyé : l'agent (tcanvas-agent), qui le transmet, n'est pas connecté.").is_some());
+}
+
+#[test]
+fn a_reply_pasted_but_not_submitted_says_where_it_is() {
+    let dir = temp_dir("reply-pasted");
+    let mut h = harness(&dir);
+    let (_, _, near) = reply_scene(&mut h);
+    send_reply(&mut h, "go on");
+    answer(&mut h, 0, Some(Problem::NotReady), true);
+    let typed = "Votre texte est dans le terminal, pas validé";
+    assert!(h.query_by_label_contains(typed).is_some());
+    assert_eq!((reply_field(&h).as_deref(), draft(&h, &near)), (Some(""), None), "Enter again sends nothing twice");
+    h.key_press(Key::Enter);
+    steps(&mut h, 2);
+    assert_eq!(replies_sent(&h).len(), 1);
+    // Still said over another reply, and after the question that stopped it.
+    type_text(&mut h, "and test");
+    asks(&mut h, &near);
+    steps(&mut h, 2);
+    agent_state(&mut h, &near, Some(WaitingFor::Message));
+    steps(&mut h, 2);
+    open_reply(&mut h, "shop");
+    assert!(h.query_by_label_contains(typed).is_some());
+    // The agent got a prompt since: the input line was submitted.
+    agent_info(&mut h, &near, |i| i.agent_prompt_mark = Some("m2".into()));
+    steps(&mut h, 2);
+    assert!(h.query_by_label_contains(typed).is_none() && reply_field(&h).as_deref() == Some("and test"));
+}
+
+#[test]
+fn a_reply_without_an_answer_may_have_arrived() {
+    let dir = temp_dir("reply-unsure");
+    let mut h = harness(&dir);
+    let (_, _, near) = reply_scene(&mut h);
+    send_reply(&mut h, "go on");
+    // The agent restarts during the send.
+    h.state_mut().dispatch(vec![Event::AgentLost]);
+    agent_hello(&mut h);
+    steps(&mut h, 3);
+    assert_eq!(reply_field(&h).as_deref(), Some("go on"));
+    let unsure = "Sans confirmation : l'agent (tcanvas-agent) s'est arrêté avant de répondre ; le texte est peut-être arrivé quand même. Regardez le terminal avant de renvoyer.";
+    assert!(h.query_by_label(unsure).is_some());
+    h.get_by_label("Renvoyer").click();
+    steps(&mut h, 3);
+    assert_eq!(replies_sent(&h).len(), 2);
+    let no_answer = Event::TextSendOutcome { card: near.clone(), outcome: tcanvas::shell::event::SendOutcome::Refused(tcanvas::shell::event::SendRefusal::NoAnswer), only_if_ready: true };
+    h.state_mut().dispatch(vec![no_answer]);
+    steps(&mut h, 3);
+    assert!(h.query_by_label_contains("Sans confirmation : l'agent n'a pas répondu à temps").is_some());
+    assert_eq!(draft(&h, &near).as_deref(), Some("go on"));
+}
+
+#[test]
+fn ctrl_shift_j_leaves_a_reply_for_the_next_row() {
+    let dir = temp_dir("reply-next");
+    let mut h = harness(&dir);
+    let (_, blog, near) = reply_scene(&mut h);
+    let order: Vec<_> = h.state().world.queue.iter().filter_map(|r| r.card.clone()).collect();
+    assert_eq!(order, [near.clone(), blog.clone()]);
+    open_reply(&mut h, "shop");
+    type_text(&mut h, "draft");
+    ctrl_shift(&h, Key::J);
+    h.event(egui::Event::Text("x".into()));
+    h.step();
+    h.event(egui::Event::Text("y".into()));
+    steps(&mut h, 45);
+    assert_eq!((reply_field(&h), draft(&h, &near).as_deref()), (None, Some("draft")));
+    nothing_typed(&h, "on the way");
+    assert_eq!(h.state().world.focused.as_deref(), Some(blog.as_str()), "the keyboard goes where J goes");
+    // A new terminal asked for from the field gets it too.
+    open_reply(&mut h, "blog");
+    ctrl_shift(&h, Key::N);
+    steps(&mut h, 45);
+    assert_eq!(h.state().world.focused, h.state().world.cards.last().map(|c| c.id.clone()));
+}
+
+#[test]
+fn a_task_in_review_offers_the_reply_in_its_menu() {
+    let dir = temp_dir("reply-review");
+    let mut h = harness(&dir);
+    let (_, _, near) = reply_scene(&mut h);
+    open_reply(&mut h, "shop");
+    type_text(&mut h, "also");
+    // Its task moves to review while one types: the field goes on in the task's row.
+    let mut review = agent_task("rl", "q7m", "Rate limit", protocol::TaskStatus::Review);
+    review.session = Some(session(&near));
+    h.state_mut().world.projects[0].cwd = Some("/home/me/shop".into());
+    h.state_mut().dispatch(vec![task_board("p-shop", vec![review])]);
+    h.event(egui::Event::Text(" test".into()));
+    steps(&mut h, 3);
+    assert!(h.query_by_label_contains("#q7m Rate limit, shop").is_some());
+    assert_eq!(reply_field(&h).as_deref(), Some("also test"));
+    h.key_press(Key::Escape);
+    steps(&mut h, 3);
+    let row = queue_row(&h, "#q7m Rate limit, shop").rect().left_center() + Vec2::new(60.0, 0.0);
+    right_click_at(&mut h, row);
+    h.get_by_label("Répondre à son agent").click();
+    steps(&mut h, 4);
+    type_text(&mut h, "!");
+    assert_eq!(reply_field(&h).as_deref(), Some("also test!"));
+    nothing_typed(&h, "review");
+}
+
+/// Text typed in the same frame as the Enter: what comes before it is sent, what comes after is not.
+#[test]
+fn a_reply_holds_what_was_typed_before_its_enter() {
+    let dir = temp_dir("reply-fast");
+    let mut h = harness(&dir);
+    let (_, _, near) = reply_scene(&mut h);
+    open_reply(&mut h, "shop");
+    let text = |t: &str| egui::Event::Text(t.into());
+    one_frame(&mut h, vec![text("go"), text(" on"), enter(true), enter(false), text("rm"), enter(true)]);
+    steps(&mut h, 2);
+    assert_eq!(replies_sent(&h), vec![(session(&near), "go on".into())]);
+    // The agent asks in the very frame of the Enter: nothing is even handed over.
+    answer(&mut h, 0, Some(Problem::NotReady), false);
+    asks(&mut h, &near);
+    one_frame(&mut h, vec![enter(false), enter(true), text("y")]);
+    steps(&mut h, 2);
+    assert_eq!((replies_sent(&h).len(), draft(&h, &near).as_deref()), (1, Some("go on")));
+    nothing_typed(&h, "the Enter of a closed field");
+}
+
+/// Closing the window during a send waits for its answer, and stays open when it did not go through.
+#[test]
+fn closing_the_app_waits_for_a_reply_on_its_way() {
+    let close = |h: &mut Harness<'_, App>| {
+        h.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+        h.step();
+    };
+    let commands = |h: &Harness<'_, App>| h.output().viewport_output.get(&egui::ViewportId::ROOT).map(|v| v.commands.clone()).unwrap_or_default();
+    let dir = temp_dir("reply-close");
+    let mut h = harness(&dir);
+    reply_scene(&mut h);
+    close(&mut h);
+    assert!(!commands(&h).contains(&egui::ViewportCommand::CancelClose), "nothing on its way");
+    send_reply(&mut h, "go on");
+    close(&mut h);
+    assert!(commands(&h).contains(&egui::ViewportCommand::CancelClose));
+    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::TextSent { id: 0, session: String::new(), problem: Some(Problem::NotReady), pasted: false })]);
+    h.step();
+    assert!(!commands(&h).contains(&egui::ViewportCommand::Close), "it stays, with the reason");
+    assert!(h.query_by_label_contains("Non envoyé : ").is_some());
+    h.key_press(Key::Enter);
+    h.step();
+    close(&mut h);
+    assert!(commands(&h).contains(&egui::ViewportCommand::CancelClose));
+    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::TextSent { id: 1, session: String::new(), problem: None, pasted: false })]);
+    h.step();
+    assert!(commands(&h).contains(&egui::ViewportCommand::Close));
+}
+
+#[test]
+fn a_reply_in_english() {
+    let dir = temp_dir("reply-en");
+    let mut h = harness_in(&dir, Lang::En);
+    reply_scene(&mut h);
+    h.get_by_label("Reply to writer, shop").click();
+    steps(&mut h, 3);
+    assert!(h.query_by_label("Your reply to writer, shop").is_some());
+    type_text(&mut h, "go on");
+    h.get_by_label("Send").click();
+    steps(&mut h, 2);
+    assert!(h.query_by_label("Sending…").is_some());
+    answer(&mut h, 0, Some(Problem::NotReady), false);
+    assert!(h.query_by_label("Not sent: no coding agent is waiting for a message there.").is_some());
+    h.key_press(Key::Enter);
+    steps(&mut h, 2);
+    answer(&mut h, 1, Some(Problem::NotReady), true);
+    assert!(h.query_by_label("Your text is in the terminal, not submitted: no coding agent is waiting for a message there. It waits there for Enter; another reply would be added to it.").is_some());
+    type_text(&mut h, "go on");
+    h.key_press(Key::Enter);
+    steps(&mut h, 2);
+    h.state_mut().dispatch(vec![Event::AgentLost]);
+    steps(&mut h, 2);
+    assert!(h.query_by_label("Send again").is_some());
+}

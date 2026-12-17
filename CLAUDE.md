@@ -69,7 +69,7 @@ Cargo workspace (`Cargo.toml`, edition 2024, resolver 3):
   projects, changes, filters, jump, notifications, persistence, agent_link, updates, shortcuts,
   `spaces` (one open project; `rail.rs`: the rail that lists them all), `worktrees` (branch
   menu, create dialog, cleanup window, recipe trust), `tasks` (list, editor, task start), `queue`
-  ("Your turn", drawn in the rail), `drawer` (the panel under the canvas, with the tabs Changes and
+  ("Your turn", drawn in the rail; `reply.rs`: answering a coding agent from its row), `drawer` (the panel under the canvas, with the tabs Changes and
   Tasks; `status_bar.rs`: the bar under it), ...). Review and merge live in `changes` (`review.rs`, `merge.rs`), next
   to what they share with the working changes: `diff.rs` (git's text to files and numbered lines, pure),
   `rows.rs` (those lines on screen), `list.rs` (files and commits); command
@@ -97,9 +97,11 @@ Cargo workspace (`Cargo.toml`, edition 2024, resolver 3):
   - `ShowChanges`, `ShowTask`, `ToggleChanges`, `ToggleTasks` (anyone -> drawer, the only slice that
     sets `World::changes_open` and `tasks_open`: at most one).
   - `BorrowKeyboard`/`ReturnKeyboard` (a field outside any window, the drawer -> terminal_card).
-  - `SendText`/`TextSendOutcome`: the only way to type into a terminal.
+  - `SendText`/`TextSendOutcome`: the only way to type into a terminal (quick messages, replies;
+    the outcome's `only_if_ready` says which of the two it answers).
   - `World`: `card_worktrees` and `git_groups` (by worktrees), `card_tasks` and `task_lists` (by
-    tasks), `queue` (by queue, read by jump), `review_unsupported` and
+    tasks), `queue` and `replying_to` (by queue, read by jump, terminal_card and
+    notifications), `review_unsupported` and
     `reviewed_worktrees` (by changes, read by the branch menu).
 
 ## Look
@@ -153,7 +155,7 @@ Every slice ships with automated tests; a feature is not finished without them.
 - **Headless UI tests** (`crates/app/tests/ui.rs`): `egui_kittest` harness around the real
   `App`, with launcher and agent disabled through `Config` and a temp config dir.
 - **End to end** (`crates/app/tests/e2e_*.rs`: `tmux`, `command`, `send_text`, `recipe`,
-  `task_start`): real PTY + real tmux (throwaway socket) + real `tcanvas-agent`. On Linux they
+  `task_start`, `reply`): real PTY + real tmux (throwaway socket) + real `tcanvas-agent`. On Linux they
   build the agent themselves; on Windows they need `TCANVAS_E2E_AGENT` (set by
   `scripts/test-windows.sh`) and are skipped without it.
 - `crates/app/tests/english_only.rs`: the language rule above.
@@ -302,6 +304,14 @@ cargo build --release --target x86_64-pc-windows-gnu -p tcanvas   # Windows cros
   the list. What it lists is told there only: a project's bell rings for the rest (a long command
   that finished, `rail::rings`). Rows and buttons get their id from what they are about, so a click
   acts on the row pressed even if the rows moved since.
+- A reply (`queue/reply.rs`) is offered only for `WaitingFor::Message`, always sent with
+  `only_if_ready`, and belongs to a card's id, never to a row. Its field borrows the keyboard
+  (`World::replying_to`): until the user leaves it, nothing gives the keyboard to a terminal (a
+  flight that lands, the drawer closing, a worktree's terminal opening), and whatever closes it
+  (Escape, the row leaving, a reply sent) leaves the keyboard to no terminal, so that what is typed
+  on goes nowhere. A second Escape gives it back; Ctrl+Shift+J and N take it where they go. Drafts
+  stay in memory, one per terminal, never on disk. Closing the window waits for a text on its way
+  (`App::logic`).
 - One status bar, 44 points high (`App::status_ui` sets the order, `drawer/status_bar.rs` `fit`
   shares the room). Nothing shows there about the app itself while all is well; a problem shows with
   its button, gathered with the others behind one button when the bar is narrow, never out of reach.
