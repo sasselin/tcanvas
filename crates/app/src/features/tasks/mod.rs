@@ -25,7 +25,9 @@ use protocol::{AgentCmd, AgentEvent, Author, FoundList, FoundWhy, LinkChange, Pr
 
 use crate::features::shortcuts::keymap::tasks_combo;
 use crate::shell::event::Event;
+use crate::shell::fonts;
 use crate::shell::i18n::t;
+use crate::shell::icons::Icon;
 use crate::shell::theme;
 use crate::shell::widgets;
 use crate::shell::widgets::{age_label, priority_mark, visible_text};
@@ -34,15 +36,15 @@ use logic::{dependency_choices, find, move_op, open_count, ready, sections};
 use protocol::blocked_by;
 use start::{Blocked, RowAction};
 
-const ERROR: Color32 = Color32::from_rgb(235, 95, 95);
-const READY: Color32 = Color32::from_rgb(90, 200, 120);
+const ERROR: Color32 = theme::FAILED;
+const READY: Color32 = theme::RUNNING;
 const QUICK_ADD_ID: &str = "tasks-quick-add";
 
 pub fn priority_color(p: Priority) -> Color32 {
     match p {
         Priority::None | Priority::Low => theme::TEXT_DIM,
-        Priority::Medium => Color32::from_rgb(230, 180, 80),
-        Priority::High => Color32::from_rgb(240, 140, 60),
+        Priority::Medium => theme::TEXT,
+        Priority::High => theme::WARNING,
         Priority::Urgent => ERROR,
     }
 }
@@ -745,10 +747,8 @@ impl Tasks {
         let Some(p) = self.panel_project(world) else { return };
         let n = open_count(self.tasks_of(&p.id));
         let on = world.tasks_open;
-        let text = RichText::new((t().tasks_button)(n)).color(if on { theme::CARD_BG } else { theme::TEXT });
-        let button = Button::selectable(on, text).fill(if on { theme::TEXT } else { Color32::TRANSPARENT });
         let hint = format!("{} · {}", t().tasks_button_hint, tasks_combo().format());
-        if ui.add(button).on_hover_text(hint).clicked() {
+        if widgets::toggle(ui, on, Icon::Tasks, RichText::new((t().tasks_button)(n))).on_hover_text(hint).clicked() {
             events.push(Event::ToggleTasks);
         }
     }
@@ -778,9 +778,9 @@ impl Tasks {
         ui.add_space(6.0);
         Sides::new().shrink_left().show(
             ui,
-            |ui| ui.label(RichText::new((t().tasks_title)(&project.name)).strong().color(theme::rgb(project.color))),
+            |ui| widgets::atom_label(ui, widgets::project_atom(project.color), widgets::strong((t().tasks_title)(&project.name), 15.0).color(theme::TEXT)),
             |ui| {
-                if ui.small_button("×").on_hover_text(t().close_panel).clicked() {
+                if widgets::icon_button(ui, Icon::Close, t().close_tasks, false).on_hover_text(t().close_tasks).clicked() {
                     events.push(Event::ToggleTasks);
                 }
             },
@@ -802,7 +802,7 @@ impl Tasks {
             return;
         };
         if let Some(p) = &board.problem {
-            ui.label(RichText::new(format!("⚠ {}", t().problem(p))).color(ERROR));
+            widgets::warning(ui, t().problem(p), ERROR);
         }
         let writable = self.capable == Some(true) && !board.read_only && board.list.is_some();
         for found in &board.found {
@@ -813,7 +813,7 @@ impl Tasks {
         if let Some((_, text)) = self.error.clone().filter(|(k, _)| *k == project.id) {
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(text).color(ERROR));
-                if ui.small_button("×").clicked() {
+                if widgets::icon_button(ui, Icon::Close, t().dismiss_error_a11y, false).clicked() {
                     self.error = None;
                 }
             });
@@ -844,14 +844,19 @@ impl Tasks {
             for (status, tasks) in sections(&list.tasks) {
                 let header = format!("{} ({})", t().task_status(status), tasks.len());
                 let holds = reveal && tasks.iter().any(|t| Some(&t.id) == selected.as_ref());
-                let section = CollapsingHeader::new(RichText::new(header).small().strong().color(theme::TEXT_DIM)).id_salt(("tasks-section", status as u8)).default_open(!status.finished());
+                let section =
+                    CollapsingHeader::new(RichText::new(header).small().family(fonts::strong()).color(theme::TEXT_DIM)).id_salt(("tasks-section", status as u8)).default_open(!status.finished());
                 section.open(holds.then_some(true)).show(ui, |ui| {
                     for task in tasks {
                         if Some(&task.id) != selected.as_ref() {
                             actions.extend(row(ui, task, &list.tasks, writable, &ctx));
                             continue;
                         }
-                        let shown = egui::Frame::new().fill(theme::TITLE_BG).stroke(egui::Stroke::new(1.0, theme::FOCUS)).corner_radius(3.0).show(ui, |ui| row(ui, task, &list.tasks, writable, &ctx));
+                        let shown = egui::Frame::new()
+                            .fill(theme::SURFACE_HI)
+                            .stroke(egui::Stroke::new(1.0, theme::FOCUS))
+                            .corner_radius(f32::from(theme::RADIUS))
+                            .show(ui, |ui| row(ui, task, &list.tasks, writable, &ctx));
                         if reveal {
                             shown.response.scroll_to_me(Some(egui::Align::Center));
                         }
@@ -886,7 +891,7 @@ impl Tasks {
     /// Another list that may be this project's: bring its tasks here. A merge asks first, and so
     /// does a list matched only by its history (it may be another clone).
     fn found_bar(&mut self, ui: &mut Ui, key: &str, board: &TaskBoard, found: &FoundList, writable: bool, actions: &mut Vec<Action>) {
-        ui.label(RichText::new((t().tasks_found)(&found.key, found.tasks)).color(priority_color(Priority::Medium)));
+        ui.label(RichText::new((t().tasks_found)(&found.key, found.tasks)).color(theme::WARNING));
         if !writable {
             return;
         }
@@ -1036,7 +1041,7 @@ impl Tasks {
             });
             if let Some(branch) = task.and_then(|t| t.branch.as_deref()) {
                 let place = task.and_then(|t| t.worktree.as_deref()).map_or_else(|| branch.to_string(), |w| format!("{branch} · {w}"));
-                ui.label(RichText::new(format!("⎇ {place}")).small().color(theme::TEXT_DIM));
+                widgets::icon_label(ui, Icon::Branch, RichText::new(place).small(), theme::TEXT_DIM);
             }
             if e.conflict {
                 ui.add_space(4.0);
@@ -1060,7 +1065,7 @@ impl Tasks {
             }
             if let Some(task) = task {
                 ui.separator();
-                ui.label(RichText::new(t().task_dependencies_label).strong().color(theme::TEXT_DIM));
+                ui.label(RichText::new(t().task_dependencies_label).family(fonts::strong()).color(theme::TEXT_DIM));
                 if task.depends_on.is_empty() {
                     ui.label(RichText::new(t().task_no_dependencies).color(theme::TEXT_DIM));
                 }
@@ -1089,7 +1094,7 @@ impl Tasks {
                     });
                 }
                 ui.separator();
-                ui.label(RichText::new(t().task_notes_label).strong().color(theme::TEXT_DIM));
+                ui.label(RichText::new(t().task_notes_label).family(fonts::strong()).color(theme::TEXT_DIM));
                 if task.notes.is_empty() {
                     ui.label(RichText::new(t().task_no_notes).color(theme::TEXT_DIM));
                 }
@@ -1116,7 +1121,7 @@ impl Tasks {
             }
             ui.add_space(6.0);
             if e.confirm_discard {
-                ui.label(RichText::new(t().task_discard_question).strong());
+                ui.label(RichText::new(t().task_discard_question).family(fonts::strong()));
                 ui.horizontal(|ui| {
                     if ui.button(t().task_discard).clicked() {
                         close = true;
@@ -1240,7 +1245,7 @@ fn row(ui: &mut Ui, task: &Task, tasks: &[Task], writable: bool, start_ctx: &Sta
             ui.label(RichText::new(format!("#{}", task.reference)).monospace().color(theme::TEXT_DIM));
             let mark = priority_mark(task.priority);
             if !mark.is_empty() {
-                ui.label(RichText::new(mark).strong().color(priority_color(task.priority))).on_hover_text(t().priority(task.priority));
+                ui.label(RichText::new(mark).family(fonts::strong()).color(priority_color(task.priority))).on_hover_text(t().priority(task.priority));
             }
             let color = if task.status.finished() { theme::TEXT_DIM } else { theme::TEXT };
             let title = ui.add(Button::new(RichText::new(&task.title).color(color)).frame(false).truncate()).on_hover_text(&task.title);
@@ -1259,7 +1264,7 @@ fn row(ui: &mut Ui, task: &Task, tasks: &[Task], writable: bool, start_ctx: &Sta
         |ui| {
             let mut pick = None;
             if writable {
-                ui.menu_button("…", |ui| pick = row_menu(ui, task, tasks, start_ctx)).response.on_hover_text(t().task_actions);
+                widgets::icon_menu(ui, Icon::More, t().task_actions, |ui| pick = row_menu(ui, task, tasks, start_ctx));
             }
             // Shown read-only too: disabled, with the reason.
             if let Some(a) = start_button(ui, task, start_ctx) {
@@ -1273,7 +1278,7 @@ fn row(ui: &mut Ui, task: &Task, tasks: &[Task], writable: bool, start_ctx: &Sta
             }
             if let Some(branch) = &task.branch {
                 let hover = task.worktree.as_deref().map_or_else(|| branch.clone(), |w| format!("{branch}\n{w}"));
-                ui.label(RichText::new(format!("⎇ {}", crate::shell::widgets::elide_middle(branch, 16))).small().color(theme::TEXT_DIM)).on_hover_text(hover);
+                widgets::icon_label(ui, Icon::Branch, RichText::new(widgets::elide_middle(branch, 16)).small(), theme::TEXT_DIM).on_hover_text(hover);
             }
             if !task.notes.is_empty() {
                 ui.label(RichText::new((t().task_notes)(task.notes.len())).small().color(theme::TEXT_DIM));
@@ -1282,7 +1287,7 @@ fn row(ui: &mut Ui, task: &Task, tasks: &[Task], writable: bool, start_ctx: &Sta
             if !blockers.is_empty() && !task.status.finished() {
                 let refs = blockers.iter().map(|b| b.reference.as_str()).collect::<Vec<_>>().join(", #");
                 let titles = blockers.iter().map(|b| format!("#{} {}", b.reference, b.title)).collect::<Vec<_>>().join("\n");
-                ui.label(RichText::new((t().task_waits_for)(&refs)).small().color(priority_color(Priority::Medium))).on_hover_text(titles);
+                ui.label(RichText::new((t().task_waits_for)(&refs)).small().color(theme::WARNING)).on_hover_text(titles);
             } else if ready(task, tasks) {
                 ui.label(RichText::new(t().task_ready).small().color(READY)).on_hover_text(t().task_ready_hint);
             }

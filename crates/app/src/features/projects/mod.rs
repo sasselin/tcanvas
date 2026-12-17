@@ -3,21 +3,27 @@
 
 use egui::text::CCursor;
 use egui::text_selection::CCursorRange;
-use egui::{Align2, CornerRadius, FontId, Id, Key, Rect, Sense, Stroke, StrokeKind, TextEdit, Ui, Vec2, pos2, vec2};
+use egui::{Align2, Color32, CornerRadius, FontId, Id, Key, Painter, Rect, Sense, Stroke, StrokeKind, TextEdit, Ui, Vec2, pos2, vec2};
 
 mod folder_picker;
 
 use crate::shell::event::{Event, Notice};
+use crate::shell::fonts;
 use crate::shell::i18n::t;
+use crate::shell::icons::{self, Icon};
 use crate::shell::theme::{self, HEADER_H, PINNED_MARGIN};
-use crate::shell::widgets::confirm;
+use crate::shell::widgets::{self, ICON, chip_frame, confirm, project_mark};
 use crate::shell::world::{CardId, CommandTemplate, PROJECT_COLORS, Project, ProjectId, QuickMessage, World};
 use folder_picker::{Choice, FolderPicker};
 
-/// Width of the × button at the end of the label.
+/// Width of the close button at the end of the label.
 const CLOSE_W: f32 = 24.0;
 /// Width of the arrow next to "+ Terminal" (its menu of command templates).
-const MORE_W: f32 = 20.0;
+const MORE_W: f32 = 22.0;
+/// Where the name starts in the group's label: after the project's mark.
+const NAME_X: f32 = 25.0;
+/// Padding inside the chips of the group's bar.
+const CHIP_PAD: f32 = 8.0;
 
 /// A row of a group's named list, edited in a dialog: a command template or a quick message.
 trait Row: Clone + Default + PartialEq {
@@ -187,7 +193,7 @@ fn rows_dialog<R: Row>(ctx: &egui::Context, editor: &mut RowEditor<R>, group: &s
     let mut result = None;
     egui::Modal::new(Id::unique(texts.id)).show(ctx, |ui| {
         ui.set_width(520.0);
-        ui.label(egui::RichText::new((texts.title)(group)).strong().size(16.0));
+        ui.label(egui::RichText::new((texts.title)(group)).family(fonts::strong()).size(16.0));
         ui.add_space(2.0);
         ui.label(egui::RichText::new(texts.help).color(theme::TEXT_DIM));
         ui.add_space(6.0);
@@ -221,7 +227,7 @@ fn rows_dialog<R: Row>(ctx: &egui::Context, editor: &mut RowEditor<R>, group: &s
                 // said here, where it is written.
                 if row.task_mut().is_some_and(|t| *t) {
                     for (what, spot) in protocol::task_command::expand_task_command(row.body()).refused {
-                        ui.label(egui::RichText::new((t().start_placeholder_refused)(&what, (t().task_spot)(spot))).small().color(egui::Color32::from_rgb(235, 95, 95)));
+                        ui.label(egui::RichText::new((t().start_placeholder_refused)(&what, (t().task_spot)(spot))).small().color(theme::FAILED));
                     }
                 }
                 ui.separator();
@@ -238,12 +244,12 @@ fn rows_dialog<R: Row>(ctx: &egui::Context, editor: &mut RowEditor<R>, group: &s
         if let Some(k) = remove {
             editor.rows.remove(k);
         }
-        if ui.button(texts.add).clicked() {
+        if widgets::icon_button(ui, Icon::Plus, texts.add, true).clicked() {
             editor.rows.push(R::default());
         }
         ui.add_space(8.0);
         if editor.confirm_discard {
-            ui.label(egui::RichText::new(texts.discard_question).strong());
+            ui.label(egui::RichText::new(texts.discard_question).family(fonts::strong()));
             ui.horizontal(|ui| {
                 if ui.button(t().discard).clicked() {
                     result = Some(false);
@@ -348,12 +354,13 @@ pub fn arrival_spot(world: &World, project: &str, card: &str) -> Option<Rect> {
     Some(world.free_spot(project, near, size))
 }
 
-/// Linked-folder label, shortened from the left to keep the end of the path.
+/// Linked-folder label (drawn after a folder icon), shortened from the left to keep the end of the
+/// path.
 pub fn folder_label(cwd: Option<&str>) -> String {
     match cwd {
         None => t().link_a_folder.into(),
-        Some(c) if c.chars().count() > 40 => format!("📁 …{}", c.chars().skip(c.chars().count() - 39).collect::<String>()),
-        Some(c) => format!("📁 {c}"),
+        Some(c) if c.chars().count() > 40 => format!("…{}", c.chars().skip(c.chars().count() - 39).collect::<String>()),
+        Some(c) => c.to_string(),
     }
 }
 
@@ -387,12 +394,34 @@ fn no_project_ui(ui: &Ui, vp: Rect, events: &mut Vec<Event>) {
     let resp = ui.interact(rect, Id::unique("create-project"), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t().create_project));
     let painter = ui.painter_at(vp);
-    painter.rect_filled(rect, CornerRadius::same(8), theme::FOCUS.gamma_multiply(if resp.hovered() { 0.6 } else { 0.35 }));
-    painter.text(rect.center(), Align2::CENTER_CENTER, t().create_project, FontId::proportional(16.0), theme::TEXT);
+    big_button(&painter, rect, t().create_project, resp.hovered());
     painter.text(rect.center_bottom() + vec2(0.0, 16.0), Align2::CENTER_TOP, t().empty_canvas, FontId::proportional(14.0), theme::TEXT_DIM);
     if resp.clicked() {
         events.push(Event::NewProject);
     }
+}
+
+/// The one obvious action of an empty canvas: a plus and its text, centered in `rect`.
+fn big_button(painter: &Painter, rect: Rect, text: &str, hot: bool) {
+    const ICON: f32 = 16.0;
+    painter.rect_filled(rect, CornerRadius::same(theme::RADIUS), if hot { theme::FOCUS.lerp_to_gamma(theme::TEXT, 0.25) } else { theme::FOCUS });
+    let galley = painter.layout_no_wrap(text.to_string(), FontId::new(16.0, fonts::strong()), theme::ON_ACCENT);
+    let left = rect.center().x - (ICON + 8.0 + galley.size().x) / 2.0;
+    icons::paint(painter, Rect::from_center_size(pos2(left + ICON / 2.0, rect.center().y), Vec2::splat(ICON)), Icon::Plus, theme::ON_ACCENT);
+    painter.galley(pos2(left + ICON + 8.0, rect.center().y - galley.size().y / 2.0), galley, theme::ON_ACCENT);
+}
+
+/// Width of a chip of the group's bar: an icon, then `text_w` points of text.
+fn bar_chip_width(text_w: f32) -> f32 {
+    CHIP_PAD + ICON + 5.0 + text_w + CHIP_PAD
+}
+
+/// A chip of the group's bar: an icon, then its text.
+fn bar_chip(painter: &Painter, rect: Rect, icon: Icon, text: &str, font: FontId, color: Color32, hot: bool) {
+    chip_frame(painter, rect, hot);
+    let at = rect.left_center() + vec2(CHIP_PAD, 0.0);
+    icons::paint(painter, Rect::from_center_size(at + vec2(ICON / 2.0, 0.0), Vec2::splat(ICON)), icon, theme::TEXT_DIM);
+    painter.text(at + vec2(ICON + 5.0, 0.0), Align2::LEFT_CENTER, text, font, color);
 }
 
 /// Moves a terminal to another group, next to its members.
@@ -449,7 +478,7 @@ impl Projects {
             }
         }
         ui.separator();
-        if git && ui.button(t().new_worktree_menu).on_hover_text(t().new_worktree_hint).clicked() {
+        if git && widgets::icon_button(ui, Icon::Branch, t().new_worktree_menu, true).on_hover_text(t().new_worktree_hint).clicked() {
             events.push(Event::NewWorktree(p.id.clone()));
             ui.close();
         }
@@ -482,38 +511,43 @@ impl Projects {
         });
     }
 
-    /// The group's bar (name, folder, new terminal, changes, ×), and the empty-group button in
+    /// The group's bar (name, close button, folder, new terminal, changes), and the empty-group button in
     /// the middle of the canvas `vp`. Returns the screen area covered by the bar.
     fn label(&mut self, ui: &mut Ui, world: &World, p: &Project, vp: Rect, events: &mut Vec<Event>) -> Rect {
         let painter = ui.painter_at(vp);
         let header_min = vp.min + Vec2::splat(PINNED_MARGIN);
         let id = p.id.clone();
-        let color = theme::rgb(p.color);
 
         // The number recalls the Ctrl+Shift+<n> shortcut.
-        let number = world.projects.iter().take(9).position(|q| q.id == id).map(|i| format!("{}  ", i + 1)).unwrap_or_default();
-        let label = format!("{number}{}", p.name);
+        let number = world.projects.iter().take(9).position(|q| q.id == id).map(|i| (i + 1).to_string());
         let folder = folder_label(p.cwd.as_deref());
-        let font = FontId::proportional(14.0);
+        let font = FontId::new(14.0, fonts::strong());
         let measure = |text: &str, font: &FontId| ui.ctx().fonts_mut(|f| f.layout_no_wrap(text.to_string(), font.clone(), theme::TEXT).size().x);
-        let width = measure(&label, &font) + 20.0 + CLOSE_W;
-        let header = Rect::from_min_size(header_min, vec2(width, HEADER_H));
         let folder_font = FontId::proportional(12.0);
-        let folder_rect = Rect::from_min_size(pos2(header.max.x + 6.0, header.min.y), vec2(measure(&folder, &folder_font) + 16.0, HEADER_H));
+        // The project's mark, its name, then its number.
+        let name_w = measure(&p.name, &font);
+        let number_w = number.as_ref().map_or(0.0, |n| measure(n, &folder_font) + 8.0);
+        let width = NAME_X + name_w + number_w + 10.0 + CLOSE_W;
+        let header = Rect::from_min_size(header_min, vec2(width, HEADER_H));
+        let folder_rect = Rect::from_min_size(pos2(header.max.x + 6.0, header.min.y), vec2(bar_chip_width(measure(&folder, &folder_font)), HEADER_H));
         let add_label = t().new_terminal_button;
-        let add_rect = Rect::from_min_size(pos2(folder_rect.max.x + 6.0, header.min.y), vec2(measure(add_label, &folder_font) + 16.0, HEADER_H));
+        let add_rect = Rect::from_min_size(pos2(folder_rect.max.x + 6.0, header.min.y), vec2(bar_chip_width(measure(add_label, &folder_font)), HEADER_H));
         let eid = Id::unique(("project", &id));
 
         if self.editing.as_ref().is_some_and(|e| e.id == id) {
             let header = Rect::from_min_size(header.min, vec2(width.max(240.0), HEADER_H));
-            painter.rect_filled(header, CornerRadius::same(6), color.gamma_multiply(0.85));
-            painter.rect_stroke(header, CornerRadius::same(6), Stroke::new(1.5, theme::TEXT), StrokeKind::Outside);
+            painter.rect_filled(header, CornerRadius::same(theme::RADIUS), theme::BG);
+            painter.rect_stroke(header, CornerRadius::same(theme::RADIUS), Stroke::new(1.5, theme::FOCUS), StrokeKind::Outside);
             self.edit_name(ui, header, font, events);
             return header;
         }
 
-        painter.rect_filled(header, CornerRadius::same(6), color.gamma_multiply(0.85));
-        painter.text(header.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, label, font, theme::CARD_BG);
+        chip_frame(&painter, header, false);
+        project_mark(&painter, header.left_center() + vec2(14.0, 0.0), theme::rgb(p.color));
+        painter.text(header.left_center() + vec2(NAME_X, 0.0), Align2::LEFT_CENTER, &p.name, font, theme::TEXT);
+        if let Some(number) = number {
+            painter.text(header.left_center() + vec2(NAME_X + name_w + 8.0, 0.0), Align2::LEFT_CENTER, number, folder_font.clone(), theme::TEXT_DIM);
+        }
 
         // Linked folder, right of the label: click = change folder.
         let folder_r = ui.interact(folder_rect, eid.with("folder"), Sense::click()).on_hover_text(match &p.cwd {
@@ -522,10 +556,8 @@ impl Projects {
         });
         let a11y = (t().group_folder_a11y)(&p.name);
         folder_r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &a11y));
-        let folder_bg = if folder_r.hovered() { color.gamma_multiply(0.5) } else { color.gamma_multiply(0.22) };
-        painter.rect_filled(folder_rect, CornerRadius::same(6), folder_bg);
         let folder_color = if p.cwd.is_some() { theme::TEXT } else { theme::TEXT_DIM };
-        painter.text(folder_rect.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, folder, folder_font.clone(), folder_color);
+        bar_chip(&painter, folder_rect, Icon::Folder, &folder, folder_font.clone(), folder_color, folder_r.hovered());
         if folder_r.clicked() {
             self.open_picker(world, &id, events);
         }
@@ -534,8 +566,7 @@ impl Projects {
         let add_r = ui.interact(add_rect, eid.with("add"), Sense::click()).on_hover_text(t().group_new_terminal_hint);
         let a11y = (t().group_new_terminal_a11y)(&p.name);
         add_r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &a11y));
-        painter.rect_filled(add_rect, CornerRadius::same(6), if add_r.hovered() { color.gamma_multiply(0.5) } else { color.gamma_multiply(0.22) });
-        painter.text(add_rect.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, add_label, folder_font.clone(), theme::TEXT);
+        bar_chip(&painter, add_rect, Icon::Plus, add_label, folder_font.clone(), theme::TEXT, add_r.hovered());
         if add_r.clicked() {
             events.push(Event::NewCard { at: None, project: Some(id.clone()), command: None, setup: None, cwd: None });
         }
@@ -544,9 +575,8 @@ impl Projects {
         let more_r = ui.interact(more_rect, eid.with("more"), Sense::click()).on_hover_text(t().new_terminal_menu_hint);
         let a11y = (t().new_terminal_menu_a11y)(&p.name);
         more_r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &a11y));
-        painter.rect_filled(more_rect, CornerRadius::same(6), if more_r.hovered() { color.gamma_multiply(0.5) } else { color.gamma_multiply(0.22) });
-        let c = more_rect.center();
-        painter.add(egui::Shape::convex_polygon(vec![c + vec2(-4.0, -2.0), c + vec2(4.0, -2.0), c + vec2(0.0, 3.0)], theme::TEXT, Stroke::NONE));
+        chip_frame(&painter, more_rect, more_r.hovered());
+        icons::paint(&painter, Rect::from_center_size(more_rect.center(), Vec2::splat(ICON)), Icon::Down, theme::TEXT);
         let git = world.git_groups.contains(&id);
         egui::Popup::menu(&more_r).show(|ui| self.new_terminal_menu(ui, p, git, events));
 
@@ -554,20 +584,12 @@ impl Projects {
         // Linked-folder changes: number of uncommitted files; click = diff panel.
         if p.cwd.is_some() {
             let n = world.change_counts.get(&id).copied().unwrap_or(0);
-            let delta_label = format!("Δ {n}");
-            let delta_rect = Rect::from_min_size(pos2(more_rect.max.x + 6.0, header.min.y), vec2(measure(&delta_label, &folder_font) + 16.0, HEADER_H));
+            let delta_label = n.to_string();
+            let delta_rect = Rect::from_min_size(pos2(more_rect.max.x + 6.0, header.min.y), vec2(bar_chip_width(measure(&delta_label, &folder_font)), HEADER_H));
             let delta_r = ui.interact(delta_rect, eid.with("changes"), Sense::click()).on_hover_text(t().group_changes_hint);
             let a11y = (t().group_changes_a11y)(&p.name);
             delta_r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &a11y));
-            let bg = if delta_r.hovered() {
-                color.gamma_multiply(0.5)
-            } else if n > 0 {
-                color.gamma_multiply(0.35)
-            } else {
-                color.gamma_multiply(0.22)
-            };
-            painter.rect_filled(delta_rect, CornerRadius::same(6), bg);
-            painter.text(delta_rect.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, delta_label, folder_font.clone(), if n > 0 { theme::TEXT } else { theme::TEXT_DIM });
+            bar_chip(&painter, delta_rect, Icon::Changes, &delta_label, folder_font.clone(), if n > 0 { theme::TEXT } else { theme::TEXT_DIM }, delta_r.hovered());
             if delta_r.clicked() {
                 events.push(Event::ShowChanges);
             }
@@ -579,27 +601,23 @@ impl Projects {
             let empty_rect = Rect::from_center_size(vp.center(), vec2(220.0, 44.0));
             let empty_r = ui.interact(empty_rect, eid.with("empty-add"), Sense::click());
             empty_r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t().open_a_terminal));
-            painter.rect_filled(empty_rect, CornerRadius::same(8), if empty_r.hovered() { color.gamma_multiply(0.6) } else { color.gamma_multiply(0.35) });
-            painter.text(empty_rect.center(), Align2::CENTER_CENTER, t().open_a_terminal, FontId::proportional(16.0), theme::TEXT);
+            big_button(&painter, empty_rect, t().open_a_terminal, empty_r.hovered());
             if empty_r.clicked() {
                 events.push(Event::NewCard { at: None, project: Some(id.clone()), command: None, setup: None, cwd: None });
             }
         }
 
         let head = ui.interact(header, eid.with("head"), Sense::click()).on_hover_text(t().group_header_hint);
-        // × button at the end of the label, registered after: it wins the click.
+        // Close button at the end of the label, registered after: it wins the click.
         let close_rect = Rect::from_min_size(pos2(header.max.x - CLOSE_W, header.min.y), vec2(CLOSE_W, HEADER_H));
         let close = ui.interact(close_rect, eid.with("close"), Sense::click()).on_hover_text(t().close_group_hint);
         let a11y = (t().close_group_a11y)(&p.name);
         close.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &a11y));
         let hot = close.hovered();
         if hot {
-            painter.rect_filled(close_rect.shrink(3.0), CornerRadius::same(4), egui::Color32::from_rgb(190, 60, 60));
+            painter.rect_filled(close_rect.shrink(3.0), CornerRadius::same(4), theme::FAILED);
         }
-        let c = close_rect.center();
-        let stroke = Stroke::new(1.5, if hot { egui::Color32::WHITE } else { theme::CARD_BG });
-        painter.line_segment([c - Vec2::splat(4.0), c + Vec2::splat(4.0)], stroke);
-        painter.line_segment([c + vec2(-4.0, 4.0), c + vec2(4.0, -4.0)], stroke);
+        icons::paint(&painter, Rect::from_center_size(close_rect.center(), Vec2::splat(ICON)), Icon::Close, if hot { theme::ON_ACCENT } else { theme::TEXT_DIM });
         if close.clicked() {
             events.push(Event::RequestCloseProject(id.clone()));
         }
@@ -618,7 +636,7 @@ impl Projects {
     fn edit_name(&mut self, ui: &mut Ui, header: Rect, font: FontId, events: &mut Vec<Event>) {
         let Some(editing) = &mut self.editing else { return };
         let text_id = Id::unique(("project-name", &editing.id));
-        let edit = TextEdit::singleline(&mut editing.text).id(text_id).frame(egui::Frame::NONE).font(font).text_color(theme::CARD_BG).desired_width(header.width() - 20.0);
+        let edit = TextEdit::singleline(&mut editing.text).id(text_id).frame(egui::Frame::NONE).font(font).text_color(theme::TEXT).desired_width(header.width() - 20.0);
         let mut output = ui.scope_builder(egui::UiBuilder::new().max_rect(header.shrink2(vec2(10.0, 3.0))), |ui| edit.show(ui)).inner;
         if editing.fresh {
             editing.fresh = false;
@@ -655,7 +673,7 @@ impl Projects {
             events.push(Event::NewCard { at: Some(p.rect.center()), project: Some(p.id.clone()), command: None, setup: None, cwd: None });
             ui.close();
         }
-        if git && ui.button(t().new_worktree_menu).on_hover_text(t().new_worktree_hint).clicked() {
+        if git && widgets::icon_button(ui, Icon::Branch, t().new_worktree_menu, true).on_hover_text(t().new_worktree_hint).clicked() {
             events.push(Event::NewWorktree(p.id.clone()));
             ui.close();
         }
@@ -990,10 +1008,10 @@ mod tests {
         assert_eq!(suggested_folder(&w, "web"), "", "not that of another group");
         w.projects[0].cwd = Some("~/api".into());
         assert_eq!(suggested_folder(&w, "api"), "~/api");
-        assert_eq!(folder_label(None), "📁 Lier un dossier");
-        assert_eq!(folder_label(Some("~/api")), "📁 ~/api");
+        assert_eq!(folder_label(None), "Lier un dossier");
+        assert_eq!(folder_label(Some("~/api")), "~/api");
         let long = folder_label(Some(&format!("/home/{}/fin", "x".repeat(60))));
-        assert!(long.starts_with("📁 …") && long.ends_with("/fin") && long.chars().count() == 42, "{long}");
+        assert!(long.starts_with('…') && long.ends_with("/fin") && long.chars().count() == 40, "{long}");
     }
 
     #[test]

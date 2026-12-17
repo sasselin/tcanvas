@@ -94,6 +94,20 @@ Cargo workspace (`Cargo.toml`, edition 2024, resolver 3):
   - `World`: `card_worktrees` and `git_groups` (by worktrees), `card_tasks` and `task_lists` (by
     tasks), `queue` (by queue, read by jump), `review_unsupported` (by changes).
 
+## Look
+
+- **Colors mean one thing each** and live in `shell/theme.rs`: amber (`WAITING`) says "waiting for
+  you" and nothing else, blue (`FOCUS`) is focus and accent, green (`RUNNING`) running or done, red
+  (`FAILED`) failed, errors and deletions; cautions use `WARNING`, a lighter red. Slices define no
+  color of their own (ANSI colors of terminals excepted); tests check the contrast and the amber.
+- A status never shows by color alone: `widgets::status_mark` (disc, ring, square), with a word or
+  an accessibility name.
+- Fonts (`shell/fonts.rs`): Hanken Grotesk for the interface, its SemiBold through
+  `fonts::strong()` (egui's `strong()` only changes the color). Terminals and diffs keep Hack:
+  another font would resize every terminal.
+- Icons are drawn (`shell/icons.rs`, `widgets::icon_button`), never typed as symbols in a text.
+  The accessibility name of a button is made of words and unique on screen: tests look it up.
+
 ## i18n
 
 - All UI text lives in the `Texts` struct in `crates/app/src/shell/i18n.rs`, with two
@@ -199,6 +213,8 @@ cargo build --release --target x86_64-pc-windows-gnu -p tcanvas   # Windows cros
   Agent answers a scene needs (worktree lists, plans, reviews) are dispatched by hand after
   reading the command the app sent (`agent_sent()`). Some images are kept current without being
   in the README (`new-worktree.png`, `cleanup.png`).
+- The `mockup` scene renders the content of the interface's mockups (issue #79) at their size, one
+  pixel per point, into `mockup-*.png` (ignored by git): compare them with the mockups side by side.
 - The WSL GPU driver crashes in headless rendering: the script uses Mesa's lavapipe
   (`VK_ICD_FILENAMES`, needs `mesa-vulkan-drivers`).
 - The harness loads Windows' Segoe UI Symbol from `/mnt/c/Windows/Fonts` (the app's fallback on
@@ -255,7 +271,7 @@ cargo build --release --target x86_64-pc-windows-gnu -p tcanvas   # Windows cros
 - **Alt+right-click** goes to tmux (its menu), and Alt+click to the terminal;
   Shift+click belongs to the hand tool (pans the view), not the terminal.
 - One project is always open; no view shows several. Wires link **groups**, not terminals, from
-  inside the open one: the **⇄ +** button under its label adds a link, right-click on a chip
+  inside the open one: the link button under its label adds a link, right-click on a chip
   removes it. A terminal always belongs to a group (`World::recover_cards`).
 - **The "Keyboard shortcuts" window (`shortcuts/keymap.rs`, `sections()`) and the README tables
   list every shortcut and mouse gesture**: any change that adds, removes or alters one updates

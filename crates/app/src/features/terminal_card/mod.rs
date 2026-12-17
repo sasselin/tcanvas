@@ -16,12 +16,14 @@ use alacritty_terminal::event::Event as TermEvent;
 use alacritty_terminal::term::TermMode;
 use alacritty_terminal::vte::ansi::Rgb;
 use egui::{Align2, Color32, CornerRadius, CursorIcon, FontId, Id, Key, Modifiers, MouseWheelUnit, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
-use protocol::{AgentCmd, AgentEvent, Problem, SESSION_PREFIX};
+use protocol::{AgentCmd, AgentEvent, Problem, SESSION_PREFIX, TermStatus};
 
 use crate::shell::event::{Event, Notice, SendOutcome, SendRefusal};
+use crate::shell::fonts;
 use crate::shell::i18n::t;
+use crate::shell::icons::{self, Icon};
 use crate::shell::theme;
-use crate::shell::widgets::{confirm, text_prompt};
+use crate::shell::widgets::{confirm, icon_button, status_mark, text_prompt};
 use crate::shell::world::{Card, CardId, CardWorktree, World};
 pub use clipboard::{ClipboardSource, Fixed as FixedClipboard, FixedImage as FixedImageClipboard};
 use input::{ClipAction, MouseButton};
@@ -32,7 +34,7 @@ pub use pty::{Launch, Start, attach_command};
 pub const TITLE_H: f32 = 28.0;
 pub const PAD: f32 = 6.0;
 /// Background of the branch badge in the title bar.
-const BADGE_BG: Color32 = Color32::from_rgb(48, 54, 68);
+const BADGE_BG: Color32 = theme::SURFACE_HI;
 pub const BASE_FONT: f32 = 14.0;
 const GRIP: f32 = 16.0;
 /// Below this, the × button is too small to aim at: use the menu or Ctrl+Shift+W.
@@ -781,7 +783,7 @@ impl TerminalCards {
 
         // --- Drawing ------------------------------------------------------------------
         let painter = ui.painter_at(vp);
-        let radius = CornerRadius::same((6.0 * zoom).clamp(1.0, 8.0) as u8);
+        let radius = CornerRadius::same((f32::from(theme::RADIUS_CARD) * zoom).clamp(1.0, 12.0) as u8);
         painter.rect_filled(screen.translate(vec2(0.0, 4.0 * zoom)).expand(2.0 * zoom), radius, Color32::from_black_alpha(90));
         painter.rect_filled(screen, radius, theme::CARD_BG);
         let top_radius = CornerRadius { sw: 0, se: 0, ..radius };
@@ -789,27 +791,30 @@ impl TerminalCards {
 
         let card = &world.cards[i];
         let status = card.status();
-        let title_font = FontId::proportional(13.0 * zoom);
+        let title_font = FontId::new(14.0 * zoom, fonts::strong());
         let title_painter = painter.with_clip_rect(title_rect.intersect(vp));
         let dot = pos2(title_rect.min.x + 14.0 * zoom, title_rect.center().y);
-        title_painter.circle_filled(dot, 5.0 * zoom, theme::status_color(status));
-        let label = match status {
-            Some(s) => format!("{}  ·  {}", card.title(), t().status(s)),
-            None => card.title(),
-        };
-        let label_rect = title_painter.text(pos2(dot.x + 12.0 * zoom, dot.y), Align2::LEFT_CENTER, label, title_font.clone(), theme::TEXT);
+        status_mark(&title_painter, dot, 9.0 * zoom, status);
+        let mut label_rect = title_painter.text(pos2(dot.x + 12.0 * zoom, dot.y), Align2::LEFT_CENTER, card.title(), title_font, theme::TEXT);
+        if let Some(s) = status {
+            // In its color when it calls for something, dim otherwise.
+            let (color, family) = match s {
+                TermStatus::WaitingInput => (theme::WAITING, fonts::strong()),
+                TermStatus::Exited(_) | TermStatus::Dead => (theme::FAILED, fonts::strong()),
+                TermStatus::Idle | TermStatus::Running => (theme::TEXT_DIM, egui::FontFamily::Proportional),
+            };
+            let at = pos2(label_rect.max.x + 9.0 * zoom, dot.y);
+            label_rect = label_rect.union(title_painter.text(at, Align2::LEFT_CENTER, t().status(s), FontId::new(13.0 * zoom, family), color));
+        }
         let mut right = title_rect.max.x - 10.0 * zoom;
         if let Some(close_r) = &close_r {
             let hot = close_r.hovered();
             if hot {
                 let r = CornerRadius { sw: 0, se: 0, nw: 0, ..top_radius };
-                title_painter.rect_filled(close_rect, r, Color32::from_rgb(190, 60, 60));
+                title_painter.rect_filled(close_rect, r, theme::FAILED);
             }
-            let c = close_rect.center();
-            let arm = close_rect.height() * 0.18;
-            let stroke = Stroke::new((1.5 * zoom).max(1.0), if hot { Color32::WHITE } else { theme::TEXT_DIM });
-            title_painter.line_segment([c - Vec2::splat(arm), c + Vec2::splat(arm)], stroke);
-            title_painter.line_segment([c + vec2(-arm, arm), c + vec2(arm, -arm)], stroke);
+            let icon = Rect::from_center_size(close_rect.center(), Vec2::splat(16.0 * zoom));
+            icons::paint(&title_painter, icon, Icon::Close, if hot { theme::ON_ACCENT } else { theme::TEXT_DIM });
             right = close_rect.min.x - 6.0 * zoom;
         }
         let prompt = header_prompt(card);
@@ -817,7 +822,9 @@ impl TerminalCards {
         // Branch badge: the git worktree the card's folder is in.
         let worktree = world.card_worktrees.get(&id);
         let badge_pad = 6.0 * zoom;
-        let badge = worktree.map(|w| (badge_label(w), w)).map(|(label, w)| (title_painter.layout_no_wrap(format!("⎇ {label}"), FontId::proportional(11.0 * zoom), theme::TEXT), label, w));
+        // Its branch icon, with the gap after it.
+        let badge_icon = 14.0 * zoom;
+        let badge = worktree.map(|w| (badge_label(w), w)).map(|(label, w)| (title_painter.layout_no_wrap(label.clone(), FontId::proportional(11.0 * zoom), theme::TEXT), label, w));
         // The task the card was started for: `#ref title`, its title elided first.
         let task = world.card_tasks.get(&id).cloned();
         let task_font = FontId::proportional(11.0 * zoom);
@@ -826,7 +833,8 @@ impl TerminalCards {
             let full = title_painter.layout_no_wrap(task_label(task), task_font.clone(), theme::TEXT).size().x.min(TASK_CHIP_MAX * zoom);
             (full + 2.0 * badge_pad, reference + 2.0 * badge_pad)
         });
-        let layout = header_layout(label_rect.max.x, right, cwd.as_ref().map(|g| g.size().x), badge.as_ref().map(|(g, ..)| g.size().x + 2.0 * badge_pad), task_widths, prompt.is_some(), zoom);
+        let layout =
+            header_layout(label_rect.max.x, right, cwd.as_ref().map(|g| g.size().x), badge.as_ref().map(|(g, ..)| g.size().x + badge_icon + 2.0 * badge_pad), task_widths, prompt.is_some(), zoom);
         if let Some(task) = &task
             && let Some((x0, x1)) = layout.task
         {
@@ -856,11 +864,13 @@ impl TerminalCards {
             && let Some(x) = layout.badge
         {
             let size = galley.size();
-            let rect = Rect::from_min_size(pos2(x, dot.y - size.y / 2.0 - 2.0 * zoom), vec2(size.x + 2.0 * badge_pad, size.y + 4.0 * zoom));
+            let rect = Rect::from_min_size(pos2(x, dot.y - size.y / 2.0 - 2.0 * zoom), vec2(size.x + badge_icon + 2.0 * badge_pad, size.y + 4.0 * zoom));
             title_painter.rect_filled(rect, CornerRadius::same((rect.height() / 2.0).min(255.0) as u8), BADGE_BG);
-            title_painter.galley(pos2(x + badge_pad, dot.y - size.y / 2.0), galley, theme::TEXT);
+            let icon = Rect::from_center_size(pos2(x + badge_pad + 5.5 * zoom, dot.y), Vec2::splat(11.0 * zoom));
+            icons::paint(&title_painter, icon, Icon::Branch, theme::TEXT_DIM);
+            title_painter.galley(pos2(x + badge_pad + badge_icon, dot.y - size.y / 2.0), galley, theme::TEXT);
             // Hover only, like the prompt: the title bar underneath keeps clicks and drags.
-            let full = format!("⎇ {}\n{}", w.branch.as_deref().unwrap_or(t().detached_head), w.path);
+            let full = format!("{}\n{}", w.branch.as_deref().unwrap_or(t().detached_head), w.path);
             let r = ui.interact(rect, eid.with("badge"), Sense::hover()).on_hover_text(full);
             let a11y = (t().branch_badge_a11y)(&label);
             r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &a11y));
@@ -914,9 +924,14 @@ impl TerminalCards {
             painter.rect_stroke(screen, radius, Stroke::new(3.0, theme::status_color(status).gamma_multiply(alpha)), StrokeKind::Outside);
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
         } else if focused {
-            painter.rect_stroke(screen, radius, Stroke::new(2.0, theme::FOCUS), StrokeKind::Outside);
+            painter.rect_stroke(screen, radius, Stroke::new(3.0, theme::FOCUS.gamma_multiply(0.45)), StrokeKind::Outside);
+            painter.rect_stroke(screen, radius, Stroke::new(1.5, theme::FOCUS), StrokeKind::Inside);
         } else {
-            painter.rect_stroke(screen, radius, Stroke::new(1.0, theme::CARD_BORDER), StrokeKind::Inside);
+            painter.rect_stroke(screen, radius, Stroke::new(1.0, theme::LINE), StrokeKind::Inside);
+        }
+        // Waiting shows whatever the border says: the focus ring stays around it.
+        if status == Some(TermStatus::WaitingInput) {
+            painter.rect_stroke(screen, radius, Stroke::new(1.5, theme::WAITING), StrokeKind::Inside);
         }
         let grip_color = if grip_r.hovered() { theme::TEXT } else { theme::TEXT_DIM };
         for k in 1..=3 {
@@ -924,7 +939,7 @@ impl TerminalCards {
             painter.line_segment([pos2(screen.max.x - o, screen.max.y - 2.0), pos2(screen.max.x - 2.0, screen.max.y - o)], Stroke::new(1.0, grip_color));
         }
         if dim {
-            painter.rect_filled(screen.expand(3.0), radius, theme::CANVAS_BG.gamma_multiply(0.8));
+            painter.rect_filled(screen.expand(3.0), radius, theme::BG.gamma_multiply(0.8));
         }
         wheel_taken
     }
@@ -981,14 +996,21 @@ impl TerminalCards {
     fn kept_text_banners(&mut self, ui: &mut Ui, body: Rect, id: &CardId, title: &str) {
         let mut bottom = body.max.y;
         if let Some(text) = self.lost_commands.get(id).cloned() {
-            if kept_text_banner(ui, Rect::from_min_max(pos2(body.min.x, bottom - BANNER_H), pos2(body.max.x, bottom)).intersect(body), t().command_not_run, t().copy_command, &text, None) {
+            if kept_text_banner(
+                ui,
+                Rect::from_min_max(pos2(body.min.x, bottom - BANNER_H), pos2(body.max.x, bottom)).intersect(body),
+                t().command_not_run,
+                t().copy_command,
+                &text,
+                t().dismiss_command_a11y,
+            ) {
                 self.lost_commands.remove(id);
             }
             bottom -= BANNER_H;
         }
         if let Some((text, why)) = self.unsent.get(id).cloned() {
             let message = (t().text_not_sent)(title, &t().send_refusal(&why));
-            if kept_text_banner(ui, Rect::from_min_max(pos2(body.min.x, bottom - BANNER_H), pos2(body.max.x, bottom)).intersect(body), &message, t().copy_text, &text, Some(t().dismiss_text_a11y)) {
+            if kept_text_banner(ui, Rect::from_min_max(pos2(body.min.x, bottom - BANNER_H), pos2(body.max.x, bottom)).intersect(body), &message, t().copy_text, &text, t().dismiss_text_a11y) {
                 self.unsent.remove(id);
             }
         }
@@ -1313,7 +1335,7 @@ pub fn task_label(task: &crate::shell::world::CardTask) -> String {
 /// Widest task chip, at zoom 1 (its title is elided past it).
 const TASK_CHIP_MAX: f32 = 260.0;
 /// Background of the task chip in the title bar.
-const TASK_BG: Color32 = Color32::from_rgb(52, 62, 52);
+const TASK_BG: Color32 = theme::SURFACE_HI;
 
 /// Longest branch and worktree names shown whole in a card's badge.
 const BADGE_BRANCH_CHARS: usize = 24;
@@ -1415,25 +1437,21 @@ fn extras_layout(title_end: f32, right: f32, cwd_width: Option<f32>, badge_width
 /// Height of a strip at the bottom of a card (screen points).
 const BANNER_H: f32 = 34.0;
 
-/// A red strip: a message, a button that copies `text`, and ×. Returns `true` when dismissed.
-/// `dismiss_a11y`: what the × says to screen readers (just "×" when `None`).
-fn kept_text_banner(ui: &mut Ui, strip: Rect, message: &str, copy_label: &str, text: &str, dismiss_a11y: Option<&str>) -> bool {
-    ui.painter_at(strip).rect_filled(strip, CornerRadius::ZERO, Color32::from_rgb(110, 40, 40));
+/// A red strip: a message, a button that copies `text`, and one that closes it (named `dismiss`).
+/// Returns `true` when dismissed.
+fn kept_text_banner(ui: &mut Ui, strip: Rect, message: &str, copy_label: &str, text: &str, dismiss_name: &str) -> bool {
+    ui.painter_at(strip).rect_filled(strip, CornerRadius::ZERO, theme::REMOVED_BG);
     let mut dismiss = false;
     // Right to left: the buttons always fit, a long message is cut (whole on hover).
     ui.scope_builder(egui::UiBuilder::new().max_rect(strip.shrink2(vec2(10.0, 4.0))).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
-        let close = ui.small_button("×");
-        if let Some(label) = dismiss_a11y {
-            close.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
-        }
-        if close.clicked() {
+        if icon_button(ui, Icon::Close, dismiss_name, false).clicked() {
             dismiss = true;
         }
         if ui.button(copy_label).clicked() {
             ui.ctx().copy_text(text.to_string());
         }
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            ui.add(egui::Label::new(egui::RichText::new(message).color(Color32::WHITE)).truncate()).on_hover_text(message);
+            ui.add(egui::Label::new(egui::RichText::new(message).color(theme::TEXT)).truncate()).on_hover_text(message);
         });
     });
     dismiss

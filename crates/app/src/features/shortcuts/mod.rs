@@ -6,8 +6,11 @@ pub mod keymap;
 use egui::{Grid, Id, Modal, RichText, ScrollArea};
 
 use crate::shell::event::Event;
+use crate::shell::fonts;
 use crate::shell::i18n::t;
+use crate::shell::icons::Icon;
 use crate::shell::theme;
+use crate::shell::widgets;
 
 #[derive(Default)]
 pub struct Shortcuts {
@@ -30,9 +33,8 @@ impl Shortcuts {
     }
 
     pub fn toolbar_ui(&mut self, ui: &mut egui::Ui) {
-        let button = egui::Button::new(RichText::new("⌨").color(theme::TEXT_DIM)).frame(false);
         let hint = format!("{} · {}", t().shortcuts_title, keymap::help_combo().format());
-        if ui.add(button).on_hover_text(hint).clicked() {
+        if widgets::icon_button(ui, Icon::Keyboard, t().shortcuts_button, false).on_hover_text(hint).clicked() {
             self.open();
         }
     }
@@ -44,20 +46,20 @@ impl Shortcuts {
         let mut close = false;
         let modal = Modal::new(Id::unique("shortcuts")).show(ctx, |ui| {
             ui.set_max_width(620.0);
-            ui.heading(t().shortcuts_title);
+            ui.label(widgets::strong(t().shortcuts_title, 18.0));
             ui.add_space(4.0);
             let max = ctx.content_rect().height() * 0.75;
             // A fixed height: otherwise the modal grows a little more on each frame up to `max`.
             ScrollArea::vertical().max_height(max).min_scrolled_height(max).show(ui, |ui| {
                 // One grid for every section: the columns line up from top to bottom.
-                Grid::new("shortcuts-grid").num_columns(2).spacing([24.0, 4.0]).show(ui, |ui| {
+                Grid::new("shortcuts-grid").num_columns(2).spacing([24.0, 1.0]).show(ui, |ui| {
                     for (n, section) in keymap::sections().iter().enumerate() {
                         if n > 0 {
                             // A blank row between sections (no `add_space` in a grid).
                             ui.label("");
                             ui.end_row();
                         }
-                        ui.label(RichText::new(section.title).strong().color(theme::FOCUS));
+                        ui.label(RichText::new(section.title).family(fonts::strong()).color(theme::FOCUS));
                         ui.end_row();
                         for row in &section.rows {
                             let keys = row.combos.iter().map(|c| c.format()).collect::<Vec<_>>().join(" / ");

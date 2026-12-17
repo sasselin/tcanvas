@@ -4,14 +4,16 @@
 //! not the ready tasks), in its order (read from `World::queue`, where the `queue` slice
 //! publishes it), then the usual entries.
 
-use egui::{Align2, Id, Modal, RichText, TextEdit};
+use egui::{Align2, Atom, Id, Modal, RichText, TextEdit};
 
 use crate::features::shortcuts::keymap;
 use crate::shell::event::Event;
+use crate::shell::fonts;
 use crate::shell::fuzzy;
 use crate::shell::i18n::t;
+use crate::shell::icons::{self, Icon};
 use crate::shell::theme;
-use crate::shell::widgets::{elide_middle, list_keys};
+use crate::shell::widgets::{self, elide_middle, list_keys};
 use crate::shell::world::{Card, CardId, ProjectId, QueueEntry, QueueKey, World};
 
 /// Queue rows put first, at most: the groups and recent terminals stay in view below them.
@@ -141,8 +143,8 @@ impl Jump {
                 ui.label(RichText::new(t().no_results).color(theme::TEXT_DIM));
             }
             for (k, target) in results.iter().take(12).enumerate() {
-                let Some(text) = label(world, target) else { continue };
-                if ui.selectable_label(k == self.selected, text).clicked() {
+                let Some((mark, text)) = label(world, target) else { continue };
+                if ui.selectable_label(k == self.selected, (mark, text)).clicked() {
                     chosen = Some(target.clone());
                 }
             }
@@ -156,26 +158,29 @@ impl Jump {
     }
 }
 
-fn label(world: &World, target: &Target) -> Option<RichText> {
+/// A row of the palette: the mark of what it goes to, then its text.
+fn label(world: &World, target: &Target) -> Option<(Atom<'static>, RichText)> {
     Some(match target {
         Target::Card(id) => {
             let card = world.card(id)?;
             let project = world.project_of(card).map(|p| format!("  ·  {}", p.name)).unwrap_or_default();
-            RichText::new(format!("● {}{}  —  {}", card.title(), project, card.current_cwd().unwrap_or(""))).color(theme::status_color(card.status()))
+            // The status in words too: the palette lists terminals of every project.
+            let status = card.status().map(|s| format!("  ·  {}", t().status(s))).unwrap_or_default();
+            (widgets::status_atom(card.status()), RichText::new(format!("{}{project}{status}  —  {}", card.title(), card.current_cwd().unwrap_or(""))))
         }
         Target::Project(id) => {
             let n = world.projects.iter().position(|p| &p.id == id)?;
             let p = &world.projects[n];
             let count = world.cards.iter().filter(|c| world.project_of(c).is_some_and(|q| q.id == p.id)).count();
             let key = if n < 9 { (t().project_shortcut)(n + 1) } else { String::new() };
-            RichText::new(format!("■ {}  —  {}{key}", p.name, (t().terminal_count)(count))).color(theme::rgb(p.color)).strong()
+            (widgets::project_atom(p.color), RichText::new(format!("{}  —  {}{key}", p.name, (t().terminal_count)(count))).family(fonts::strong()))
         }
         Target::Task(project, task) => {
             let task = queued_task(world, project, task)?.task.as_ref()?;
             let group = world.project(project)?;
-            RichText::new(format!("✔ #{} {}  ·  {}", task.reference, elide_middle(&task.title, 60), group.name)).color(theme::rgb(group.color))
+            (icons::atom(Icon::Tasks, widgets::ICON, Some(theme::rgb(group.color))), RichText::new(format!("#{} {}  ·  {}", task.reference, elide_middle(&task.title, 60), group.name)))
         }
-        Target::Shortcuts => RichText::new(format!("⌨ {}   {}", t().shortcuts_title, keymap::help_combo().format())).color(theme::TEXT_DIM),
+        Target::Shortcuts => (icons::atom(Icon::Keyboard, widgets::ICON, None), RichText::new(format!("{}   {}", t().shortcuts_title, keymap::help_combo().format())).color(theme::TEXT_DIM)),
     })
 }
 
@@ -244,7 +249,7 @@ mod tests {
         assert_eq!(order[..5], [c("asks"), Target::Task("p".into(), "t".into()), c("alert"), Target::Project("p".into()), c("recent")]);
         assert!(matches!(go_to(&w, &order[1]), Some(Event::ShowTask { project, task }) if project == "p" && task == "t"));
         assert_eq!(rank("invoice", &candidates(&w)), vec![Target::Task("p".into(), "t".into())], "found by its title");
-        assert!(label(&w, &order[1]).is_some_and(|l| l.text() == "✔ #k3f Invoice PDF  ·  shop"));
+        assert!(label(&w, &order[1]).is_some_and(|(_, l)| l.text() == "#k3f Invoice PDF  ·  shop"));
     }
 
     #[test]

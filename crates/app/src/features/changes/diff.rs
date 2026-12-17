@@ -1,0 +1,561 @@
+//! Reads the text of a `git diff` or `git show` into files and numbered lines. Pure: no egui, and
+//! no text can make it panic, even one cut anywhere by the agent's size limit.
+//!
+//! A hunk is read by counting the lines its `@@ -a,b +c,d @@` announces. Within that count only the
+//! first character of a line matters, so a removed `-- comment` (`--- comment` in the diff) or an
+//! added `++i` is never taken for a file header.
+//!
+//! The agent runs git so that paths always carry `a/` and `b/` and are not escaped. Git still quotes
+//! a name holding a quote, a backslash or a control character.
+
+/// One row of a file's diff.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Line {
+    /// Start of a hunk: its first line in the new file, and the surrounding function when git names it.
+    Hunk {
+        new_start: u32,
+        context: String,
+    },
+    Context {
+        old: u32,
+        new: u32,
+        text: String,
+    },
+    Del {
+        old: u32,
+        text: String,
+    },
+    Add {
+        new: u32,
+        text: String,
+    },
+    /// What git says about the file or the line above, word for word: a missing newline at the end,
+    /// a mode change, or the first hunk header of a conflicted merge (whose hunks are not read).
+    Note(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FileStatus {
+    Added,
+    Deleted,
+    Modified,
+    Renamed { from: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileDiff {
+    pub path: String,
+    pub status: FileStatus,
+    pub added: u32,
+    pub removed: u32,
+    pub binary: bool,
+    pub lines: Vec<Line>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Patch {
+    /// What comes before the first file: a commit's sha, author, date and message (not indented),
+    /// without the `--stat` block. Empty for a plain diff.
+    pub header: String,
+    pub files: Vec<FileDiff>,
+}
+
+/// One row of a side-by-side diff, as indexes into `FileDiff::lines`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pair {
+    /// Across both sides: a hunk header, or a note about the whole file.
+    Head(usize),
+    /// `None`: nothing faces the other side. Context is the same index on both sides.
+    Both { left: Option<usize>, right: Option<usize> },
+}
+
+pub fn parse(text: &str) -> Patch {
+    let mut patch = Patch::default();
+    let mut lines = text.lines().peekable();
+    let mut header: Vec<&str> = Vec::new();
+    while let Some(line) = lines.next_if(|l| file_start(l).is_none()) {
+        header.push(line);
+    }
+    patch.header = header_text(&header);
+
+    while let Some(line) = lines.next() {
+        if let Some(start) = file_start(line) {
+            patch.files.push(FileDiff { path: start.path(), status: FileStatus::Modified, added: 0, removed: 0, binary: false, lines: Vec::new() });
+            continue;
+        }
+        let Some(file) = patch.files.last_mut() else { continue };
+        if let Some(hunk) = HunkHead::read(line) {
+            read_hunk(file, &hunk, &mut lines);
+        } else if line.starts_with("@@@") {
+            // A conflicted merge compares with several parents: one note stands for all its hunks.
+            if file.lines.is_empty() {
+                file.lines.push(Line::Note(line.to_string()));
+            }
+        } else if line.starts_with('\\') || line.starts_with("old mode ") || line.starts_with("new mode ") {
+            file.lines.push(Line::Note(note_text(line)));
+        } else if line.starts_with("new file mode ") {
+            file.status = FileStatus::Added;
+        } else if line.starts_with("deleted file mode ") {
+            file.status = FileStatus::Deleted;
+        } else if let Some(from) = line.strip_prefix("rename from ") {
+            file.status = FileStatus::Renamed { from: unquote(from) };
+        } else if let Some(to) = line.strip_prefix("rename to ") {
+            file.path = unquote(to);
+        } else if line.starts_with("Binary files ") || line == "GIT binary patch" {
+            file.binary = true;
+        }
+        // `index`, `similarity index`, `---` and `+++` add nothing: the path is already known.
+    }
+    patch
+}
+
+/// The line that opens a file's diff.
+enum FileStart<'a> {
+    /// `diff --git a/x b/x`: what follows `--git `.
+    Plain(&'a str),
+    /// `diff --cc x`: a merge, its path without a prefix.
+    Merge(&'a str),
+}
+
+fn file_start(line: &str) -> Option<FileStart<'_>> {
+    let rest = line.strip_prefix("diff --")?;
+    rest.strip_prefix("git ").map(FileStart::Plain).or_else(|| rest.strip_prefix("cc ").or_else(|| rest.strip_prefix("combined ")).map(FileStart::Merge))
+}
+
+impl FileStart<'_> {
+    /// The path both halves name. They only differ for a rename, whose `rename to` line settles it,
+    /// and when the text is cut right here: then the most that can be read.
+    fn path(&self) -> String {
+        let names = match self {
+            FileStart::Merge(path) => return unquote(path),
+            FileStart::Plain(names) => *names,
+        };
+        // `a/x b/x`: two halves of the same length around a space.
+        let half = names.len() / 2;
+        if let (Some(old), Some(new)) = (names.get(..half), names.get(half + 1..))
+            && names.as_bytes().get(half) == Some(&b' ')
+        {
+            let (old, new) = (unquote(old), unquote(new));
+            if let (Some(old), Some(new)) = (old.strip_prefix("a/"), new.strip_prefix("b/"))
+                && old == new
+            {
+                return new.to_string();
+            }
+        }
+        let first = names.split_once(" b/").or_else(|| names.split_once(" \"b/")).map_or(names, |(old, _)| old);
+        let first = unquote(first);
+        first.strip_prefix("a/").unwrap_or(&first).to_string()
+    }
+}
+
+/// `@@ -old,old_left +new,new_left @@ context`
+struct HunkHead<'a> {
+    old: u32,
+    old_left: u32,
+    new: u32,
+    new_left: u32,
+    context: &'a str,
+}
+
+impl<'a> HunkHead<'a> {
+    fn read(line: &'a str) -> Option<Self> {
+        let (ranges, context) = line.strip_prefix("@@ -")?.split_once(" @@")?;
+        let (old, new) = ranges.split_once(" +")?;
+        // A count of one is left out.
+        let range = |r: &str| match r.split_once(',') {
+            Some((start, count)) => Some((start.parse().ok()?, count.parse().ok()?)),
+            None => Some((r.parse().ok()?, 1)),
+        };
+        let ((old, old_left), (new, new_left)) = (range(old)?, range(new)?);
+        Some(Self { old, old_left, new, new_left, context: context.strip_prefix(' ').unwrap_or(context) })
+    }
+}
+
+/// Reads the lines `head` announces, and no more. Stops early on a line no hunk can hold.
+fn read_hunk<'a>(file: &mut FileDiff, head: &HunkHead<'_>, lines: &mut std::iter::Peekable<impl Iterator<Item = &'a str>>) {
+    file.lines.push(Line::Hunk { new_start: head.new, context: head.context.to_string() });
+    let (mut old, mut old_left, mut new, mut new_left) = (head.old, head.old_left, head.new, head.new_left);
+    while old_left > 0 || new_left > 0 {
+        // An empty line is an empty context line: `diff.suppressBlankEmpty` drops its space.
+        let Some(line) = lines.next_if(|l| matches!(l.as_bytes().first(), None | Some(b' ' | b'-' | b'+' | b'\\'))) else { return };
+        let text = || line.get(1..).unwrap_or_default().to_string();
+        let (in_old, in_new) = match line.as_bytes().first() {
+            Some(b'\\') => {
+                file.lines.push(Line::Note(note_text(line)));
+                continue;
+            }
+            Some(b'-') => {
+                file.lines.push(Line::Del { old, text: text() });
+                file.removed += 1;
+                (1, 0)
+            }
+            Some(b'+') => {
+                file.lines.push(Line::Add { new, text: text() });
+                file.added += 1;
+                (0, 1)
+            }
+            _ => {
+                file.lines.push(Line::Context { old, new, text: text() });
+                (1, 1)
+            }
+        };
+        (old, old_left) = (old.saturating_add(in_old), old_left.saturating_sub(in_old));
+        (new, new_left) = (new.saturating_add(in_new), new_left.saturating_sub(in_new));
+    }
+}
+
+/// `\ No newline at end of file`, without its backslash.
+fn note_text(line: &str) -> String {
+    line.strip_prefix("\\ ").unwrap_or(line).to_string()
+}
+
+/// The message loses the four spaces the agent's format gives it. The `--stat` block starts at `---`
+/// (not printed for a merge) or at its first file, indented by a single space.
+fn header_text(lines: &[&str]) -> String {
+    let stat = |l: &&str| *l == "---" || (l.starts_with(' ') && !l.starts_with("    "));
+    let end = lines.iter().position(stat).unwrap_or(lines.len());
+    let text: Vec<&str> = lines[..end].iter().map(|l| l.strip_prefix("    ").unwrap_or(l)).collect();
+    text.join("\n").trim_end().to_string()
+}
+
+/// A name as git prints it: in quotes with C escapes when it holds a quote, a backslash or a
+/// control character, as it is otherwise.
+fn unquote(name: &str) -> String {
+    let Some(inner) = name.strip_prefix('"').and_then(|n| n.strip_suffix('"')) else { return name.to_string() };
+    let mut out = Vec::with_capacity(inner.len());
+    let mut bytes = inner.bytes().peekable();
+    while let Some(b) = bytes.next() {
+        if b != b'\\' {
+            out.push(b);
+            continue;
+        }
+        match bytes.next() {
+            Some(d @ b'0'..=b'7') => {
+                let mut code = u32::from(d - b'0');
+                for _ in 0..2 {
+                    let Some(d) = bytes.next_if(|d| matches!(d, b'0'..=b'7')) else { break };
+                    code = code * 8 + u32::from(d - b'0');
+                }
+                out.push(code as u8);
+            }
+            Some(b'n') => out.push(b'\n'),
+            Some(b't') => out.push(b'\t'),
+            Some(b'r') => out.push(b'\r'),
+            Some(b'a') => out.push(0x07),
+            Some(b'b') => out.push(0x08),
+            Some(b'f') => out.push(0x0c),
+            Some(b'v') => out.push(0x0b),
+            Some(other) => out.push(other),
+            None => out.push(b'\\'),
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The rows of a side-by-side diff: each run of removed lines faces the added lines that follow it.
+/// Every line appears, in order on its side. A note stays under the line it is about, on its side.
+pub fn pairs(lines: &[Line]) -> Vec<Pair> {
+    let mut out = Vec::with_capacity(lines.len());
+    let (mut left, mut right): (Vec<usize>, Vec<usize>) = (Vec::new(), Vec::new());
+    for (i, line) in lines.iter().enumerate() {
+        match line {
+            Line::Del { .. } => {
+                // Removed lines come first in a run: this one starts another.
+                if !right.is_empty() {
+                    face(&mut out, &mut left, &mut right);
+                }
+                left.push(i);
+            }
+            Line::Add { .. } => right.push(i),
+            Line::Note(_) if !right.is_empty() => right.push(i),
+            Line::Note(_) if !left.is_empty() => left.push(i),
+            Line::Context { .. } => {
+                face(&mut out, &mut left, &mut right);
+                out.push(Pair::Both { left: Some(i), right: Some(i) });
+            }
+            Line::Note(_) if matches!(out.last(), Some(Pair::Both { .. })) => out.push(Pair::Both { left: Some(i), right: Some(i) }),
+            Line::Hunk { .. } | Line::Note(_) => {
+                face(&mut out, &mut left, &mut right);
+                out.push(Pair::Head(i));
+            }
+        }
+    }
+    face(&mut out, &mut left, &mut right);
+    out
+}
+
+/// Ends a run: its lines face each other from the top, the longer side ends alone.
+fn face(out: &mut Vec<Pair>, left: &mut Vec<usize>, right: &mut Vec<usize>) {
+    out.extend((0..left.len().max(right.len())).map(|i| Pair::Both { left: left.get(i).copied(), right: right.get(i).copied() }));
+    left.clear();
+    right.clear();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hunk(new_start: u32, context: &str) -> Line {
+        Line::Hunk { new_start, context: context.into() }
+    }
+    fn ctx(old: u32, new: u32, text: &str) -> Line {
+        Line::Context { old, new, text: text.into() }
+    }
+    fn del(old: u32, text: &str) -> Line {
+        Line::Del { old, text: text.into() }
+    }
+    fn add(new: u32, text: &str) -> Line {
+        Line::Add { new, text: text.into() }
+    }
+    fn note(text: &str) -> Line {
+        Line::Note(text.into())
+    }
+
+    /// The only file of `text`.
+    fn one(text: &str) -> FileDiff {
+        let mut patch = parse(text);
+        assert_eq!(patch.files.len(), 1, "{patch:#?}");
+        patch.files.remove(0)
+    }
+
+    const TWO_HUNKS: &str = "\
+diff --git a/src/cart.rs b/src/cart.rs
+index 1111111..2222222 100644
+--- a/src/cart.rs
++++ b/src/cart.rs
+@@ -3,3 +3,4 @@ use std::fmt;
+ one
+-two
++TWO
++more
+ three
+@@ -20,2 +21 @@ fn total(&self) -> u32 {
+ twenty
+-gone
+";
+
+    #[test]
+    fn two_hunks_are_numbered_on_both_sides() {
+        let f = one(TWO_HUNKS);
+        assert_eq!((f.path.as_str(), &f.status, f.added, f.removed, f.binary), ("src/cart.rs", &FileStatus::Modified, 2, 2, false));
+        let expected = vec![
+            hunk(3, "use std::fmt;"),
+            ctx(3, 3, "one"),
+            del(4, "two"),
+            add(4, "TWO"),
+            add(5, "more"),
+            ctx(5, 6, "three"),
+            hunk(21, "fn total(&self) -> u32 {"),
+            ctx(20, 21, "twenty"),
+            del(21, "gone"),
+        ];
+        assert_eq!(f.lines, expected);
+        assert_eq!(parse(TWO_HUNKS).header, "");
+    }
+
+    #[test]
+    fn an_added_file() {
+        let f = one("diff --git a/new.txt b/new.txt\nnew file mode 100644\nindex 0000000..1111111\n--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1,2 @@\n+a\n+b\n");
+        assert_eq!((f.path.as_str(), &f.status, f.added, f.removed), ("new.txt", &FileStatus::Added, 2, 0));
+        assert_eq!(f.lines, vec![hunk(1, ""), add(1, "a"), add(2, "b")]);
+        // An empty one has no hunk.
+        let f = one("diff --git a/empty b/empty\nnew file mode 100644\nindex 0000000..e69de29\n");
+        assert_eq!((f.path.as_str(), &f.status, f.lines.len()), ("empty", &FileStatus::Added, 0));
+    }
+
+    #[test]
+    fn a_deleted_file() {
+        let f = one("diff --git a/old.txt b/old.txt\ndeleted file mode 100644\nindex 1111111..0000000\n--- a/old.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-a\n");
+        assert_eq!((f.path.as_str(), &f.status, f.added, f.removed), ("old.txt", &FileStatus::Deleted, 0, 1));
+        assert_eq!(f.lines, vec![hunk(0, ""), del(1, "a")]);
+    }
+
+    #[test]
+    fn a_renamed_file_with_and_without_changes() {
+        let same = "diff --git a/a b.txt b/docs/c.txt\nsimilarity index 100%\nrename from a b.txt\nrename to docs/c.txt\n";
+        let f = one(same);
+        assert_eq!((f.path.as_str(), &f.status, f.lines.len()), ("docs/c.txt", &FileStatus::Renamed { from: "a b.txt".into() }, 0));
+        let f = one("diff --git a/a.txt b/c.txt\nsimilarity index 80%\nrename from a.txt\nrename to c.txt\nindex 1..2 100644\n--- a/a.txt\n+++ b/c.txt\n@@ -1 +1 @@\n-x\n+y\n");
+        assert_eq!((f.path.as_str(), &f.status, f.added, f.removed), ("c.txt", &FileStatus::Renamed { from: "a.txt".into() }, 1, 1));
+    }
+
+    #[test]
+    fn a_binary_file_then_another_file() {
+        let p = parse(&format!("diff --git a/my logo.png b/my logo.png\nindex 1..2 100644\nBinary files a/my logo.png and b/my logo.png differ\n{TWO_HUNKS}"));
+        assert_eq!((p.files[0].path.as_str(), p.files[0].binary, p.files[0].lines.len()), ("my logo.png", true, 0));
+        assert_eq!((p.files[1].path.as_str(), p.files[1].binary, p.files.len()), ("src/cart.rs", false, 2));
+    }
+
+    #[test]
+    fn a_mode_change_only() {
+        let f = one("diff --git a/run me.sh b/run me.sh\nold mode 100644\nnew mode 100755\n");
+        assert_eq!((f.path.as_str(), &f.status), ("run me.sh", &FileStatus::Modified));
+        assert_eq!(f.lines, vec![note("old mode 100644"), note("new mode 100755")]);
+    }
+
+    #[test]
+    fn no_newline_at_end_of_file_is_a_note_and_is_not_counted() {
+        let f = one("diff --git a/a b/a\nindex 1..2 100644\n--- a/a\n+++ b/a\n@@ -1 +1,2 @@\n-x\n\\ No newline at end of file\n+x\n+y\n\\ No newline at end of file\n");
+        let n = note("No newline at end of file");
+        assert_eq!(f.lines, vec![hunk(1, ""), del(1, "x"), n.clone(), add(1, "x"), add(2, "y"), n]);
+    }
+
+    /// Review focus: such lines look like the `---` and `+++` of a file header.
+    #[test]
+    fn a_removed_sql_comment_and_an_added_increment_are_lines() {
+        let f = one("diff --git a/q.sql b/q.sql\nindex 1..2 100644\n--- a/q.sql\n+++ b/q.sql\n@@ -1,3 +1,3 @@\n--- a/note\n+++ b/i;\n---\n+++i\n diff --git a/x b/x\n");
+        assert_eq!((f.path.as_str(), f.added, f.removed), ("q.sql", 2, 2));
+        assert_eq!(f.lines, vec![hunk(1, ""), del(1, "-- a/note"), add(1, "++ b/i;"), del(2, "--"), add(2, "++i"), ctx(3, 3, "diff --git a/x b/x")]);
+    }
+
+    #[test]
+    fn crlf_lines_lose_their_carriage_return() {
+        let f = one("diff --git a/a b/a\nindex 1..2 100644\n--- a/a\n+++ b/a\n@@ -1,3 +1,3 @@\n one\r\n-two\r\n+TWO\r\n \r\n");
+        assert_eq!(f.lines, vec![hunk(1, ""), ctx(1, 1, "one"), del(2, "two"), add(2, "TWO"), ctx(3, 3, "")]);
+    }
+
+    /// `diff.suppressBlankEmpty` drops the space of an empty context line.
+    #[test]
+    fn an_empty_line_in_a_hunk_is_context() {
+        let f = one("diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1,3 +1,2 @@\n one\n\n-three\n");
+        assert_eq!(f.lines, vec![hunk(1, ""), ctx(1, 1, "one"), ctx(2, 2, ""), del(3, "three")]);
+    }
+
+    #[test]
+    fn paths_with_spaces_accents_and_quotes() {
+        // Git ends the `---` and `+++` of a name with a space by a tab.
+        let name = "notes/\u{e9}t\u{e9} 1 b/x.txt";
+        let f = one(&format!("diff --git a/{name} b/{name}\nindex 1..2 100644\n--- a/{name}\t\n+++ b/{name}\t\n@@ -1 +1 @@\n-x\n+y\n"));
+        assert_eq!((f.path.as_str(), f.added, f.removed), (name, 1, 1));
+        let f = one("diff --git \"a/q\\\"\\303\\251\\t\\\\.txt\" \"b/q\\\"\\303\\251\\t\\\\.txt\"\nold mode 100644\nnew mode 100755\n");
+        assert_eq!(f.path, "q\"\u{e9}\t\\.txt");
+        let f = one("diff --git a/plain.txt \"b/a\\\"b.txt\"\nsimilarity index 100%\nrename from plain.txt\nrename to \"a\\\"b.txt\"\n");
+        assert_eq!((f.path.as_str(), &f.status), ("a\"b.txt", &FileStatus::Renamed { from: "plain.txt".into() }));
+    }
+
+    const HEADER: &str = "commit 1234567\nAuthor: Me <me@example.com>\nDate:   2026-01-02 03:04\n\n";
+
+    #[test]
+    fn a_conflicted_merge_is_one_note() {
+        let text = format!(
+            "{HEADER}    Merge branch 'feat'\n\n\n m | 2 +-\n 1 file changed, 1 insertion(+), 1 deletion(-)\n\ndiff --cc src/m.rs\nindex 1,2..3\n--- a/src/m.rs\n+++ b/src/m.rs\n@@@ -1,1 -1,1 +1,1 @@@ fn x()\n- M\n -S\n++R\n@@@ -9,1 -9,1 +9,1 @@@\n--M\n++R\n"
+        );
+        let f = one(&text);
+        assert_eq!((f.path.as_str(), f.added, f.removed), ("src/m.rs", 0, 0));
+        assert_eq!(f.lines, vec![note("@@@ -1,1 -1,1 +1,1 @@@ fn x()")]);
+        assert!(parse(&text).header.ends_with("\n\nMerge branch 'feat'"));
+    }
+
+    #[test]
+    fn a_clean_merge_is_a_header_without_files() {
+        let p = parse(&format!("{HEADER}    Merge branch 'feat'\n\n\n c | 1 +\n 1 file changed, 1 insertion(+)\n"));
+        assert_eq!((p.header, p.files), (format!("{HEADER}Merge branch 'feat'"), vec![]));
+    }
+
+    #[test]
+    fn a_message_keeps_its_shape_and_never_opens_a_file() {
+        let message = "    Subject\n    \n    diff --git a/x b/x\n    ---\n     indented\n        code\n";
+        let p = parse(&format!("{HEADER}{message}\n---\n src/cart.rs | 4 ++--\n 1 file changed, 2 insertions(+), 2 deletions(-)\n\n{TWO_HUNKS}"));
+        assert_eq!(p.header, format!("{HEADER}Subject\n\ndiff --git a/x b/x\n---\n indented\n    code"));
+        assert_eq!(p.files, parse(TWO_HUNKS).files);
+    }
+
+    #[test]
+    fn a_text_cut_in_a_hunk_keeps_right_numbers() {
+        let f = one(&TWO_HUNKS[..TWO_HUNKS.find("ore\n three").unwrap()]);
+        assert_eq!(f.lines, vec![hunk(3, "use std::fmt;"), ctx(3, 3, "one"), del(4, "two"), add(4, "TWO"), add(5, "m")]);
+        assert_eq!((f.added, f.removed), (2, 1));
+    }
+
+    #[test]
+    fn a_text_cut_in_a_file_header_keeps_the_path() {
+        assert_eq!(one("diff --git a/src/cart.rs b/src/ca").path, "src/cart.rs");
+        assert_eq!(one("diff --git a/src/cart.rs b/src/cart.rs\nindex 11\n--- a/sr").path, "src/cart.rs");
+        assert_eq!(one("diff --git a/src/ca").path, "src/ca");
+        assert!(one("diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1,2 +1").lines.is_empty());
+    }
+
+    /// Cut at every byte: no panic, and the lines read are those of the whole text (the last one may
+    /// be shorter).
+    #[test]
+    fn a_text_cut_anywhere_gives_the_start_of_the_whole() {
+        let text =
+            format!("{HEADER}    \u{c9}t\u{e9}\n\n---\n x | 1 +\n\n{TWO_HUNKS}diff --git a/\u{e9} b/z\nsimilarity index 100%\nrename from \u{e9}\nrename to z\ndiff --cc m\n@@@ -1 -1 +1 @@@\n++x\n");
+        let whole = parse(&text);
+        for cut in (0..text.len()).filter(|&i| text.is_char_boundary(i)) {
+            let part = parse(&text[..cut]);
+            assert!(part.files.len() <= whole.files.len());
+            for (p, w) in part.files.iter().zip(&whole.files) {
+                let sure = p.lines.len().saturating_sub(1);
+                assert_eq!(p.lines[..sure], w.lines[..sure], "cut at {cut}");
+            }
+        }
+    }
+
+    #[test]
+    fn nothing_and_nonsense() {
+        assert_eq!(parse(""), Patch::default());
+        assert_eq!(parse("just a text\n"), Patch { header: "just a text".into(), files: vec![] });
+        // A hunk that announces more than it holds ends where the next file starts.
+        let p = parse("diff --git a/a b/a\n@@ -4294967295,9 +1,9 @@\n x\n x\ndiff --git a/b b/b\n@@ -x +y @@\n@@ -1 +1 @@\n-a\n+b\n");
+        assert_eq!(p.files.iter().map(|f| (f.path.as_str(), f.lines.len())).collect::<Vec<_>>(), vec![("a", 3), ("b", 3)]);
+    }
+
+    /// `cargo test --release -p tcanvas --lib parse_is_fast_enough -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn parse_is_fast_enough() {
+        let mut text = String::new();
+        for n in 0.. {
+            if text.len() >= 512 * 1024 {
+                break;
+            }
+            text.push_str(&TWO_HUNKS.replace("cart", &format!("cart{n}")));
+        }
+        text.truncate(512 * 1024);
+        let start = std::time::Instant::now();
+        let patch = parse(&text);
+        let took = start.elapsed();
+        println!("{} bytes, {} files, {} lines: {took:?}", text.len(), patch.files.len(), patch.files.iter().map(|f| f.lines.len()).sum::<usize>());
+        assert!(took < std::time::Duration::from_millis(50), "{took:?}");
+    }
+
+    fn both(left: impl Into<Option<usize>>, right: impl Into<Option<usize>>) -> Pair {
+        Pair::Both { left: left.into(), right: right.into() }
+    }
+
+    #[test]
+    fn removed_then_added_lines_face_each_other() {
+        assert_eq!(pairs(&[hunk(1, ""), del(1, "a"), del(2, "b"), add(1, "A"), add(2, "B")]), vec![Pair::Head(0), both(1, 3), both(2, 4)]);
+    }
+
+    #[test]
+    fn the_longer_side_faces_blanks() {
+        assert_eq!(pairs(&[del(1, "a"), del(2, "b"), add(1, "A")]), vec![both(0, 2), both(1, None)]);
+        assert_eq!(pairs(&[del(1, "a"), add(1, "A"), add(2, "B")]), vec![both(0, 1), both(None, 2)]);
+    }
+
+    #[test]
+    fn context_is_on_both_sides() {
+        assert_eq!(pairs(&[del(1, "a"), ctx(2, 1, "x"), add(2, "B")]), vec![both(0, None), both(1, 1), both(None, 2)]);
+    }
+
+    #[test]
+    fn a_hunk_head_ends_a_run() {
+        assert_eq!(pairs(&[del(1, "a"), hunk(9, ""), add(9, "B")]), vec![both(0, None), Pair::Head(1), both(None, 2)]);
+    }
+
+    #[test]
+    fn added_file_has_an_empty_left() {
+        assert_eq!(pairs(&[hunk(1, ""), add(1, "a"), add(2, "b")]), vec![Pair::Head(0), both(None, 1), both(None, 2)]);
+    }
+
+    #[test]
+    fn a_note_stays_under_its_line() {
+        let n = || note("No newline at end of file");
+        assert_eq!(pairs(&[del(1, "a"), n(), add(1, "a"), add(2, "b"), n()]), vec![both(0, 2), both(1, 3), both(None, 4)]);
+        assert_eq!(pairs(&[ctx(1, 1, "a"), n()]), vec![both(0, 0), both(1, 1)]);
+        assert_eq!(pairs(&[note("old mode 100644"), hunk(1, ""), add(1, "a")]), vec![Pair::Head(0), Pair::Head(1), both(None, 2)]);
+        assert_eq!(pairs(&[]), vec![]);
+    }
+}

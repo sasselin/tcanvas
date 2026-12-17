@@ -23,13 +23,15 @@ use super::logic::find;
 use super::start::{self, Branch, Target, TaskCommand};
 use super::{Pending, Tasks};
 use crate::shell::event::{Event, TaskCard, TaskWorktreeOrder, TaskWorktreePlan, TaskWorktreeSpec};
+use crate::shell::fonts;
 use crate::shell::i18n::t;
 use crate::shell::theme;
+use crate::shell::widgets;
 use crate::shell::world::{CommandTemplate, Project, ProjectId, TaskSettings, World, new_id};
 use protocol::blocked_by;
 
-const ERROR: Color32 = Color32::from_rgb(235, 95, 95);
-const WARNING: Color32 = Color32::from_rgb(230, 180, 80);
+const ERROR: Color32 = theme::FAILED;
+const WARNING: Color32 = theme::WARNING;
 /// A start without confirmation shows its dialog anyway when the agent takes longer than this.
 const SILENT_WAIT: Duration = Duration::from_secs(5);
 /// A plan left unanswered this long is asked again.
@@ -206,7 +208,7 @@ impl Tasks {
         let mut chosen = None;
         Modal::new(Id::unique("task-template")).show(ctx, |ui| {
             ui.set_width(560.0);
-            ui.label(RichText::new((t().start_template_title)(&project.name)).strong().size(16.0));
+            ui.label(RichText::new((t().start_template_title)(&project.name)).family(fonts::strong()).size(16.0));
             ui.add_space(4.0);
             ui.label(RichText::new(t().start_template_help).color(theme::TEXT_DIM));
             ui.add_space(6.0);
@@ -221,7 +223,7 @@ impl Tasks {
                 }
                 ui.separator();
             }
-            ui.label(RichText::new(t().start_template_new).strong());
+            ui.label(RichText::new(t().start_template_new).family(fonts::strong()));
             ui.horizontal(|ui| {
                 ui.label(t().template_name);
                 ui.add(TextEdit::singleline(&mut s.new_name).desired_width(240.0).id(Id::unique("task-template-name")));
@@ -344,11 +346,11 @@ impl Tasks {
         let mut go = false;
         Modal::new(Id::unique("task-start")).show(ctx, |ui| {
             ui.set_width(600.0);
-            ui.label(RichText::new((t().start_title)(&task.reference)).strong().size(16.0));
+            ui.label(RichText::new((t().start_title)(&task.reference)).family(fonts::strong()).size(16.0));
             ui.label(RichText::new(start::one_line(&task.title)).color(theme::TEXT));
             ui.add_space(6.0);
             if !p.waits.is_empty() {
-                ui.label(RichText::new(format!("⚠ {}", (t().start_waits)(&p.waits.join(", ")))).color(WARNING));
+                widgets::warning(ui, (t().start_waits)(&p.waits.join(", ")), WARNING);
                 ui.add_space(4.0);
             }
             ScrollArea::vertical().id_salt("task-start-body").max_height((ctx.content_rect().height() * 0.6).max(200.0)).show(ui, |ui| {
@@ -561,12 +563,12 @@ fn where_ui(ui: &mut Ui, s: &mut Starter, project: &Project, p: &Prepared) {
                 ui.label(RichText::new(t().problem(problem)).color(ERROR));
             }
             if let Some(pattern) = &plan.exclude {
-                ui.label(RichText::new(format!("⚠ {}", t().worktree_not_ignored)).color(WARNING));
+                widgets::warning(ui, t().worktree_not_ignored, WARNING);
                 ui.checkbox(&mut s.exclude, (t().worktree_exclude_option)(pattern));
             }
             if let Some(recipe) = &plan.recipe {
                 ui.add_space(4.0);
-                ui.label(RichText::new((t().recipe_title)(RECIPE_FILE)).strong());
+                ui.label(RichText::new((t().recipe_title)(RECIPE_FILE)).family(fonts::strong()));
                 for (line, refused) in &recipe.lines {
                     ui.label(RichText::new(line).color(if *refused { ERROR } else { theme::TEXT }));
                 }
@@ -592,7 +594,7 @@ fn where_ui(ui: &mut Ui, s: &mut Starter, project: &Project, p: &Prepared) {
 /// The command the card starts with, its placeholders expanded, and the prompt it gets.
 fn command_ui(ui: &mut Ui, p: &Prepared) {
     let (Some(template), Some(command)) = (&p.template, &p.command) else { return };
-    ui.label(RichText::new((t().start_command)(&template.name)).strong());
+    ui.label(RichText::new((t().start_command)(&template.name)).family(fonts::strong()));
     egui::Frame::new().fill(theme::CARD_BG).inner_margin(6.0).show(ui, |ui| {
         ui.add(egui::Label::new(RichText::new(&command.command).monospace().color(theme::TEXT)).wrap());
     });

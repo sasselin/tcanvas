@@ -11,7 +11,9 @@ use protocol::TermStatus;
 
 use crate::shell::event::Event;
 use crate::shell::i18n::t;
+use crate::shell::icons::{self, Icon};
 use crate::shell::theme;
+use crate::shell::widgets;
 use crate::shell::world::{Camera, Card, ProjectId, World};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -48,6 +50,9 @@ impl StatusKind {
 }
 
 pub const SEARCH_ID: &str = "filters-search";
+
+/// Below this width, the creation buttons lose their text.
+const NARROW_WINDOW: f32 = 800.0;
 
 #[derive(Default)]
 pub struct Filters {
@@ -141,10 +146,13 @@ impl Filters {
 
     /// Creation buttons (first row of the bar).
     pub fn actions_ui(ui: &mut Ui, events: &mut Vec<Event>) {
-        if ui.button(t().new_terminal_button).on_hover_text(t().new_terminal_hint).clicked() {
+        // The icons alone in a narrow window: the bar's other buttons keep their place.
+        let wide = ui.ctx().content_rect().width() >= NARROW_WINDOW;
+        let terminal = if wide { widgets::primary(Some(Icon::Plus), t().new_terminal_button) } else { widgets::primary(Some(Icon::Plus), "") };
+        if widgets::named(ui.add(terminal), t().new_terminal_button).on_hover_text(t().new_terminal_hint).clicked() {
             events.push(Event::NewCard { at: None, project: None, command: None, setup: None, cwd: None });
         }
-        if ui.button(t().new_project_button).clicked() {
+        if widgets::icon_button(ui, Icon::Plus, t().new_project_button, wide).on_hover_text(t().new_project_button).clicked() {
             events.push(Event::NewProject);
         }
     }
@@ -162,9 +170,9 @@ impl Filters {
             for (k, kind) in StatusKind::ALL.into_iter().enumerate() {
                 let on = self.statuses.contains(&kind);
                 let status = kind.sample();
-                let color = theme::status_color(Some(status));
-                let text = RichText::new(format!("{} {}", t().status(status), n[k])).color(if on { theme::CARD_BG } else { color });
-                let chip = egui::Button::selectable(on, text).fill(if on { color } else { egui::Color32::TRANSPARENT });
+                let text = RichText::new(format!("{} {}", t().status(status), n[k])).color(theme::TEXT);
+                let chip = egui::Button::selectable(on, (widgets::status_atom(Some(status)), text)).fill(if on { theme::SURFACE_HI } else { egui::Color32::TRANSPARENT });
+                let chip = if on { chip.stroke(egui::Stroke::new(1.0, theme::status_color(Some(status)))) } else { chip };
                 let resp = ui.push_id(("status-chip", k), |ui| ui.add_enabled(on || n[k] > 0, chip)).inner;
                 let resp = resp.on_hover_text(t().status_chip_hint);
                 if resp.clicked() {
@@ -178,7 +186,7 @@ impl Filters {
             let shown = world.cards.iter().filter(|c| world.shows_card(c)).count();
             let matching = world.cards.iter().filter(|c| world.shows_card(c) && self.matches(world, c)).count();
             let clear_label = if self.is_active() { (t().clear_filter_count)(matching, shown) } else { t().clear_filter.into() };
-            if ui.add_enabled(self.is_active(), egui::Button::new(clear_label)).on_hover_text(t().clear_filter_hint).clicked() {
+            if ui.add_enabled(self.is_active(), egui::Button::new((icons::atom(Icon::Close, widgets::ICON, None), clear_label))).on_hover_text(t().clear_filter_hint).clicked() {
                 self.clear();
                 changed = true;
             }
@@ -187,15 +195,15 @@ impl Filters {
             }
             ui.separator();
 
-            if ui.button(t().fit_all).on_hover_text(t().fit_all_hint).clicked()
+            if widgets::icon_button(ui, Icon::Fit, t().fit_all, true).on_hover_text(t().fit_all_hint).clicked()
                 && let Some(r) = self.fit_target(world)
             {
                 events.push(Event::FitRect(r));
             }
             let attention: Vec<&Card> = world.cards.iter().filter(|c| c.attention).collect();
             if !attention.is_empty() {
-                let label = RichText::new(format!("🔔 {}", attention.len())).color(theme::WARNING);
-                if ui.button(label).on_hover_text(t().attention_hint).clicked() {
+                let bell = ui.button((icons::atom(Icon::Bell, widgets::ICON, Some(theme::WARNING)), RichText::new(attention.len().to_string()).color(theme::WARNING)));
+                if widgets::named(bell, &(t().alerts_a11y)(attention.len())).on_hover_text(t().attention_hint).clicked() {
                     events.push(Event::FlyTo(attention[0].id.clone()));
                 }
             }

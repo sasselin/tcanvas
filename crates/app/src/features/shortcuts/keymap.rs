@@ -249,9 +249,9 @@ mod tests {
         let rows: Vec<(String, &str)> = sections().iter().flat_map(|s| s.rows.iter()).map(|r| (r.combos.iter().map(|c| c.format()).collect::<Vec<_>>().join(" / "), r.action)).collect();
         for (combo, action) in [
             ("Ctrl+Shift+0", "Frame the whole project (or the filter's matches)"),
-            ("click", "⇄ +: link the project to another one"),
-            ("click", "Linked project (⇄): open it"),
-            ("right-click", "Linked project (⇄): menu, to remove a direct link"),
+            ("click", "Link button under the project label: link it to another one"),
+            ("click", "Linked project: open it"),
+            ("right-click", "Linked project: menu, to remove a direct link"),
             ("double-click", "Project label: rename"),
             ("right-click", "Project label: project menu"),
             ("click", "Project in the top bar: open it"),

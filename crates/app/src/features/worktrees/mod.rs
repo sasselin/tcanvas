@@ -27,12 +27,15 @@ use create::CreateDialog;
 use trust::Trust;
 
 use crate::shell::event::{Event, TaskWorktreeSpec};
+use crate::shell::fonts;
 use crate::shell::i18n::t;
+use crate::shell::icons::{self, Icon};
 use crate::shell::theme;
+use crate::shell::widgets;
 use crate::shell::world::{CardWorktree, ProjectId, World, unix_now};
 
-const DIRTY: Color32 = Color32::from_rgb(230, 180, 80);
-const MERGED: Color32 = Color32::from_rgb(90, 200, 120);
+const DIRTY: Color32 = theme::WARNING;
+const MERGED: Color32 = theme::RUNNING;
 
 /// `root` is `path` or one of its parents, compared by whole path components (`/a/b` holds
 /// `/a/b/c` and `/a/b/`, not `/a/bc`).
@@ -476,10 +479,12 @@ impl Worktrees {
             ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
             // The title and the cleanup entry stay put, outside the scrolling part.
             ui.horizontal(|ui| {
-                ui.label(RichText::new((t().worktrees_title)(worktrees.len())).strong().color(theme::TEXT_DIM)).on_hover_text(list.repo.as_deref().unwrap_or_default());
-                let label = RichText::new((t().cleanup_button)(removable)).color(if removable > 0 { MERGED } else { theme::TEXT_DIM });
-                open_cleanup = ui.small_button(label).on_hover_text(t().cleanup_button_hint).clicked();
-                open_create = ui.small_button(t().new_worktree_button).on_hover_text(t().new_worktree_hint).clicked();
+                widgets::icon_label(ui, Icon::Branch, RichText::new((t().worktrees_title)(worktrees.len())).family(fonts::strong()), theme::TEXT_DIM)
+                    .on_hover_text(list.repo.as_deref().unwrap_or_default());
+                let color = if removable > 0 { MERGED } else { theme::TEXT_DIM };
+                let label = RichText::new((t().cleanup_button)(removable)).color(color);
+                open_cleanup = ui.small_button((icons::atom(Icon::Clean, widgets::ICON, Some(color)), label)).on_hover_text(t().cleanup_button_hint).clicked();
+                open_create = ui.small_button((icons::atom(Icon::Plus, widgets::ICON, None), t().new_worktree_button)).on_hover_text(t().new_worktree_hint).clicked();
                 ScrollArea::horizontal().id_salt("worktrees-strip").show(ui, |ui| {
                     ui.horizontal(|ui| {
                         for wt in worktrees {
@@ -509,14 +514,14 @@ fn worktree_ui(ui: &mut Ui, world: &World, list: &WorktreeList, wt: &Worktree, e
     };
     let view = view_of(wt, list, world.project(&list.key).and_then(|p| p.cwd.as_deref()));
     let shown = view.as_deref() == world.viewed_worktrees.get(&list.key).map(String::as_str);
-    let text = RichText::new(name).strong().color(if shown { theme::CARD_BG } else { theme::TEXT });
-    let button = egui::Button::selectable(shown, text).fill(if shown { theme::TEXT } else { Color32::TRANSPARENT });
+    let text = RichText::new(name).family(fonts::strong()).color(theme::TEXT);
+    let button = egui::Button::selectable(shown, text).fill(if shown { theme::SURFACE_HI } else { Color32::TRANSPARENT });
     if ui.add(button).on_hover_text(hover).clicked() {
         events.push(Event::ViewWorktree(list.key.clone(), view));
     }
-    ui.label(RichText::new(format!("⎇ {}", wt.branch.as_deref().unwrap_or(t().detached_head))).color(theme::TEXT_DIM));
+    widgets::icon_label(ui, Icon::Branch, RichText::new(wt.branch.as_deref().unwrap_or(t().detached_head)), theme::TEXT_DIM);
     if wt.dirty == Some(true) {
-        ui.label(RichText::new("●").color(DIRTY)).on_hover_text(t().worktree_dirty_hint);
+        widgets::mark(ui, icons::atom(Icon::Edit, widgets::ICON, Some(theme::TEXT)), t().worktree_dirty_hint);
     }
     if let (Some(ahead), Some(behind)) = (wt.ahead, wt.behind)
         && (ahead, behind) != (0, 0)
@@ -531,7 +536,7 @@ fn worktree_ui(ui: &mut Ui, world: &World, list: &WorktreeList, wt: &Worktree, e
         }
     }
     if wt.merged == Some(true) {
-        ui.label(RichText::new(t().merged).color(MERGED)).on_hover_text((t().merged_hint)(base));
+        widgets::icon_label(ui, Icon::Check, RichText::new(t().merged), MERGED).on_hover_text((t().merged_hint)(base));
     }
     if wt.locked {
         let label = ui.label(RichText::new(t().locked).color(theme::TEXT_DIM));
@@ -545,7 +550,7 @@ fn worktree_ui(ui: &mut Ui, world: &World, list: &WorktreeList, wt: &Worktree, e
     let mut any = false;
     for card in world.cards.iter().filter(|c| world.card_worktrees.get(&c.id).is_some_and(|w| w.path == wt.path)) {
         any = true;
-        ui.label(RichText::new("●").color(theme::status_color(card.status())));
+        widgets::mark(ui, widgets::status_atom(card.status()), card.status().map_or(t().no_status, |s| t().status(s)));
         if ui.small_button(card.title()).on_hover_text(t().go_to_terminal).clicked() {
             events.push(Event::FlyTo(card.id.clone()));
         }

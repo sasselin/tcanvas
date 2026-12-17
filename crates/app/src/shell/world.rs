@@ -193,7 +193,11 @@ impl Default for QuickMessage {
 /// Id of the group holding the terminals found without one.
 pub const RECOVERED_PROJECT: &str = "recovered";
 
-pub const PROJECT_COLORS: [[u8; 3]; 8] = [[94, 129, 244], [46, 170, 140], [230, 150, 60], [200, 90, 160], [130, 110, 220], [220, 80, 80], [70, 160, 200], [160, 170, 70]];
+/// Orange the palette offered before amber came to mean "waiting": a saved group that holds it is
+/// shown with the brown that took its place.
+pub const RETIRED_ORANGE: [u8; 3] = [230, 150, 60];
+
+pub const PROJECT_COLORS: [[u8; 3]; 8] = [[94, 129, 244], [46, 170, 140], [173, 124, 92], [200, 90, 160], [130, 110, 220], [220, 80, 80], [70, 160, 200], [160, 170, 70]];
 
 /// A link between two groups (projects).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -28,12 +28,14 @@ use protocol::{
 use super::cleanup::PENDING_TIMEOUT;
 use super::trust::Trust;
 use crate::shell::event::{Event, RecipeSummary, TaskCard, TaskWorktreeOrder, TaskWorktreePlan, TaskWorktreeSpec};
+use crate::shell::fonts;
 use crate::shell::i18n::t;
 use crate::shell::theme;
+use crate::shell::widgets;
 use crate::shell::world::{ProjectId, World};
 
-const ERROR: Color32 = Color32::from_rgb(230, 120, 90);
-const WARNING: Color32 = Color32::from_rgb(230, 180, 80);
+const ERROR: Color32 = theme::FAILED;
+const WARNING: Color32 = theme::WARNING;
 /// A plan not answered by then is asked again (an agent restarted meanwhile forgot it).
 pub const PLAN_RETRY: Duration = Duration::from_secs(10);
 /// A changed folder or location is asked about once it stayed the same this long (not on every
@@ -620,7 +622,7 @@ impl CreateDialog {
         let mut submit = false;
         Modal::new(Id::unique("new-worktree")).show(ctx, |ui| {
             ui.set_width(560.0);
-            ui.label(RichText::new((t().new_worktree_title)(&group)).strong().size(16.0));
+            ui.label(RichText::new((t().new_worktree_title)(&group)).family(fonts::strong()).size(16.0));
             ui.add_space(6.0);
             let busy = self.pending.is_some();
             ui.add_enabled_ui(!busy, |ui| {
@@ -754,7 +756,7 @@ impl CreateDialog {
         let Some(recipe) = self.recipe().cloned() else { return };
         ui.add_space(8.0);
         ui.separator();
-        ui.label(RichText::new((t().recipe_title)(RECIPE_FILE)).strong());
+        ui.label(RichText::new((t().recipe_title)(RECIPE_FILE)).family(fonts::strong()));
         if let Some(problem) = &recipe.problem {
             ui.label(RichText::new(t().problem(problem)).color(ERROR));
         }
@@ -824,7 +826,7 @@ impl CreateDialog {
         }
         // Exactly the line the agent would write.
         if let Some(pattern) = plan.as_ref().and_then(|p| p.exclude.clone()) {
-            ui.label(RichText::new(format!("⚠ {}", t().worktree_not_ignored)).color(WARNING));
+            widgets::warning(ui, t().worktree_not_ignored, WARNING);
             ui.checkbox(&mut self.exclude, (t().worktree_exclude_option)(&pattern));
         }
     }
