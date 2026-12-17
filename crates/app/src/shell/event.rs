@@ -132,12 +132,14 @@ pub enum SendRefusal {
     NotStarted,
     /// Its session ended (or its tmux client stopped).
     Ended,
-    /// The agent, which delivers text through tmux, is not connected (or stopped meanwhile).
+    /// The agent, which delivers text through tmux, is not connected.
     NoAgent,
     /// The agent is too old to deliver text.
     AgentTooOld,
     /// The agent did not answer in time: the text may or may not have arrived.
     NoAnswer,
+    /// The agent stopped (or was replaced) before answering: the text may or may not have arrived.
+    AgentStopped,
     /// tmux knows no such session.
     NoSession,
     /// Its pane shows a tmux screen (tmux's mode name: `clock-mode`, `tree-mode`...) that would
@@ -147,6 +149,9 @@ pub enum SendRefusal {
     Expired,
     /// Asked only for a coding agent that expects a message, and none does there.
     NotReady,
+    /// Several lines for a coding agent, which would not get them as one text (`known`), or tmux
+    /// cannot tell.
+    SeveralLines { known: bool },
     /// tmux refused it (its message).
     Failed(String),
 }
@@ -249,18 +254,26 @@ pub enum Event {
         text: String,
         enter: bool,
         only_if_ready: bool,
+        /// With `only_if_ready`: the very agent it is for (`SessionInfo::message_to`).
+        agent: Option<String>,
     },
-    /// What became of a `SendText` to this card.
+    /// What became of a `SendText` to this card (`only_if_ready`: as it was asked, which tells a
+    /// reply from a quick message sent to the same card meanwhile). After a `NoAnswer`, a second one
+    /// comes if the agent answers late.
     TextSendOutcome {
         card: CardId,
+        /// The text, as it was asked.
+        text: String,
         outcome: SendOutcome,
+        only_if_ready: bool,
     },
+    /// Gives the keyboard to this terminal; once Escape gives it back, if a reply is being written.
     FocusCard(CardId),
     Unfocus,
     /// Takes the keyboard away from the terminal that has it, until `ReturnKeyboard`.
     BorrowKeyboard,
     /// Gives the keyboard back to the terminal it was borrowed from, unless another one took it or
-    /// that one is out of sight.
+    /// that one is out of sight. To the field of the open reply, if there is one.
     ReturnKeyboard,
     /// Smoothly moves the camera to the card, then focuses it.
     FlyTo(CardId),

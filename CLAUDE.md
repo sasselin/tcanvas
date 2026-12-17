@@ -44,7 +44,9 @@ Cargo workspace (`Cargo.toml`, edition 2024, resolver 3):
   the status loop trusts it only while one of those pids is in the foreground. Both `ready` and
   `asking` are `TermStatus::WaitingInput`; `SessionInfo::waiting_for` tells them apart. An Enter
   on a permission prompt usually means "Yes": when in doubt the mark is `asking`, and
-  `SendText { only_if_ready }` checks it again before the paste and before the Enter. Without
+  `SendText { only_if_ready }` checks it again before the paste and before the Enter, and refuses
+  several lines where they could be several Enters (`send.rs`, `takes_lines`: depends on the tmux
+  version; copy mode is left first, it hides the answer). Without
   hooks, a known agent CLI quiet for 5 s counts as waiting (for what is unknown). The same hook keeps the last prompt
   and moves prompt/turn marks (with the checked-out commit) that a started task's status follows
   (`tasks/start.rs`, `Follow`). `install-hooks --tasks` is the separate, opt-in task integration
@@ -69,7 +71,7 @@ Cargo workspace (`Cargo.toml`, edition 2024, resolver 3):
   projects, changes, filters, jump, notifications, persistence, agent_link, updates, shortcuts,
   `spaces` (one open project; `rail.rs`: the rail that lists them all), `worktrees` (branch
   menu, create dialog, cleanup window, recipe trust), `tasks` (list, editor, task start), `queue`
-  ("Your turn", drawn in the rail), `drawer` (the panel under the canvas, with the tabs Changes and
+  ("Your turn", drawn in the rail; `reply.rs`: answering a coding agent from its row), `drawer` (the panel under the canvas, with the tabs Changes and
   Tasks; `status_bar.rs`: the bar under it), ...). Review and merge live in `changes` (`review.rs`, `merge.rs`), next
   to what they share with the working changes: `diff.rs` (git's text to files and numbered lines, pure),
   `rows.rs` (those lines on screen), `list.rs` (files and commits); command
@@ -97,9 +99,11 @@ Cargo workspace (`Cargo.toml`, edition 2024, resolver 3):
   - `ShowChanges`, `ShowTask`, `ToggleChanges`, `ToggleTasks` (anyone -> drawer, the only slice that
     sets `World::changes_open` and `tasks_open`: at most one).
   - `BorrowKeyboard`/`ReturnKeyboard` (a field outside any window, the drawer -> terminal_card).
-  - `SendText`/`TextSendOutcome`: the only way to type into a terminal.
+  - `SendText`/`TextSendOutcome`: the only way to type into a terminal (quick messages, replies;
+    the outcome's `only_if_ready` says which of the two it answers).
   - `World`: `card_worktrees` and `git_groups` (by worktrees), `card_tasks` and `task_lists` (by
-    tasks), `queue` (by queue, read by jump), `review_unsupported` and
+    tasks), `queue`, `replying_to` and `reply_typing` (by queue, read by jump, terminal_card and
+    notifications), `review_unsupported` and
     `reviewed_worktrees` (by changes, read by the branch menu).
 
 ## Look
@@ -153,7 +157,7 @@ Every slice ships with automated tests; a feature is not finished without them.
 - **Headless UI tests** (`crates/app/tests/ui.rs`): `egui_kittest` harness around the real
   `App`, with launcher and agent disabled through `Config` and a temp config dir.
 - **End to end** (`crates/app/tests/e2e_*.rs`: `tmux`, `command`, `send_text`, `recipe`,
-  `task_start`): real PTY + real tmux (throwaway socket) + real `tcanvas-agent`. On Linux they
+  `task_start`, `reply`): real PTY + real tmux (throwaway socket) + real `tcanvas-agent`. On Linux they
   build the agent themselves; on Windows they need `TCANVAS_E2E_AGENT` (set by
   `scripts/test-windows.sh`) and are skipped without it.
 - `crates/app/tests/english_only.rs`: the language rule above.
@@ -302,6 +306,23 @@ cargo build --release --target x86_64-pc-windows-gnu -p tcanvas   # Windows cros
   the list. What it lists is told there only: a project's bell rings for the rest (a long command
   that finished, `rail::rings`). Rows and buttons get their id from what they are about, so a click
   acts on the row pressed even if the rows moved since.
+- A reply (`queue/reply.rs`) is offered only for `WaitingFor::Message`, always sent with
+  `only_if_ready`, and belongs to a card's id, never to a row, and to the very agent it was opened for
+  (`SessionInfo::message_to`, checked by the agent too; an older agent names none: no reply). Its field
+  borrows the keyboard. While it is open (`World::replying_to`), with the keyboard (`reply_typing`) or
+  not, only a click on a terminal or going to one (Ctrl+Shift+J, N, a row) gives a terminal the
+  keyboard: what the filter or the drawer borrowed comes back to the field. Whatever closes it
+  (Escape, the row leaving, a reply sent) leaves the keyboard to no terminal, so that what is typed on
+  goes nowhere; a second Escape gives it back. Drafts stay in memory, one per terminal, never on disk.
+- A key held down types nothing in a terminal that got the keyboard meanwhile (`shell/held_key.rs`):
+  a key event on its way to a terminal is dropped only when it is surely a repeat of the last key
+  pressed, whose press went elsewhere. In doubt it goes through: never lose typing. Compare keys by
+  their place (`physical_key`): a key's name changes with the modifiers between press and release.
+  Only a first press of Escape gives the keyboard back, never its repeats
+  (`widgets::escape_pressed`).
+- The agent's answers are handled, then overdue sends given up, in that order and even without a frame
+  (`App::settle`, called from `logic`: a minimized or covered window draws none). Closing the window
+  waits for a text on its way (`App::hold_close`), never longer than its time limit.
 - One status bar, 44 points high (`App::status_ui` sets the order, `drawer/status_bar.rs` `fit`
   shares the room). Nothing shows there about the app itself while all is well; a problem shows with
   its button, gathered with the others behind one button when the bar is narrow, never out of reach.

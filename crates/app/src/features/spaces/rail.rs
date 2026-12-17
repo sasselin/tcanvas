@@ -602,6 +602,7 @@ mod tests {
             agent_transcript: None,
             last_prompt: None,
             waiting_for: None,
+            message_to: None,
             agent_prompt_mark: None,
             agent_turn_mark: None,
             agent_prompt_head: None,

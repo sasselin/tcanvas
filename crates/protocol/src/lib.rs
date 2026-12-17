@@ -142,8 +142,18 @@ pub enum Problem {
     /// Text not sent: its time limit (`AgentCmd::SendText::limit_ms`) passed before it could be.
     Expired,
     /// Text not sent (or pasted without its Enter): `AgentCmd::SendText::only_if_ready`, and no
-    /// coding agent expects a message there.
+    /// coding agent expects a message there (or not the one it was for: `AgentCmd::SendText::agent`).
     NotReady,
+    /// Text not sent: `AgentCmd::SendText::only_if_ready`, and it has several lines, each of which
+    /// would be submitted on its own: the program there has not asked for bracketed paste (`known`),
+    /// or this tmux cannot tell.
+    SeveralLines {
+        known: bool,
+    },
+    /// Text of several lines not sent yet: its pane was scrolled up (copy mode), which hides whether
+    /// its program asked for bracketed paste. Copy mode is left now: to be asked again once the app's
+    /// client knows (`AgentCmd::SendText::bracketed`).
+    ScrolledUp,
     /// Worktree not created: git does not accept this branch name (`git check-ref-format
     /// --branch`), or it could pass for an option or a revision (`-x`, `@{-1}`, `HEAD`).
     InvalidBranchName {
@@ -894,6 +904,11 @@ pub struct SessionInfo {
     /// own hooks (`None`: not known, or an older agent; never assume a message).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_for: Option<WaitingFor>,
+    /// With `WaitingFor::Message`, which agent expects it: its pane, its process and its own session.
+    /// Opaque, to hand back in `AgentCmd::SendText::agent` (`None`: an older agent, which would not
+    /// check it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_to: Option<String>,
     /// Foreground command (full command line), if a command is running.
     pub command: Option<String>,
     pub cwd: Option<String>,
@@ -2194,6 +2209,15 @@ pub enum AgentCmd {
         limit_ms: Option<u64>,
         #[serde(default)]
         only_if_ready: bool,
+        /// With `only_if_ready`: only to this very agent (`SessionInfo::message_to`), checked at the
+        /// same moments. `None`: whichever expects a message.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
+        /// Whether the app's tmux client was asked for bracketed paste: up to tmux 3.3 it tells
+        /// whether the program in the pane was. Read for a text of several lines `only_if_ready`
+        /// (`Problem::SeveralLines`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bracketed: Option<bool>,
     },
     /// What creating a worktree for a watched folder's repository would give: its local
     /// branches, the folder `folder` would get with `location`, whether git ignores it, and the
@@ -2342,6 +2366,7 @@ mod tests {
             agent_prompt_head: None,
             agent_turn_head: None,
             waiting_for: None,
+            message_to: None,
         });
         let line = encode(&ev);
         assert!(line.ends_with('\n') && !line[..line.len() - 1].contains('\n'));
@@ -2366,6 +2391,7 @@ mod tests {
             agent_prompt_head: None,
             agent_turn_head: None,
             waiting_for: None,
+            message_to: None,
         });
         assert_eq!(decode::<AgentEvent>(&encode(&ev)).unwrap(), ev);
     }
@@ -2405,6 +2431,7 @@ mod tests {
             agent_prompt_head: None,
             agent_turn_head: None,
             waiting_for: None,
+            message_to: None,
         };
         let old: OldSessionInfo = decode(&encode(&new)).unwrap();
         assert_eq!(old.session, "tc_a");
@@ -2967,7 +2994,7 @@ mod tests {
 
     #[test]
     fn roundtrip_send_text() {
-        let cmd = AgentCmd::SendText { id: 7, session: "tc_x".into(), text: "a\nb \x1b[201~ café".into(), enter: true, limit_ms: Some(8000), only_if_ready: true };
+        let cmd = AgentCmd::SendText { id: 7, session: "tc_x".into(), text: "a\nb \x1b[201~ café".into(), enter: true, limit_ms: Some(8000), only_if_ready: true, agent: None, bracketed: None };
         let line = encode(&cmd);
         assert!(!line[..line.len() - 1].contains('\n'), "one line, whatever the text");
         assert_eq!(decode::<AgentCmd>(&line).unwrap(), cmd);

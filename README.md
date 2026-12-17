@@ -66,7 +66,8 @@ also keeps the **worktrees** your agents work in, a **task list** they can read 
   and add to; **Start** runs a task in its own worktree with a coding agent, and its status follows
   the agent.
 - **"Your turn"**: at the top of the rail, one list, across every project, of the questions,
-  reviews, alerts and ready tasks waiting for you.
+  reviews, alerts and ready tasks waiting for you. Answer a coding agent that ended its turn right
+  from its row.
 - **Review and merge**: review a whole branch against its base, then merge it from the app,
   prepared aside and applied by a fast-forward. Nothing is ever pushed.
 - **Persistent layout**: cards, groups, links, the open project and the view are saved.
@@ -137,7 +138,7 @@ gh attestation verify tcanvas-<version>-setup-x64.exe -R sasselin/tcanvas
 
 ### Hooks
 
-Optional. Click **Install** next to "hooks" under the header, or in a terminal (in WSL on Windows):
+Optional. Click **Install** next to "hooks", at the bottom right, or in a terminal (in WSL on Windows):
 
 ```sh
 tcanvas-agent install-hooks      # shell hooks + coding agent hooks
@@ -233,7 +234,9 @@ coding agent hooks), `tcanvas-agent hooks [bash|zsh]` (print the hooks without i
 | **Go to** at the top of the rail | The "Go to" palette (`Ctrl+Shift+P`) |
 | Version at the bottom of the rail | What's new, and every earlier version |
 | A row of **Your turn**, at the top of the rail | Go to that terminal, or show that task |
-| **review** on a task of "Your turn" · right-click the row | Review its branch · menu: its terminal, its review |
+| **review** on a task of "Your turn" · right-click the row | Review its branch · menu: its terminal, a reply to its agent, its review |
+| **reply** on a row of "Your turn" | Answer that coding agent from the list, its terminal in view |
+| `Enter` · `Shift+Enter` · `Escape` in a reply | Send it · new line · close it, its text is kept (again: the keyboard goes back to the terminal that had it) |
 | **Next** · **Hide** / **Show** next to "Your turn" | Go to the next row (`Ctrl+Shift+J`) · hide or show the list (`Ctrl+Shift+Q`, kept after a restart) |
 | *n* **tasks ready to start** in "Your turn" | List them one by one, or only their number again |
 
@@ -249,7 +252,7 @@ Global shortcuts (they work even when a terminal has the keyboard):
 | `Ctrl+Shift+0` | Frame the whole open project (or the filter's matches) |
 | `Ctrl+Shift+T` | Open or close the Tasks panel |
 | `Ctrl+Shift+Q` | Show or hide the "Your turn" list, in the rail (expanded if it was collapsed) |
-| `Ctrl+Shift+J` | Go to the next item of the "Your turn" list, even hidden |
+| `Ctrl+Shift+J` | Go to the next item of the "Your turn" list, even hidden (from a reply: the row after it, the text is kept) |
 | `Ctrl+Shift+K` | Every shortcut and mouse gesture (also the keyboard button at the bottom of the rail, or the "Go to" palette) |
 
 Ctrl+C, Ctrl+K, Ctrl+P, Ctrl+plus/minus, Esc, Tab… go to the terminal. Ctrl+V and `Ctrl+Shift+V` paste (an image pastes the path of a saved PNG).
@@ -459,6 +462,28 @@ A row leaves as soon as its reason does: a question once answered, a failure onc
 command that finished is not listed, since nothing waits: a bell marks its project. A long list
 takes at most 40 % of the rail's height, then scrolls by itself. `Ctrl+Shift+Q` hides it (the count
 stays) or shows it again.
+
+![Answering Claude Code from its row of the "Your turn" list, its terminal in view](docs/screenshots/reply.png)
+
+**Reply** answers a coding agent without going to its terminal. It is offered when the agent reports,
+through its hooks, that its turn is over and it expects a message. A permission or a choice only leads
+to the terminal: `Enter` there would pick the first answer, usually "Yes". The field opens under the
+row and brings the terminal in view, so you can read it while you write. While it is open, only a click
+on a terminal (or going to one) gives a terminal the keyboard; once it closes, none has it.
+
+The agent's state is checked again just before the text is pasted, and just before `Enter`: if it
+asks something or quit meanwhile, or if another agent is there (another pane, a new conversation),
+nothing more is typed there and the app says so. A text that was not
+sent stays in the field, with the reason. If it was typed in the terminal without its `Enter`, or if
+no answer came and it may have arrived, the field says that too, before you send anything again. Each
+terminal keeps its draft until it is closed or the app quits; drafts are not saved to disk.
+
+**Limit, with tmux 3.4 to 3.6** (Ubuntu 24.04 has 3.4): write a reply on one line. These versions
+cannot tell whether several lines would arrive as one message, so such a reply is refused, and kept.
+Up to 3.3 and from 3.7, several lines are sent when the agent takes them as one.
+
+What the app knows is what the agent's hooks say. Only Claude Code and Qwen Code report the tasks they
+run in the background: with the others, look at the terminal before you answer.
 
 ### Review and merge
 

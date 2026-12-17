@@ -55,6 +55,10 @@ const SEND_ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
 /// `SEND_ANSWER_TIMEOUT`, so a text the app gave up on can never arrive later.
 const SEND_LIMIT: Duration = Duration::from_secs(8);
 
+/// How long a pane no longer scrolled up gets to show, through the app's tmux client, that its
+/// program asked for bracketed paste.
+const UNSCROLL_LIMIT: Duration = Duration::from_secs(1);
+
 /// How far a text the agent answered for got.
 enum Sent {
     /// Not pasted.
@@ -71,6 +75,7 @@ fn refusal_of(problem: &Problem) -> SendRefusal {
         Problem::PaneBusy { mode, .. } => SendRefusal::Busy(mode.clone()),
         Problem::Expired => SendRefusal::Expired,
         Problem::NotReady => SendRefusal::NotReady,
+        Problem::SeveralLines { known } => SendRefusal::SeveralLines { known: *known },
         Problem::SendFailed { detail } => SendRefusal::Failed(detail.clone()),
         other => SendRefusal::Failed(t().problem(other)),
     }
@@ -86,10 +91,18 @@ enum AgentSupport {
 }
 
 /// Text handed to the agent, waiting for its answer.
+#[derive(Clone)]
 struct InFlight {
     card: CardId,
     text: String,
+    only_if_ready: bool,
+    agent: Option<String>,
     since: Instant,
+    /// An earlier try of the same text was answered as sent, too late.
+    arrived: bool,
+    /// Since when it waits to be handed over again: its pane was scrolled up
+    /// (`Problem::ScrolledUp`).
+    asked_again: Option<Instant>,
 }
 
 /// Where a new card's command stands.
@@ -156,6 +169,8 @@ pub struct TerminalCards {
     agent: AgentSupport,
     /// Text handed to the agent, by request id.
     in_flight: HashMap<u64, InFlight>,
+    /// Those whose answer did not come in time: a late one still says what became of them.
+    late: HashMap<u64, InFlight>,
     next_send: u64,
     /// The user's keys for a card while text sent to it is in flight: written once it is done, so
     /// they never land between the paste and its Enter.
@@ -196,6 +211,7 @@ impl TerminalCards {
             unsent: HashMap::new(),
             agent: AgentSupport::Down,
             in_flight: HashMap::new(),
+            late: HashMap::new(),
             next_send: 0,
             held: HashMap::new(),
             outcomes: HashMap::new(),
@@ -330,14 +346,16 @@ impl TerminalCards {
     /// copy. `None`: in flight, the outcome comes with the agent's answer.
     /// `only_if_ready`: refused here already unless the agent reports that a message is expected;
     /// an older one never does, and would send the text without checking.
-    fn send_text(&mut self, world: &World, id: &str, text: &str, enter: bool, only_if_ready: bool, out: &mut Vec<Event>) -> Option<SendOutcome> {
+    /// `agent`: the one it is for; refused if another one is there.
+    #[allow(clippy::too_many_arguments)]
+    fn send_text(&mut self, world: &World, id: &str, text: &str, enter: bool, only_if_ready: bool, agent: Option<&str>, out: &mut Vec<Event>) -> Option<SendOutcome> {
         let Some(card) = world.card(id) else { return Some(SendOutcome::Refused(SendRefusal::NoCard)) };
         let refused = self.refusal(card).or(match self.agent {
             AgentSupport::Ready => None,
             AgentSupport::Down => Some(SendRefusal::NoAgent),
             AgentSupport::TooOld => Some(SendRefusal::AgentTooOld),
         });
-        let expects_message = card.info.as_ref().is_some_and(|i| i.waiting_for == Some(protocol::WaitingFor::Message));
+        let expects_message = card.info.as_ref().is_some_and(|i| i.waiting_for == Some(protocol::WaitingFor::Message) && i.message_to.as_deref() == agent);
         let refused = refused.or((only_if_ready && !expects_message).then_some(SendRefusal::NotReady));
         if let Some(why) = refused {
             return Some(self.refuse(id, text.to_string(), why, out));
@@ -346,9 +364,11 @@ impl TerminalCards {
         let request = self.next_send;
         self.next_send += 1;
         self.outcomes.remove(id);
-        self.in_flight.insert(request, InFlight { card: id.to_string(), text: text.to_string(), since: Instant::now() });
+        self.in_flight
+            .insert(request, InFlight { card: id.to_string(), text: text.to_string(), only_if_ready, agent: agent.map(String::from), since: Instant::now(), arrived: false, asked_again: None });
         let limit_ms = Some(SEND_LIMIT.as_millis() as u64);
-        out.push(Event::ToAgent(AgentCmd::SendText { id: request, session: card.session(), text: message, enter, limit_ms, only_if_ready }));
+        let bracketed = self.runtimes.contains_key(id).then(|| self.bracketed_paste(id));
+        out.push(Event::ToAgent(AgentCmd::SendText { id: request, session: card.session(), text: message, enter, limit_ms, only_if_ready, agent: agent.map(String::from), bracketed }));
         self.ctx.request_repaint_after(Duration::from_secs(1));
         None
     }
@@ -361,8 +381,29 @@ impl TerminalCards {
     }
 
     /// The end of a text in flight: its outcome, then the keys held for its card.
-    fn settle_send(&mut self, request: u64, result: Result<(), Sent>, out: &mut Vec<Event>) {
-        let Some(f) = self.in_flight.remove(&request) else { return };
+    fn settle_send(&mut self, request: u64, mut result: Result<(), Sent>, out: &mut Vec<Event>) {
+        let f = match self.in_flight.remove(&request) {
+            Some(f) => f,
+            None => {
+                let Some(f) = self.late.remove(&request) else { return };
+                // Sent again meanwhile: the new try has its own answer. But if it is the same text for
+                // the same agent, it has arrived, whatever becomes of the new try.
+                let again = self.in_flight.values_mut().filter(|g| g.card == f.card && g.only_if_ready == f.only_if_ready);
+                let mut waits = false;
+                for g in again {
+                    waits = true;
+                    g.arrived |= result.is_ok() && g.text == f.text && g.agent == f.agent;
+                }
+                if waits {
+                    return;
+                }
+                f
+            }
+        };
+        if f.arrived && matches!(result, Err(Sent::Not(_))) {
+            result = Ok(());
+        }
+        let text = f.text.clone();
         let outcome = match result {
             Ok(()) => {
                 // A refusal kept from before is stale now.
@@ -379,7 +420,7 @@ impl TerminalCards {
             Err(Sent::Not(why)) => self.refuse(&f.card, f.text, why, out),
         };
         self.outcomes.insert(f.card.clone(), outcome.clone());
-        out.push(Event::TextSendOutcome { card: f.card.clone(), outcome });
+        out.push(Event::TextSendOutcome { card: f.card.clone(), text, outcome, only_if_ready: f.only_if_ready });
         self.release_held(&f.card);
     }
 
@@ -389,6 +430,37 @@ impl TerminalCards {
         self.shown.extend(fresh);
     }
 
+    /// Gives up on the texts whose answer is overdue. Call once what the agent said is handled.
+    pub fn expire_sends(&mut self, out: &mut Vec<Event>) {
+        self.ask_again(out);
+        self.settle_all(None, out);
+    }
+
+    /// Texts whose pane was scrolled up: handed over again once its program is seen to take several
+    /// lines as one text, refused if it is not.
+    fn ask_again(&mut self, out: &mut Vec<Event>) {
+        let waiting: Vec<(u64, CardId, Instant)> = self.in_flight.iter().filter_map(|(r, f)| Some((*r, f.card.clone(), f.asked_again?))).collect();
+        for (request, card, since) in waiting {
+            if self.bracketed_paste(&card) {
+                let Some(mut f) = self.in_flight.remove(&request) else { continue };
+                f.asked_again = None;
+                // Within the time the first request had: the answer is waited for since then.
+                let left = SEND_LIMIT.saturating_sub(f.since.elapsed());
+                let session = format!("{SESSION_PREFIX}{card}");
+                let text = input::message_text(&f.text, true).unwrap_or_default();
+                let id = self.next_send;
+                self.next_send += 1;
+                let (limit_ms, agent, only_if_ready) = (Some(left.as_millis() as u64), f.agent.clone(), f.only_if_ready);
+                self.in_flight.insert(id, f);
+                out.push(Event::ToAgent(AgentCmd::SendText { id, session, text, enter: true, limit_ms, only_if_ready, agent, bracketed: Some(true) }));
+            } else if since.elapsed() >= UNSCROLL_LIMIT {
+                self.settle_send(request, Err(Sent::Not(SendRefusal::SeveralLines { known: true })), out);
+            } else {
+                self.ctx.request_repaint_after(Duration::from_millis(50));
+            }
+        }
+    }
+
     /// Settles the texts in flight: all of them as `gone` (the agent went), or else those past
     /// their time, as maybe not sent.
     fn settle_all(&mut self, gone: Option<SendRefusal>, out: &mut Vec<Event>) {
@@ -396,11 +468,26 @@ impl TerminalCards {
         let mut due: Vec<u64> = self.in_flight.iter().filter(|(_, f)| gone.is_some() || now.duration_since(f.since) >= SEND_ANSWER_TIMEOUT).map(|(id, _)| *id).collect();
         due.sort_unstable();
         for request in due {
+            let late = self.in_flight.get(&request).filter(|_| gone.is_none()).cloned();
             self.settle_send(request, Err(Sent::Not(gone.clone().unwrap_or(SendRefusal::NoAnswer))), out);
+            self.late.extend(late.map(|f| (request, f)));
+        }
+        if gone.is_some() {
+            self.late.clear();
         }
         if !self.in_flight.is_empty() {
             self.ctx.request_repaint_after(Duration::from_secs(1));
         }
+    }
+
+    /// Makes the texts in flight overdue (tests).
+    pub fn overdue_sends(&mut self) {
+        self.in_flight.values_mut().for_each(|f| f.since -= SEND_ANSWER_TIMEOUT);
+    }
+
+    /// Text was handed to the agent, which has not answered yet.
+    pub fn sending(&self) -> bool {
+        !self.in_flight.is_empty()
     }
 
     /// Text sent by the app that this card did not take, and why.
@@ -509,11 +596,12 @@ impl TerminalCards {
         self.held.remove(id);
         self.outcomes.remove(id);
         self.shown.remove(id);
+        self.late.retain(|_, f| f.card != id);
         // Its sender is told now; the agent's late answer is ignored.
         let gone: Vec<u64> = self.in_flight.iter().filter(|(_, f)| f.card == id).map(|(r, _)| *r).collect();
-        for request in gone {
-            self.in_flight.remove(&request);
-            out.push(Event::TextSendOutcome { card: id.to_string(), outcome: SendOutcome::Refused(SendRefusal::NoCard) });
+        for f in gone.iter().filter_map(|request| self.in_flight.remove(request)).collect::<Vec<_>>() {
+            let only_if_ready = f.only_if_ready;
+            out.push(Event::TextSendOutcome { card: id.to_string(), text: f.text, outcome: SendOutcome::Refused(SendRefusal::NoCard), only_if_ready });
         }
     }
 
@@ -546,7 +634,7 @@ impl TerminalCards {
     /// PTY events: replies to the terminal, clipboard, process exit.
     pub fn poll(&mut self, world: &mut World, events: &mut Vec<Event>) {
         self.confirm_launches();
-        self.settle_all(None, events);
+        self.expire_sends(events);
         self.note_shown();
         while let Ok((id, ev)) = self.rx.try_recv() {
             let Some(rt) = self.runtimes.get(&id) else { continue };
@@ -1155,10 +1243,14 @@ impl TerminalCards {
             self.commands.insert(id.clone(), CommandRun::Pending(start));
         }
         world.add_card(card);
-        // Always fly to the new terminal: visible and large enough to type in.
-        // First make room (nothing overlaps), then fly there.
+        // Always fly to the new terminal: visible and large enough to type in. First make room
+        // (nothing overlaps), then fly there. Not while a reply is being written, next to the screen
+        // it answers: this terminal opened by itself (its worktree is ready), or `App::frame` would
+        // have closed the reply.
         out.push(Event::SettleCard(id.clone()));
-        out.push(Event::FlyTo(id));
+        if world.replying_to.is_none() {
+            out.push(Event::FlyTo(id));
+        }
     }
 
     pub fn handle(&mut self, ev: &Event, world: &mut World, out: &mut Vec<Event>) {
@@ -1174,6 +1266,14 @@ impl TerminalCards {
                     self.new_card(world, Some(card.card.clone()), None, Some(&card.project), Some(card.cwd.clone()), start, out);
                 }
             }
+            // A reply keeps the keyboard until the user leaves its field.
+            Event::FocusCard(id) if world.reply_typing => {
+                if world.card(id).is_some() {
+                    world.keyboard_owner = Some(id.clone());
+                }
+            }
+            // The field of the reply takes it (`queue`).
+            Event::ReturnKeyboard if world.replying_to.is_some() => {}
             Event::FocusCard(id) => {
                 if let Some(card) = world.card_mut(id) {
                     card.attention = false;
@@ -1229,10 +1329,15 @@ impl TerminalCards {
                 self.forget_texts(id, out);
                 world.remove_card(id);
             }
-            Event::SendText { card, text, enter, only_if_ready } => {
-                if let Some(outcome) = self.send_text(world, card, text, *enter, *only_if_ready, out) {
+            Event::SendText { card, text, enter, only_if_ready, agent } => {
+                if let Some(outcome) = self.send_text(world, card, text, *enter, *only_if_ready, agent.as_deref(), out) {
                     self.outcomes.insert(card.clone(), outcome.clone());
-                    out.push(Event::TextSendOutcome { card: card.clone(), outcome });
+                    out.push(Event::TextSendOutcome { card: card.clone(), text: text.clone(), outcome, only_if_ready: *only_if_ready });
+                }
+            }
+            Event::Agent(AgentEvent::TextSent { id, problem: Some(Problem::ScrolledUp), .. }) => {
+                if let Some(f) = self.in_flight.get_mut(id) {
+                    f.asked_again = Some(Instant::now());
                 }
             }
             Event::Agent(AgentEvent::TextSent { id, problem, pasted, .. }) => {
@@ -1245,12 +1350,12 @@ impl TerminalCards {
             }
             Event::Agent(AgentEvent::Hello { send_text, .. }) => {
                 // A new agent: the previous one will never answer what it was asked.
-                self.settle_all(Some(SendRefusal::NoAgent), out);
+                self.settle_all(Some(SendRefusal::AgentStopped), out);
                 self.agent = if *send_text { AgentSupport::Ready } else { AgentSupport::TooOld };
             }
             Event::AgentLost => {
                 self.agent = AgentSupport::Down;
-                self.settle_all(Some(SendRefusal::NoAgent), out);
+                self.settle_all(Some(SendRefusal::AgentStopped), out);
             }
             Event::RespawnCard(id) => {
                 self.spawn_errors.remove(id);
@@ -1305,7 +1410,7 @@ fn quick_messages_menu(ui: &mut Ui, world: &World, card: &Card, events: &mut Vec
         let then = if m.enter { format!("\n\n{}", t().then_enter) } else { String::new() };
         let hover = egui::RichText::new(format!("{}\n\n{}{then}", m.name, m.text)).monospace();
         if ui.button(crate::features::projects::menu_name(&m.name)).on_hover_text(hover).clicked() {
-            events.push(Event::SendText { card: card.id.clone(), text: m.text.clone(), enter: m.enter, only_if_ready: false });
+            events.push(Event::SendText { card: card.id.clone(), text: m.text.clone(), enter: m.enter, only_if_ready: false, agent: None });
             ui.close();
         }
     }
@@ -1545,6 +1650,7 @@ mod tests {
             agent_prompt_head: None,
             agent_turn_head: None,
             waiting_for: None,
+            message_to: None,
         }
     }
 
@@ -1580,7 +1686,7 @@ mod tests {
 
     fn send(cards: &mut TerminalCards, world: &mut World, id: &str, text: &str, enter: bool) -> Vec<Event> {
         let mut out = vec![];
-        cards.handle(&Event::SendText { card: id.into(), text: text.into(), enter, only_if_ready: false }, world, &mut out);
+        cards.handle(&Event::SendText { card: id.into(), text: text.into(), enter, only_if_ready: false, agent: None }, world, &mut out);
         out
     }
 
@@ -1592,7 +1698,7 @@ mod tests {
         let (mut cards, mut world, id, _) = ready();
         let reply = |cards: &mut TerminalCards, world: &mut World| {
             let mut out = vec![];
-            cards.handle(&Event::SendText { card: id.clone(), text: "go on".into(), enter: true, only_if_ready: true }, world, &mut out);
+            cards.handle(&Event::SendText { card: id.clone(), text: "go on".into(), enter: true, only_if_ready: true, agent: None }, world, &mut out);
             out
         };
         // Not known (no coding agent, or an older tcanvas-agent, which would not check), or a
@@ -1631,7 +1737,7 @@ mod tests {
     /// The outcome the sender got, and whether a notice names the card.
     fn outcome_of(out: &[Event], id: &str) -> (Option<SendOutcome>, bool) {
         let outcome = out.iter().find_map(|e| match e {
-            Event::TextSendOutcome { card, outcome } if card == id => Some(outcome.clone()),
+            Event::TextSendOutcome { card, outcome, .. } if card == id => Some(outcome.clone()),
             _ => None,
         });
         (outcome, out.iter().any(|e| matches!(e, Event::Notify(c, Notice::NotSent(_)) if c == id)))
@@ -1809,7 +1915,7 @@ mod tests {
         cards.type_into(&id, b"k".to_vec());
         let mut out = vec![];
         cards.handle(&Event::AgentLost, &mut world, &mut out);
-        assert_eq!(outcome_of(&out, &id).0, Some(SendOutcome::Refused(SendRefusal::NoAgent)));
+        assert_eq!(outcome_of(&out, &id).0, Some(SendOutcome::Refused(SendRefusal::AgentStopped)), "it may have arrived");
         assert_eq!(cards.written(&id), b"k", "held keys go");
         assert_eq!(outcome_of(&send(&mut cards, &mut world, &id, "d", true), &id).0, Some(SendOutcome::Refused(SendRefusal::NoAgent)));
     }
@@ -1826,7 +1932,10 @@ mod tests {
         cards.poll(&mut world, &mut out);
         assert_eq!(outcome_of(&out, &id), (Some(SendOutcome::Refused(SendRefusal::NoAnswer)), true));
         assert_eq!(cards.written(&id), b"k");
-        assert!(answer(&mut cards, &mut world, 0, None).is_empty(), "a late answer is ignored");
+        assert!(cards.unsent_text(&id).is_some());
+        // Late, it still says what became of the text; once.
+        assert_eq!(outcome_of(&answer(&mut cards, &mut world, 0, None), &id).0, Some(SendOutcome::Sent));
+        assert!(cards.unsent_text(&id).is_none() && answer(&mut cards, &mut world, 0, None).is_empty());
     }
 
     #[test]
@@ -1906,6 +2015,7 @@ mod tests {
             agent_prompt_head: None,
             agent_turn_head: None,
             waiting_for: None,
+            message_to: None,
         });
         assert!(close_message(&card).1.starts_with("« cargo run » est en cours"));
     }
@@ -1932,6 +2042,7 @@ mod tests {
             agent_prompt_head: None,
             agent_turn_head: None,
             waiting_for: None,
+            message_to: None,
         };
         card.info = Some(info(Some("  ajoute le total TTC ")));
         assert_eq!(header_prompt(&card), Some("ajoute le total TTC"));

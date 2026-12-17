@@ -3,6 +3,7 @@
 pub mod event;
 pub mod fonts;
 pub mod fuzzy;
+pub mod held_key;
 pub mod i18n;
 pub mod icons;
 pub mod launch;
@@ -13,6 +14,7 @@ pub mod world;
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
+use std::time::Instant;
 
 use egui::{CentralPanel, Frame, Popup, Ui};
 
@@ -36,7 +38,8 @@ use crate::features::updates::Updates;
 use crate::features::wires::{self, Wires};
 use crate::features::worktrees::Worktrees;
 use crate::features::worktrees::menu::ButtonWidths;
-use event::Event;
+use event::{Event, SendOutcome};
+use held_key::HeldKey;
 use world::{Card, Project, World};
 
 pub struct Config {
@@ -74,6 +77,9 @@ pub struct App {
     persistence: Persistence,
     pub updates: Updates,
     shortcuts: Vec<Shortcut>,
+    held_key: HeldKey,
+    /// The window was asked to close while a text was being sent: it closes once that went through.
+    closing: bool,
     /// Shown in the rail: `version::current()`, pinned by the screenshot scenes so the README
     /// images don't change on every release.
     pub version: &'static str,
@@ -108,6 +114,8 @@ impl App {
             updates: Updates::new(ctx.clone(), &config.config_dir, version::current(), config.update_check),
             persistence,
             shortcuts: Vec::new(),
+            held_key: HeldKey::default(),
+            closing: false,
             version: version::current(),
         }
     }
@@ -174,7 +182,11 @@ impl App {
     }
 
     /// Removes global shortcuts, then gives the rest of the keyboard input to the focused terminal.
+    /// Before that, what a terminal would get of a key held down since before it had the keyboard is
+    /// dropped (`HeldKey`), and nothing else.
     fn route_input(&mut self, events: &mut Vec<egui::Event>, typing_elsewhere: bool) {
+        let to = self.world.focused.as_ref().filter(|_| !typing_elsewhere);
+        self.held_key.drop_repeats(events, to, Instant::now());
         events.retain(|ev| match shortcut_of(ev) {
             Some(s) => {
                 self.shortcuts.push(s);
@@ -188,10 +200,14 @@ impl App {
     }
 
     /// Escape, when neither a terminal nor anything else has the keyboard (after a click in the
-    /// drawer, say): it goes back to the terminal it was borrowed from.
+    /// drawer, say): it goes back to the open reply, else to the terminal it was borrowed from, if
+    /// that one is in view. Not the Escape that closes a reply (the view is on another terminal by
+    /// then, and the user may type on), nor its repeats while it is held down.
     fn gives_keyboard_back(&self, pending: &[egui::Event], typing_elsewhere: bool) -> bool {
-        let escape = pending.iter().any(|ev| matches!(ev, egui::Event::Key { key: egui::Key::Escape, pressed: true, .. }));
-        escape && !typing_elsewhere && self.world.focused.is_none() && self.world.keyboard_owner.is_some()
+        let escape = pending.iter().any(|ev| matches!(ev, egui::Event::Key { key: egui::Key::Escape, pressed: true, repeat: false, .. }));
+        let in_view = |id: &String| self.world.card(id).is_some_and(|c| self.world.shows_card(c) && self.viewport().intersects(self.world.camera.rect_to_screen(c.rect, self.viewport())));
+        let back = self.world.replying_to.is_some() || self.world.keyboard_owner.as_ref().is_some_and(in_view);
+        escape && !typing_elsewhere && !self.world.reply_typing && self.world.focused.is_none() && back
     }
 
     fn run_shortcuts(&mut self, ctx: &egui::Context, events: &mut Vec<Event>) {
@@ -246,7 +262,7 @@ impl App {
         if give_back {
             events.push(Event::ReturnKeyboard);
         }
-        self.agent.poll(&mut events);
+        self.settle();
         self.cards.poll(&mut self.world, &mut events);
         self.changes.poll(&mut self.world, &mut events);
         self.tasks.poll(&mut self.world, &mut events);
@@ -258,6 +274,8 @@ impl App {
 
         // The rail first: it takes the whole height, on the left of everything else.
         self.rail_ui(ui, &mut events);
+        self.world.replying_to = self.queue.replies.open_card().map(String::from);
+        self.world.reply_typing = self.queue.replies.typing(&ctx);
 
         self.header_ui(ui, &mut events);
         // From the bottom up: the status bar, then the drawer.
@@ -294,14 +312,51 @@ impl App {
         self.notifications.ui(&ctx, &self.world, self.canvas.viewport(), &mut events);
         self.updates.dialogs(&ctx);
         self.shortcuts_help.ui(&ctx);
+        // A terminal asked for by hand gets the keyboard, even from a reply (its draft is kept); those
+        // that open by themselves (a worktree or a task ready) come from `dispatch`, or as tasks.
+        if events.iter().any(|ev| matches!(ev, Event::NewCard { .. })) {
+            self.queue.replies.close();
+            (self.world.replying_to, self.world.reply_typing) = (None, false);
+        }
         self.dispatch(events);
+        self.queue.replies.take_keyboard(&ctx);
 
         let (persistence, world) = (&mut self.persistence, &self.world);
-        self.updates.restart_when_ready(&ctx, || persistence.save_now(world));
+        if !self.cards.sending() {
+            self.updates.restart_when_ready(&ctx, || persistence.save_now(world));
+        }
+        self.hold_close(&ctx);
 
         self.persistence.tick(&self.world);
         if self.persistence.wants_repaint() {
             ctx.request_repaint_after(std::time::Duration::from_millis(300));
+        }
+    }
+
+    /// What the agent said, then the texts it did not answer for in time: in that order, however long
+    /// the app was not drawn.
+    fn settle(&mut self) {
+        let mut events = Vec::new();
+        self.agent.poll(&mut events);
+        self.dispatch(std::mem::take(&mut events));
+        self.cards.expire_sends(&mut events);
+        self.dispatch(events);
+    }
+
+    /// A text on its way when the window closes: the agent stops with the app, maybe between the
+    /// paste and its Enter. The window waits for the answer (`SEND_ANSWER_TIMEOUT` at most), then
+    /// closes, or stays to say that the text did not go through: closing it again closes it.
+    fn hold_close(&mut self, ctx: &egui::Context) {
+        if !self.cards.sending() {
+            if std::mem::take(&mut self.closing) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        } else if ctx.input(|i| i.viewport().close_requested()) {
+            self.closing = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            if ctx.input(|i| i.viewport().minimized) == Some(true) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            }
         }
     }
 
@@ -426,6 +481,8 @@ impl App {
                 eprintln!("event loop cut short at {ev:?}");
                 break;
             }
+            // Not sent after all: the window stays, to say so.
+            self.closing &= !matches!(&ev, Event::TextSendOutcome { outcome, .. } if *outcome != SendOutcome::Sent);
             let mut out = Vec::new();
             let w = &mut self.world;
             self.cards.handle(&ev, w, &mut out);
@@ -442,6 +499,7 @@ impl App {
             self.canvas.handle(&ev, w, &mut out);
             self.agent.handle(&ev, w, &mut out);
             self.notifications.handle(&ev, w, &mut out);
+            self.queue.handle(&ev, w);
             self.updates.handle(&ev);
             self.shortcuts_help.handle(&ev);
             queue.extend(out);
@@ -458,6 +516,14 @@ impl eframe::App for App {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         let typing = self.typing_elsewhere(ctx);
         self.route_input(&mut raw_input.events, typing);
+    }
+
+    /// Before each frame, and without one while the window is minimized or covered.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // An alert says whether the user is there. Without a frame, only `raw` is up to date.
+        self.world.window_focused = ctx.input(|i| i.raw.focused);
+        self.settle();
+        self.hold_close(ctx);
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {

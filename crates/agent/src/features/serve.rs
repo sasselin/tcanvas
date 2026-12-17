@@ -201,18 +201,22 @@ fn observe(row: &tmux::PaneRow, t: &mut Tracked, now: u64, mono: Instant, clock:
     let status = status::classify(&obs);
     let waiting_for = agent_hooks::waiting_for(row.agent.as_ref(), fg.as_ref()).filter(|_| status == TermStatus::WaitingInput);
 
+    let agent_session_id = agent_hooks::trusted(row.agent_session.as_ref(), agent_pid);
+    let message_to = agent_pid.filter(|_| waiting_for == Some(protocol::WaitingFor::Message)).map(|pid| agent_hooks::agent_key(row.pane_pid, pid, agent_session_id.as_deref()));
+
     let (prompt_mark, prompt_head) = agent_hooks::split_mark(row.prompts.as_deref());
     let (turn_mark, turn_head) = agent_hooks::split_mark(row.turns.as_deref());
     SessionInfo {
         session: row.session.clone(),
         status,
         waiting_for,
+        message_to,
         command: fg.map(|f| f.cmdline).filter(|_| status != TermStatus::Dead),
         cwd: Some(row.path.clone()).filter(|p| !p.is_empty()),
         last_exit: last.and_then(|l| l.exit),
         last_duration_secs: last.and_then(|l| l.secs),
         tail: t.tail.clone(),
-        agent_session_id: agent_hooks::trusted(row.agent_session.as_ref(), agent_pid),
+        agent_session_id,
         agent_transcript: agent_hooks::trusted(row.transcript.as_ref(), agent_pid),
         last_prompt: agent_hooks::trusted(row.prompt.as_ref(), agent_pid),
         agent_prompt_mark: prompt_mark,
@@ -309,10 +313,10 @@ fn spawn_stdin_reader(watcher: Sender<changes::Cmd>, sender: Sender<send_text::R
                         let _ = watcher.send(request);
                     }
                 }
-                Ok(AgentCmd::SendText { id, session, text, enter, limit_ms, only_if_ready }) => {
+                Ok(AgentCmd::SendText { id, session, text, enter, limit_ms, only_if_ready, agent, bracketed }) => {
                     // Measured from now, on this machine's monotonic clock.
                     let deadline = limit_ms.map(|ms| std::time::Instant::now() + Duration::from_millis(ms));
-                    let _ = sender.send(send_text::Request { id, session, text, enter, deadline, only_if_ready });
+                    let _ = sender.send(send_text::Request { id, session, text, enter, deadline, only_if_ready, agent, bracketed });
                 }
                 Ok(AgentCmd::WatchTasks { key, path }) => {
                     let _ = lists.send(tasks::Cmd::Watch { key, path });

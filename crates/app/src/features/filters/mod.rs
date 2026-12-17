@@ -388,6 +388,7 @@ mod tests {
             agent_prompt_head: None,
             agent_turn_head: None,
             waiting_for: None,
+            message_to: None,
         });
         a.name = Some("server".into());
         a.project = Some("api".into());
