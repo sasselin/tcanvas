@@ -408,8 +408,10 @@ impl Rail {
                     ui.add_space(DOT_OUT);
                     for n in shown {
                         let p = &world.projects[n];
-                        let marks = marks(world, p, now);
                         let open = world.space.as_ref() == Some(&p.id);
+                        let mut marks = marks(world, p, now);
+                        // Its terminals have no row of their own here to ring on.
+                        marks.calling |= open && world.members(&p.id).any(rings);
                         let resp = square(ui, p, n, open, marks);
                         if open && reveal {
                             resp.scroll_to_me(None);

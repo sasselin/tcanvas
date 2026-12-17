@@ -284,7 +284,9 @@ impl Queue {
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let (text, name) = if world.queue_hidden { (t().queue_show, t().queue_show_a11y) } else { (t().queue_hide, t().queue_hide_a11y) };
-                if header_button(ui, text, name, Shortcut::Queue, theme::TEXT_DIM).clicked() {
+                let toggle = header_button(ui, text, name, Shortcut::Queue, theme::TEXT_DIM);
+                if toggle.clicked() {
+                    toggle.surrender_focus();
                     events.push(Event::ToggleQueue);
                 }
                 ui.add_space(PAD);
@@ -401,7 +403,15 @@ fn entry_row(ui: &mut Ui, world: &World, entry: &QueueEntry, now: u64, events: &
     let height = if entry.kind == QueueKind::Waiting { WAITING_ROW_H } else { ROW_H };
     let (_, rect) = ui.allocate_space(vec2(ui.available_width(), height));
     let age = (t().waited)(now.saturating_sub(entry.since));
-    let resp = named(ui.interact(rect, Id::unique(("queue-row", &entry.key)), Sense::click()), &row_name(world, entry, &age));
+    let resp = ui.interact(rect, Id::unique(("queue-row", &entry.key)), Sense::click());
+    // Texts of a row are only made when something reads them: there may be hundreds of rows.
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, row_name(world, entry, &age)));
+    if chosen(ui, &resp) {
+        events.extend(go_to(entry));
+    }
+    if !ui.is_rect_visible(rect) && !resp.context_menu_opened() {
+        return;
+    }
     let review = review_of(world, entry);
     let small = FontId::proportional(13.0);
     // From the right: since when, then what it is. A review's word is the button that opens it.
@@ -421,7 +431,9 @@ fn entry_row(ui: &mut Ui, world: &World, entry: &QueueEntry, now: u64, events: &
         right -= word.size().x;
         if let Some(review) = &review {
             let button = Rect::from_min_max(pos2(right - 5.0, y - 11.0), pos2(right + word.size().x + 5.0, y + 11.0));
-            if review_button(ui, entry, button, usable).clicked() {
+            let resp = review_button(ui, entry, button, usable);
+            if resp.clicked() {
+                resp.surrender_focus();
                 events.push(review.clone());
             }
         }
@@ -430,9 +442,6 @@ fn entry_row(ui: &mut Ui, world: &World, entry: &QueueEntry, now: u64, events: &
     }
     let (font, color) = if entry.kind == QueueKind::Ready { (FontId::proportional(14.0), theme::TEXT_DIM) } else { (FontId::new(14.0, fonts::strong()), theme::TEXT) };
     title_and_project(ui, rect, right, (&label(world, entry), project_name(world, entry.project.as_deref())), font, color);
-    if chosen(ui, &resp) {
-        events.extend(go_to(entry));
-    }
     // A task's other ways: its terminal, its review.
     let terminal = entry.card.as_ref().filter(|_| matches!(entry.key, QueueKey::Task { .. }));
     if terminal.is_some() || review.is_some() {
@@ -454,7 +463,9 @@ fn entry_row(ui: &mut Ui, world: &World, entry: &QueueEntry, now: u64, events: &
     }
     // While its menu is open, the row says nothing more.
     if !resp.context_menu_opened() {
-        resp.on_hover_text(row_hint(world, entry, &age));
+        resp.on_hover_ui(|ui| {
+            ui.label(row_hint(world, entry, &age));
+        });
     }
 }
 
