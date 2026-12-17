@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.10](https://github.com/sasselin/tcanvas/compare/v0.1.9...v0.1.10) - 2026-12-17
+
+### Added
+
+- Resize the Changes panel's list and diff, and wrap long diff lines ([#70](https://github.com/sasselin/tcanvas/pull/70))
+- Link projects from inside a project and remove the "All" view ([#68](https://github.com/sasselin/tcanvas/pull/68))
+- Make the whole canvas the only view of an open group ([#66](https://github.com/sasselin/tcanvas/pull/66))
+- Remove the stalled status ([#64](https://github.com/sasselin/tcanvas/pull/64))
+
 ## [0.1.9](https://github.com/sasselin/tcanvas/compare/v0.1.8...v0.1.9) - 2026-12-11
 
 ### Added
