@@ -628,7 +628,8 @@ impl Changes {
             Target::File(path) => {
                 let file = set.and_then(|s| s.files.iter().find(|f| &f.path == path));
                 let place = if set.is_some_and(|s| s.git) { t().uncommitted } else { "" };
-                Head { path: Some(path.clone()), name: path.clone(), detail: place.into(), hint: path.clone(), lines: file.and_then(file_lines) }
+                let path = rows::shown(path);
+                Head { path: Some(path.clone()), name: path.clone(), detail: place.into(), hint: path, lines: file.and_then(file_lines) }
             }
             Target::Commit { sha, .. } => commit_head(sha, set.and_then(|s| s.commits.iter().find(|c| &c.sha == sha)), d.answer.as_ref(), d.path()),
         });
@@ -693,14 +694,15 @@ fn file_lines(f: &FileChange) -> Option<(u64, u64)> {
 /// its row in the list, which knows it before the agent has answered.
 fn commit_head(sha: &str, info: Option<&CommitInfo>, answer: Option<&Answer>, path: Option<&String>) -> Head {
     let commit = answer.and_then(|a| a.commit.as_ref());
-    let summary = info.map(|c| c.summary.as_str()).or(commit.and_then(|c| c.message.lines().next())).unwrap_or_default();
-    let author = commit.map(|c| c.author.as_str()).or(info.map(|c| c.author.as_str())).unwrap_or_default();
-    let detail = (t().commit_by)(&sha[..sha.len().min(7)], author, &info.map_or_else(|| commit.map(|c| c.date.clone()).unwrap_or_default(), |c| age_label(unix_now(), c.time)));
+    let summary = rows::shown(info.map(|c| c.summary.as_str()).or(commit.and_then(|c| c.message.lines().next())).unwrap_or_default());
+    let author = rows::shown(commit.map(|c| c.author.as_str()).or(info.map(|c| c.author.as_str())).unwrap_or_default());
+    let detail = (t().commit_by)(&sha[..sha.len().min(7)], &author, &info.map_or_else(|| commit.map(|c| c.date.clone()).unwrap_or_default(), |c| age_label(unix_now(), c.time)));
     let exact = commit.map(|c| format!("\n{}\n{}", c.author_line, c.date)).unwrap_or_default();
     let file = path.and_then(|p| answer?.files.iter().find(|f| &f.path == p));
-    let name = path.cloned().unwrap_or_else(|| summary.to_string());
+    let path = path.map(|p| rows::shown(p));
+    let name = path.clone().unwrap_or_else(|| summary.clone());
     let hint = if path.is_some() { format!("{name}\n{summary}{exact}") } else { format!("{name}{exact}") };
-    Head { path: path.cloned(), name, detail, hint, lines: file.and_then(file_lines) }
+    Head { path, name, detail, hint, lines: file.and_then(file_lines) }
 }
 
 /// The line above a diff: what it is about, then its `options` (text, hint, on), on a second line
@@ -835,6 +837,16 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn names_never_deceive_in_the_header_of_a_diff() {
+        crate::shell::i18n::set(crate::shell::i18n::Lang::En);
+        let info = CommitInfo { sha: "1".repeat(40), summary: "fix \u{202e}txt".into(), author: "Ann\u{200b}".into(), time: 0 };
+        let path = "src/a\nb\u{202e}.rs".to_string();
+        let head = commit_head(&info.sha, Some(&info), None, Some(&path));
+        assert_eq!(head.name, "src/a<U+000A>b<U+202E>.rs");
+        assert!(head.hint.contains("fix <U+202E>txt") && head.detail.contains("Ann<U+200B>"), "{} {}", head.hint, head.detail);
     }
 
     #[test]

@@ -1166,7 +1166,9 @@ fn an_agent_killed_during_the_fast_forward_is_never_said_to_have_applied_nothing
     // The agent writes git's pid down just after starting it: killed before that, it could not be told.
     let records = s.home().join(".local/share/tcanvas/merge/in-progress");
     until("git's pid on record", || {
-        std::fs::read_dir(&records).unwrap().flatten().any(|f| std::fs::read_to_string(f.path()).is_ok_and(|t| t.contains("\"git_pid\":") && !t.contains("\"git_pid\":null")))
+        // Not its temporary file, about to take its place.
+        let named = |f: &std::fs::DirEntry| !f.file_name().to_string_lossy().starts_with('.');
+        std::fs::read_dir(&records).unwrap().flatten().filter(named).any(|f| std::fs::read_to_string(f.path()).is_ok_and(|t| t.contains("\"git_pid\":") && !t.contains("\"git_pid\":null")))
     });
     agent.child.kill().unwrap();
     let _ = agent.child.wait();

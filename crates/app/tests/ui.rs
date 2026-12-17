@@ -5586,7 +5586,7 @@ fn a_binary_says_so() {
     answer_commit(&mut h, &sha, "aaa bbb", "New logo", patch, false);
     assert!(h.query_by_label("Nouveau fichier.").is_some() && h.query_by_label(said).is_some() && h.query_by_label("bin").is_none());
     for (file, text) in [
-        ("new.rs", "Renommé, avant old.rs, rien d'autre n'a changé."),
+        ("new.rs", "Renommé (avant : old.rs), rien d'autre n'a changé."),
         ("run.sh", "Permissions changées de 100644 à 100755."),
         ("both.rs", "Ce merge a résolu des conflits dans ce fichier. Il est comparé aux deux branches à la fois ; les numéros de ligne sont ceux du résultat."),
     ] {
