@@ -249,7 +249,9 @@ impl Projects {
             Some(path) => format!("{path}\n{}", t().folder_linked_hint),
             None => t().folder_unlinked_hint.to_string(),
         };
-        if button.on_hover_text(hint).clicked() {
+        let button = button.on_hover_text(hint);
+        if button.clicked() {
+            button.surrender_focus();
             self.open_picker(world, &p.id, events);
         }
     }
@@ -282,7 +284,10 @@ impl Projects {
             let galley = widgets::line(ui, t().new_terminal_button, terminal_font(), theme::ON_ACCENT, text + 1.0);
             widgets::text_at(ui, main.min.x + MENU_PAD + MENU_ICON + PLUS_GAP, main.center().y, galley);
         }
-        if add.on_hover_text(t().new_terminal_hint).clicked() {
+        let add = add.on_hover_text(t().new_terminal_hint);
+        if add.clicked() {
+            // Reached with Tab and Enter: the keyboard goes to the new terminal.
+            add.surrender_focus();
             events.push(Event::NewCard { at: None, project: None, command: None, setup: None, cwd: None });
         }
         let Some(p) = project else { return };

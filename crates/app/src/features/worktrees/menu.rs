@@ -150,7 +150,9 @@ impl Worktrees {
         let button = button.on_hover_text(hint);
 
         let (mut open_create, mut open_cleanup) = (false, false);
-        widgets::menu(&button, menu_width(ui, list), false, |ui| {
+        // Measured only for an open menu.
+        let width = if egui::Popup::is_any_open(ui.ctx()) || button.clicked() { menu_width(ui, list) } else { MENU_W };
+        widgets::menu(&button, width, false, |ui| {
             widgets::menu_title(ui, t().worktrees_menu, 5.0, 6.0).on_hover_text(list.repo.as_deref().unwrap_or_default());
             let shown = in_panel(list, world).map(|w| &w.path);
             let room = (ui.ctx().content_rect().height() - AROUND_LIST).max(LINE_H * 3.0);

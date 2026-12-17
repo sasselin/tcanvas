@@ -882,7 +882,7 @@ fn folder() {
     demo_canvas(&mut h);
     ctrl_shift(&h, Key::Num6);
     steps(&mut h, 45);
-    h.get_by_label("Folder of group mobile-app").click();
+    h.get_by_label("Folder of project mobile-app").click();
     steps(&mut h, 2);
     // The agent's answer: the WSL folders, git repositories marked.
     let answer = |h: &mut Harness<'_, App>, shown: &str, parent: &str, git: bool, dirs: &[(&str, bool)]| {
@@ -1416,7 +1416,7 @@ fn mockup() {
     save(&mut h, "mockup-branch-menu");
     h.key_press(Key::Escape);
     steps(&mut h, 4);
-    h.get_by_label("Terminal templates of group api").click();
+    h.get_by_label("Commands of project api").click();
     steps(&mut h, 4);
     h.event(egui::Event::PointerGone);
     save(&mut h, "mockup-terminal-menu");
