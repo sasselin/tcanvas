@@ -147,6 +147,41 @@ fn lists_git_changes_and_serves_diffs() {
     let _ = std::fs::remove_dir_all(&repo);
 }
 
+/// The user's settings never change how paths are written: always `a/` and `b/`, never escaped.
+#[test]
+fn unusual_git_settings_do_not_change_the_paths() {
+    if !has_git() {
+        eprintln!("git missing: test skipped");
+        return;
+    }
+    let repo = temp_dir("settings");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    for (name, value) in [("diff.noprefix", "true"), ("diff.mnemonicPrefix", "true"), ("core.quotepath", "on")] {
+        git(&repo, &["config", name, value]);
+    }
+    let (old, new) = ("\u{e9}t\u{e9} 1.txt", "caf\u{e9}.txt");
+    std::fs::write(repo.join(old), "one\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "init"]);
+    std::fs::write(repo.join(old), "two\n").unwrap();
+    std::fs::write(repo.join(new), "espresso\n").unwrap();
+
+    let mut agent = Agent::spawn();
+    agent.send(&AgentCmd::Watch { key: "s".into(), path: repo.display().to_string() });
+    let set = agent.wait_changes("s", "two changes", |s| s.files.len() == 2);
+    let sha = set.commits[0].sha.clone();
+    agent.send(&AgentCmd::ShowCommit { key: "s".into(), sha: sha.clone() });
+    for file in [old, new] {
+        agent.send(&AgentCmd::Diff { key: "s".into(), file: file.into() });
+    }
+    // The commit, the modified file, the untracked one.
+    for (asked, name) in [(sha.as_str(), old), (old, old), (new, new)] {
+        let AgentEvent::Diff { text, .. } = agent.wait_for(asked, |ev| matches!(ev, AgentEvent::Diff { file, .. } if file == asked)) else { unreachable!() };
+        assert!(text.contains(&format!("diff --git a/{name} b/{name}\n")) && text.contains(&format!("\n+++ b/{name}")), "{text}");
+    }
+    let _ = std::fs::remove_dir_all(&repo);
+}
+
 #[test]
 fn plain_folder_lists_recent_files_and_missing_folder_errors() {
     let dir = temp_dir("plain");

@@ -31,7 +31,7 @@ use std::time::Duration;
 
 use protocol::{AgentCmd, AgentEvent, BaseKind, ChangeKind, CommitInfo, FileChange, Problem, ReviewFiles, ReviewScope, ReviewState, ReviewSummary};
 
-use super::changes::{self, EMPTY_TREE, FIELD, MAX_DIFF};
+use super::changes::{self, DIFF_CONFIG, EMPTY_TREE, FIELD, MAX_DIFF};
 use super::worktrees;
 
 /// Files listed per scope, at most.
@@ -550,7 +550,7 @@ fn diff(dir: &Path, scope: &ReviewScope, path: Option<&str>, old_path: Option<&s
             args
         }
     };
-    let (text, truncated) = read_bounded(dir, &args, MAX_DIFF)?;
+    let (text, truncated) = read_bounded(dir, &[os(&DIFF_CONFIG), args].concat(), MAX_DIFF)?;
     if text.is_empty() {
         return Err(Problem::NoDiff);
     }

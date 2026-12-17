@@ -432,6 +432,36 @@ fn names_that_are_not_utf8_keep_their_diff() {
     assert!(problem.is_none() && text.contains("+green"), "{problem:?} {text}");
 }
 
+/// The user's settings never change how a review writes paths: always `a/` and `b/`, never escaped.
+#[test]
+fn unusual_git_settings_do_not_change_the_paths() {
+    if !has_git() {
+        eprintln!("git missing: test skipped");
+        return;
+    }
+    let tmp = TempDir::new("review-settings");
+    let (shop, feat) = shop(&tmp.0);
+    for (name, value) in [("diff.noprefix", "true"), ("diff.mnemonicPrefix", "true"), ("core.quotepath", "on")] {
+        git(&shop, &["config", name, value]);
+    }
+    let (kept, fresh) = ("\u{e9}t\u{e9} 1.txt", "caf\u{e9}.txt");
+    std::fs::write(feat.join(kept), "one\n").unwrap();
+    commit_all(&feat, "an accent");
+    std::fs::write(feat.join(kept), "two\n").unwrap();
+    std::fs::write(feat.join(fresh), "espresso\n").unwrap();
+    let mut agent = Agent::spawn();
+    agent.watch("shop", &shop);
+    let s = agent.summary(&feat, None);
+    let branch = ReviewScope::Branch { merge_base: s.merge_base.clone().unwrap(), head: s.head.clone() };
+    let commit = ReviewScope::Commit { sha: s.head.clone() };
+    for (scope, path, name) in
+        [(branch, Some(kept), kept), (commit, None, kept), (ReviewScope::Uncommitted, None, kept), (ReviewScope::Uncommitted, Some(kept), kept), (ReviewScope::Uncommitted, Some(fresh), fresh)]
+    {
+        let (text, _) = agent.diff(&feat, scope, path, None).unwrap();
+        assert!(text.contains(&format!("diff --git a/{name} b/{name}\n")) && text.contains(&format!("\n+++ b/{name}")), "{text}");
+    }
+}
+
 /// A symbolic link to a pipe never blocks anything, and a link out of the worktree is never read.
 #[test]
 fn links_to_pipes_and_outside_files_are_never_read() {
