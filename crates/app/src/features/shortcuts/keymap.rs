@@ -12,7 +12,7 @@ pub enum Shortcut {
     NewCard,
     Search,
     FitAll,
-    /// Project #1 to #9 (order of the top bar).
+    /// Project #1 to #9 (order of the list).
     Project(usize),
     CloseCard,
     /// The "Keyboard shortcuts" window.
@@ -215,9 +215,10 @@ pub fn sections() -> Vec<Section> {
                 row(vec![Combo::plain(Input::Click)], tx.key_link),
                 row(vec![Combo::plain(Input::Click)], tx.key_open_linked),
                 row(vec![Combo::plain(Input::RightClick)], tx.key_unlink),
-                row(vec![Combo::plain(Input::Click)], tx.key_open_chip),
-                row(vec![Combo::plain(Input::Drag)], tx.key_reorder_chips),
-                row(vec![Combo::plain(Input::RightClick)], tx.key_sort_chips),
+                row(vec![Combo::plain(Input::Click)], tx.key_open_row),
+                row(vec![Combo::plain(Input::Drag)], tx.key_move_row),
+                row(vec![Combo::plain(Input::RightClick)], tx.key_row_menu),
+                row(vec![Combo::plain(Input::Click)], tx.key_open_rail_terminal),
             ],
         },
         Section {
@@ -254,8 +255,10 @@ mod tests {
             ("right-click", "Linked project: menu, to remove a direct link"),
             ("double-click", "Project label: rename"),
             ("right-click", "Project label: project menu"),
-            ("click", "Project in the top bar: open it"),
-            ("right-click", "Project in the top bar: sort them by name"),
+            ("click", "Project in the left rail: open it, again to frame it"),
+            ("drag", "Project in the left rail: move it"),
+            ("right-click", "Project in the left rail: its menu, or sort them all by name"),
+            ("click", "Terminal in the left rail: go to it"),
             ("drag", "Changes panel, line between the list and the diff: resize them"),
             ("double-click", "Changes panel, line between the list and the diff: default size"),
             ("right-click", "Task: its menu"),

@@ -274,7 +274,7 @@ pub enum Event {
     RenameProject(ProjectId, String),
     SetProjectCwd(ProjectId, Option<String>),
     SetProjectColor(ProjectId, [u8; 3]),
-    /// Moves a group to this position in the top bar order (and its Ctrl+Shift+<n> shortcut).
+    /// Moves a group to this position in the list (and its Ctrl+Shift+<n> shortcut).
     MoveProject(ProjectId, usize),
     /// Sorts the groups by name (A to Z, ignoring case), once: they can still be dragged after.
     SortProjects,
@@ -293,6 +293,8 @@ pub enum Event {
     AddWire(ProjectId, ProjectId),
     RemoveWire(ProjectId, ProjectId),
     Agent(AgentEvent),
+    /// Collapses or expands the rail on the left.
+    ToggleRail,
     /// Opens or closes the "Changes" panel.
     ToggleChanges,
     /// Sets the share of the "Changes" panel's height its list takes (`None`: the default).

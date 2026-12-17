@@ -1,32 +1,24 @@
 //! Spaces: each project is a separate canvas, and one of them is always open. Closing it goes
-//! back to the last one visited. The group chips of the top bar can be dragged to reorder them,
-//! or sorted by name from their right-click menu (the order is saved).
+//! back to the last one visited. They are listed in the rail on the left (`rail`), where they can
+//! be dragged to reorder them, or sorted by name from their right-click menu (the order is saved).
 
-use egui::scroll_area::{ScrollBarVisibility, ScrollSource};
-use egui::{Align, Atoms, Button, Color32, CursorIcon, Layout, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, Ui, Vec2};
+pub mod rail;
+
+use egui::{Pos2, Rect, Vec2};
 
 use crate::features::canvas::{FIT_MARGIN, FIT_MAX_ZOOM};
 use crate::shell::event::Event;
-use crate::shell::i18n::t;
-use crate::shell::icons::{self, Icon};
-use crate::shell::theme;
-use crate::shell::widgets;
 use crate::shell::world::{Camera, Project, ProjectId, World};
 
-/// Files modified more recently than this: the group is "writing".
-const WRITING_SECS: u64 = 30;
 /// Fallback view until the canvas has been measured (first frame).
 const FALLBACK_VIEWPORT: Vec2 = Vec2::new(1280.0, 800.0);
 
 #[derive(Default)]
 pub struct Spaces {
     viewport: Option<Rect>,
-    /// The space whose chip was last scrolled into view.
-    revealed: Option<ProjectId>,
+    pub rail: rail::Rail,
     /// Spaces left so far, the last one at the end (each one once).
     visited: Vec<ProjectId>,
-    /// Group chips out of view at the last frame (they fill the menu after them).
-    hidden: usize,
 }
 
 /// Everything the open space shows.
@@ -36,7 +28,7 @@ pub fn space_bounds(world: &World) -> Option<Rect> {
 }
 
 /// The space to open when `closed` (still in the list) goes: the last visited one that exists,
-/// otherwise its right neighbor in the top bar, otherwise the left one.
+/// otherwise the next one in the list, otherwise the one before.
 pub fn after_closing(projects: &[Project], visited: &[ProjectId], closed: &str) -> Option<ProjectId> {
     let exists = |id: &&ProjectId| *id != closed && projects.iter().any(|p| &p.id == *id);
     if let Some(id) = visited.iter().rev().find(exists) {
@@ -46,10 +38,10 @@ pub fn after_closing(projects: &[Project], visited: &[ProjectId], closed: &str) 
     projects.get(at + 1).or_else(|| projects.get(at.checked_sub(1)?)).map(|p| p.id.clone())
 }
 
-/// Insertion index for a chip dropped at `pointer_x`, given the chips' horizontal centers
-/// (left to right): the number of chips whose center is left of the pointer.
-pub fn drop_index(centers_x: &[f32], pointer_x: f32) -> usize {
-    centers_x.iter().filter(|&&c| c < pointer_x).count()
+/// Insertion index for a row dropped at height `pointer`, given the rows' vertical centers (top to
+/// bottom): the number of rows whose center is above the pointer.
+pub fn drop_index(centers: &[f32], pointer: f32) -> usize {
+    centers.iter().filter(|&&c| c < pointer).count()
 }
 
 /// Moves the project `id` so that it lands at insertion index `to` (an index in the list
@@ -104,56 +96,6 @@ pub fn enter(world: &mut World, target: &str, vp: Rect) -> bool {
     true
 }
 
-/// Activity marks shown next to a group name (never on the open group).
-#[derive(Clone, Copy, Default)]
-struct Marks {
-    writing: bool,
-    calling: bool,
-}
-
-/// What a group's chip shows: its color, its name, then its marks (a pencil: files just modified,
-/// a bell: a terminal asking for attention).
-fn chip_content(p: &Project, marks: Marks) -> Atoms<'static> {
-    let mut atoms = Atoms::new((widgets::project_atom(p.color), RichText::new(&p.name).color(theme::TEXT)));
-    if marks.writing {
-        atoms.push_right(icons::atom(Icon::Edit, widgets::ICON, Some(theme::TEXT_DIM)));
-    }
-    if marks.calling {
-        atoms.push_right(icons::atom(Icon::Bell, widgets::ICON, Some(theme::WARNING)));
-    }
-    atoms
-}
-
-/// The accessibility name of a group's chip: what it opens, then what its marks say.
-fn chip_name(name: &str, marks: Marks) -> String {
-    let marks = [marks.writing.then_some(t().project_writing), marks.calling.then_some(t().project_calling)];
-    std::iter::once((t().open_project_a11y)(name)).chain(marks.into_iter().flatten().map(String::from)).collect::<Vec<_>>().join(", ")
-}
-
-/// While a chip is dragged: highlights it and shows where it would land; on release, moves it.
-fn drag_ui(ui: &Ui, world: &World, chips: &[Rect], n: usize, released: bool, events: &mut Vec<Event>) {
-    let pointer = ui.ctx().pointer_latest_pos();
-    let centers: Vec<f32> = chips.iter().map(|r| r.center().x).collect();
-    let at = pointer.map(|p| drop_index(&centers, p.x));
-    let id = &world.projects[n].id;
-    if released {
-        if let Some(at) = at {
-            events.push(Event::MoveProject(id.clone(), at));
-        }
-        return;
-    }
-    ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
-    let painter = ui.painter();
-    painter.rect_filled(chips[n], 4.0, theme::rgb(world.projects[n].color).gamma_multiply(0.25));
-    if let Some(at) = at.filter(|&at| at != n && at != n + 1) {
-        let x = match chips.get(at) {
-            Some(r) => r.min.x - ui.spacing().item_spacing.x / 2.0,
-            None => chips[chips.len() - 1].max.x + ui.spacing().item_spacing.x / 2.0,
-        };
-        painter.vline(x, chips[n].y_range(), Stroke::new(2.0, theme::rgb(world.projects[n].color)));
-    }
-}
-
 impl Spaces {
     fn viewport(&self) -> Rect {
         self.viewport.filter(|r| r.is_positive()).unwrap_or(Rect::from_min_size(Pos2::ZERO, FALLBACK_VIEWPORT))
@@ -171,106 +113,12 @@ impl Spaces {
     /// Every frame, once the canvas is measured: as soon as there is a project, one is open (a
     /// layout saved without any, a first terminal, sessions found without a card).
     pub fn keep_open(&mut self, world: &mut World, vp: Rect) {
+        self.viewport = Some(vp);
         if world.open_group().is_none()
             && let Some(first) = world.projects.first().map(|p| p.id.clone())
         {
             enter(world, &first, vp);
         }
-    }
-
-    /// Top bar: one chip per project. Only one is active. The chips
-    /// take the width left over: they scroll sideways (mouse wheel) when they do not fit, the
-    /// active one is scrolled into view when the space changes, and a menu after them lists them all.
-    pub fn ui(&mut self, ui: &mut Ui, world: &World, vp: Rect, events: &mut Vec<Event>) {
-        self.viewport = Some(vp);
-        if world.projects.is_empty() {
-            return;
-        }
-        let now = crate::shell::world::unix_now();
-        if world.file_activity.values().any(|&t| now.saturating_sub(t) < WRITING_SECS) {
-            ui.ctx().request_repaint_after(std::time::Duration::from_secs(2));
-        }
-        let marks: Vec<Marks> = world
-            .projects
-            .iter()
-            .map(|p| {
-                let on = world.space.as_ref() == Some(&p.id);
-                Marks {
-                    // A pencil flags files just modified in another group's folder.
-                    writing: !on && world.file_activity.get(&p.id).is_some_and(|&t| now.saturating_sub(t) < WRITING_SECS),
-                    // A bell flags a terminal asking for attention in another space.
-                    calling: !on && world.members(&p.id).any(|c| c.attention),
-                }
-            })
-            .collect();
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.separator();
-            if self.hidden > 0 {
-                self.menu_ui(ui, world, &marks, events);
-            }
-            ui.with_layout(Layout::left_to_right(Align::Center), |ui| self.chips_ui(ui, world, &marks, events));
-        });
-    }
-
-    /// The group chips, in a horizontal scroll area filling the available width.
-    fn chips_ui(&mut self, ui: &mut Ui, world: &World, marks: &[Marks], events: &mut Vec<Event>) {
-        let reveal = self.revealed != world.space;
-        self.revealed.clone_from(&world.space);
-        // The vertical wheel scrolls the chips: no Shift needed.
-        ui.style_mut().always_scroll_the_only_direction = true;
-        let out = ScrollArea::horizontal().id_salt("space-chips").scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden).scroll_source(ScrollSource::MOUSE_WHEEL).show(ui, |ui| {
-            // Group chips: click opens the space, drag (or hold then move) reorders them.
-            let mut chips = Vec::with_capacity(world.projects.len());
-            let mut dragged = None;
-            for (n, p) in world.projects.iter().enumerate() {
-                let on = world.space.as_ref() == Some(&p.id);
-                let chip = Button::selectable(on, chip_content(p, marks[n])).fill(if on { theme::SURFACE_HI } else { Color32::TRANSPARENT }).sense(Sense::click_and_drag());
-                let hint = if n < 9 { (t().open_project_shortcut)(n + 1) } else { t().open_project.into() };
-                // Id from the project, not the label: the drag survives the marks changing.
-                let resp = widgets::named(ui.push_id(("space-chip", &p.id), |ui| ui.add(chip)).inner, &chip_name(&p.name, marks[n]));
-                if on && reveal {
-                    resp.scroll_to_me(None);
-                }
-                if resp.dragged() || resp.drag_stopped() {
-                    dragged = Some((n, resp.drag_stopped()));
-                }
-                let resp = if resp.dragged() { resp } else { resp.on_hover_text(hint) };
-                if resp.clicked() {
-                    events.push(Event::EnterSpace(p.id.clone()));
-                }
-                resp.context_menu(|ui| {
-                    if ui.add_enabled(!is_sorted_by_name(&world.projects), Button::new(t().sort_projects)).clicked() {
-                        events.push(Event::SortProjects);
-                        ui.close();
-                    }
-                });
-                chips.push(resp.rect);
-            }
-            if let Some((n, released)) = dragged {
-                drag_ui(ui, world, &chips, n, released, events);
-            }
-            chips
-        });
-        let visible = out.inner_rect.expand(0.5);
-        let hidden = out.inner.iter().filter(|r| !visible.contains_rect(**r)).count();
-        if hidden != self.hidden {
-            self.hidden = hidden;
-            ui.ctx().request_repaint();
-        }
-    }
-
-    /// How many chips are out of view: a menu listing every group, the current one checked.
-    fn menu_ui(&mut self, ui: &mut Ui, world: &World, marks: &[Marks], events: &mut Vec<Event>) {
-        let resp = ui.menu_button((icons::atom(Icon::Down, widgets::ICON, None), self.hidden.to_string()), |ui| {
-            for (n, p) in world.projects.iter().enumerate() {
-                let on = world.space.as_ref() == Some(&p.id);
-                if ui.add(Button::selectable(on, chip_content(p, marks[n]))).clicked() {
-                    events.push(Event::EnterSpace(p.id.clone()));
-                    ui.close();
-                }
-            }
-        });
-        widgets::named(resp.response, &(t().hidden_projects_a11y)(self.hidden)).on_hover_text(t().all_groups_menu_hint);
     }
 
     pub fn handle(&mut self, ev: &Event, world: &mut World, out: &mut Vec<Event>) {
@@ -307,6 +155,7 @@ impl Spaces {
                     world.touch();
                 }
             }
+            Event::ToggleRail => self.rail.toggle(world),
             // The group is still in the list: its neighbors are known (see `App::dispatch`).
             Event::RemoveProject(id) => {
                 if world.space.as_ref() == Some(id) {
@@ -328,7 +177,6 @@ impl Spaces {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shell::i18n;
     use crate::shell::world::{Card, Project};
     use egui::pos2;
 
@@ -419,18 +267,7 @@ mod tests {
     }
 
     #[test]
-    fn a_chip_says_and_shows_the_activity_marks() {
-        i18n::set(i18n::Lang::Fr);
-        assert_eq!(chip_name("api", Marks::default()), "Ouvrir le projet api");
-        assert_eq!(chip_name("api", Marks { writing: true, calling: true }), "Ouvrir le projet api, fichiers en cours d'écriture, demande l'attention");
-        i18n::set(i18n::Lang::En);
-        assert_eq!(chip_name("api", Marks { writing: false, calling: true }), "Open project api, needs attention");
-        let shown = |marks| chip_content(&world().projects[0], marks).iter_kinds().count();
-        assert_eq!([shown(Marks::default()), shown(Marks { writing: true, calling: false }), shown(Marks { writing: true, calling: true })], [2, 3, 4]);
-    }
-
-    #[test]
-    fn drop_index_counts_the_chips_left_of_the_pointer() {
+    fn drop_index_counts_the_rows_above_the_pointer() {
         let centers = [10.0, 50.0, 90.0];
         assert_eq!(drop_index(&centers, 0.0), 0, "before the first");
         assert_eq!(drop_index(&centers, 30.0), 1, "between the first two");
@@ -440,7 +277,7 @@ mod tests {
     }
 
     #[test]
-    fn moving_a_project_reorders_the_chips_and_is_saved() {
+    fn moving_a_project_reorders_the_list_and_is_saved() {
         let mut w = world();
         w.projects.push(Project {
             id: "db".into(),
@@ -457,10 +294,10 @@ mod tests {
         let mut s = Spaces::default();
         let rev = w.revision;
         handle(&mut s, &mut w, Event::MoveProject("api".into(), 3));
-        assert_eq!(order(&w), ["web", "db", "api"], "to the right: after the last");
+        assert_eq!(order(&w), ["web", "db", "api"], "down: after the last");
         assert!(w.revision > rev);
         handle(&mut s, &mut w, Event::MoveProject("api".into(), 0));
-        assert_eq!(order(&w), ["api", "web", "db"], "to the left: first");
+        assert_eq!(order(&w), ["api", "web", "db"], "up: first");
         handle(&mut s, &mut w, Event::MoveProject("db".into(), 1));
         assert_eq!(order(&w), ["api", "db", "web"], "between two");
     }
@@ -576,8 +413,8 @@ mod tests {
         let mut w = world();
         w.new_project("db".into());
         let db = w.projects[2].id.clone();
-        assert_eq!(after_closing(&w.projects, &[], "api").as_deref(), Some("web"), "on the right");
-        assert_eq!(after_closing(&w.projects, &[], &db).as_deref(), Some("web"), "last: on the left");
+        assert_eq!(after_closing(&w.projects, &[], "api").as_deref(), Some("web"), "the next one");
+        assert_eq!(after_closing(&w.projects, &[], &db).as_deref(), Some("web"), "last: the one before");
         assert_eq!(after_closing(&w.projects, &["gone".into(), "web".into()], "web").as_deref(), Some(db.as_str()), "neither a closed one nor itself");
         assert_eq!(after_closing(&w.projects[..1], &[], "api"), None);
     }

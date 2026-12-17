@@ -17,7 +17,7 @@
 //! and the oldest cause has held something up the longest. A card row's age is how long this run
 //! has seen its cause; a task row's is the task's own last change (`Task::updated`), so it
 //! survives restarts and lists arriving empty for a moment. Ready tasks go by priority (urgent
-//! first), then by group (top bar order), then by their list's manual order.
+//! first), then by group (the order of the rail), then by their list's manual order.
 //!
 //! A card linked to a task in review is shown once, as the task's row (its card attached, its
 //! alert, if any, shown on that row). A waiting card started for a task names it. Groups of one

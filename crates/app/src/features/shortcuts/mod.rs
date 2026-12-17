@@ -1,10 +1,11 @@
 //! "Keyboard shortcuts" window: every shortcut and mouse gesture, read-only. Opened from the
-//! keyboard button of the top bar, Ctrl+Shift+K, or the "Go to" palette.
+//! keyboard button at the bottom of the rail, Ctrl+Shift+K, or the "Go to" palette.
 
 pub mod keymap;
 
 use egui::{Grid, Id, Modal, RichText, ScrollArea};
 
+use crate::features::spaces::rail;
 use crate::shell::event::Event;
 use crate::shell::fonts;
 use crate::shell::i18n::t;
@@ -32,9 +33,10 @@ impl Shortcuts {
         }
     }
 
-    pub fn toolbar_ui(&mut self, ui: &mut egui::Ui) {
+    /// The button at the bottom of the rail.
+    pub fn rail_ui(&mut self, ui: &mut egui::Ui) {
         let hint = format!("{} · {}", t().shortcuts_title, keymap::help_combo().format());
-        if widgets::icon_button(ui, Icon::Keyboard, t().shortcuts_button, false).on_hover_text(hint).clicked() {
+        if rail::button(ui, Icon::Keyboard, t().shortcuts_button, false, egui::Vec2::splat(32.0)).on_hover_text(hint).clicked() {
             self.open();
         }
     }

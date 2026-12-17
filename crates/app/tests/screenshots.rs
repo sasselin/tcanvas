@@ -461,6 +461,9 @@ fn changes() {
     steps(&mut h, 45);
     h.get_by_label("Changes (4)").click();
     steps(&mut h, 3);
+    // The whole project, in the room the panel leaves.
+    ctrl_shift(&h, Key::Num0);
+    steps(&mut h, 45);
     h.event(egui::Event::PointerGone);
     let diff = "@@ -12,9 +12,13 @@ use crate::middleware::RateLimit;\n pub fn router(state: AppState) -> Router {\n+    let limit = RateLimit::per_minute(10);\n     Router::new()\n         .route(\"/health\", get(health))\n-        .route(\"/login\", post(login))\n+        .route(\"/login\", post(login).layer(limit))\n         .route(\"/logout\", post(logout))\n-        .with_state(state)\n+        .with_state(state.clone())\n+        .layer(TraceLayer::new_for_http())\n }\n";
     h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Diff { key: "p-shop-api".into(), file: "src/routes/auth.rs".into(), text: diff.into(), truncated: false, problem: None })]);
@@ -578,6 +581,8 @@ fn review() {
     steps(&mut h, 3);
     assert!(h.query_by_label("All commits (3)").is_some() && h.query_by_label("5 files changed").is_some(), "the branch's commits and files");
     assert!(h.query_by_label("Merge…").is_some(), "the branch can be merged from its review");
+    ctrl_shift(&h, Key::Num0);
+    steps(&mut h, 45);
     h.event(egui::Event::PointerGone);
     save(&mut h, "review");
 }
@@ -848,7 +853,7 @@ fn update() {
         }
     };
     h.state().updates.offer(vec![
-        make("1.5.0", "### Added\n\n- Update button in the toolbar, with the release notes before updating\n- Search inside a terminal's scrollback\n\n### Fixed\n\n- Wires no longer flicker while a group is dragged"),
+        make("1.5.0", "### Added\n\n- Update button in the rail, with the release notes before updating\n- Search inside a terminal's scrollback\n\n### Fixed\n\n- Wires no longer flicker while a group is dragged"),
         make("1.4.3", "### Fixed\n\n- Paste with right-click keeps line breaks in bracketed paste mode"),
     ]);
     steps(&mut h, 3);
@@ -1356,19 +1361,28 @@ fn mockup_canvas(name: &str) -> Harness<'static, App> {
         Event::EnterSpace("p-api".into()),
         Event::FocusCard("m0".into()),
     ]);
+    // Two other projects with changes: only the open one's are shown.
+    h.state_mut().world.change_counts.extend([("p-web".to_string(), 2), ("p-infra".to_string(), 1)]);
     steps(&mut h, 45);
     assert!(h.query_by_label("Your turn (5)").is_some(), "three terminals waiting, a review, a failed build");
     h
 }
 
 /// The mockups' content in the app as it is now, to compare with them (not in the README, nor in
-/// git): the workspace, then its changes and its tasks.
+/// git): the workspace, the same with the rail collapsed, then its changes and its tasks.
 #[test]
 #[ignore = "renders the app next to its mockups; run ./scripts/screenshots.sh mockup"]
 fn mockup() {
     let mut h = mockup_canvas("mockup");
     h.event(egui::Event::PointerGone);
     save(&mut h, "mockup-workspace");
+
+    h.get_by_label("Collapse the rail").click();
+    steps(&mut h, 4);
+    h.event(egui::Event::PointerGone);
+    save(&mut h, "mockup-rail-collapsed");
+    h.get_by_label("Expand the rail").click();
+    steps(&mut h, 4);
 
     h.get_by_label("Changes (4)").click();
     steps(&mut h, 4);

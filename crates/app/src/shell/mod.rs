@@ -27,7 +27,7 @@ use crate::features::projects::Projects;
 use crate::features::queue::Queue;
 use crate::features::shortcuts::Shortcuts;
 use crate::features::shortcuts::keymap::{Shortcut, shortcut_of};
-use crate::features::spaces::Spaces;
+use crate::features::spaces::{Spaces, rail};
 use crate::features::tasks::Tasks;
 use crate::features::terminal_card::{Launcher, TerminalCards};
 use crate::features::updates::Updates;
@@ -35,7 +35,7 @@ use crate::features::wires::Wires;
 use crate::features::worktrees::Worktrees;
 use event::Event;
 use i18n::t;
-use world::{Card, World};
+use world::{Card, Project, World};
 
 pub struct Config {
     pub launcher: Launcher,
@@ -71,7 +71,7 @@ pub struct App {
     persistence: Persistence,
     pub updates: Updates,
     shortcuts: Vec<Shortcut>,
-    /// Shown in the toolbar: `version::current()`, pinned by the screenshot scenes so the README
+    /// Shown in the rail: `version::current()`, pinned by the screenshot scenes so the README
     /// images don't change on every release.
     pub version: &'static str,
 }
@@ -108,7 +108,7 @@ impl App {
         }
     }
 
-    /// Canvas area on screen (below the toolbar).
+    /// Canvas area on screen (below the toolbar, right of the rail).
     pub fn viewport(&self) -> egui::Rect {
         self.canvas.viewport()
     }
@@ -144,6 +144,8 @@ impl App {
 
     fn typing_elsewhere(&self, ctx: &egui::Context) -> bool {
         ctx.memory(|m| m.focused().is_some())
+            // A menu is open: Escape closes it, it does not interrupt what runs in the terminal.
+            || egui::Popup::is_any_open(ctx)
             || self.jump.is_open()
             || self.queue.is_open()
             || self.shortcuts_help.is_open()
@@ -240,16 +242,15 @@ impl App {
         self.queue.poll(&mut self.world);
         self.updates.poll(&mut events);
 
-        // Two fixed rows: actions and projects, then search and filters. No centered
-        // layout or automatic wrapping: the bar keeps its height no matter what (group chips
-        // that do not fit scroll sideways, and a menu lists them all).
+        // The rail first: it takes the whole height, on the left of everything else.
+        self.rail_ui(ui, &mut events);
+
+        // Two fixed rows: actions, then search and filters. No centered layout or automatic
+        // wrapping: the bar keeps its height no matter what.
         Panel::top("toolbar").resizable(false).show(ui, |ui| {
             ui.add_space(2.0);
             ui.horizontal(|ui| {
-                // Right side first: the group chips then get only the width left over.
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    self.updates.toolbar_ui(ui, self.version);
-                    self.shortcuts_help.toolbar_ui(ui);
                     self.agent.status_ui(ui);
                     self.changes.toolbar_ui(ui, &self.world, &mut events);
                     self.tasks.toolbar_ui(ui, &self.world, &mut events);
@@ -257,15 +258,10 @@ impl App {
                     if let Some(err) = &self.persistence.last_error {
                         widgets::warning(ui, t().layout_warning, theme::FAILED).on_hover_text(err);
                     }
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        Filters::actions_ui(ui, &mut events);
-                        ui.separator();
-                        let vp = self.canvas.viewport();
-                        self.spaces.ui(ui, &self.world, vp, &mut events);
-                    });
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| Filters::actions_ui(ui, &mut events));
                 });
             });
-            ui.horizontal(|ui| self.filters.ui(ui, &self.world, &mut events));
+            self.filters.ui(ui, &self.world, &mut events);
             ui.add_space(2.0);
         });
 
@@ -298,7 +294,7 @@ impl App {
         self.worktrees.dialogs(&ctx, &self.world, &mut events);
         self.tasks.dialogs(&ctx, &self.world, &mut events);
         self.changes.dialogs(&ctx, &self.world, &mut events);
-        self.notifications.ui(&ctx, &self.world, &mut events);
+        self.notifications.ui(&ctx, &self.world, self.canvas.viewport(), &mut events);
         self.updates.dialogs(&ctx);
         self.shortcuts_help.ui(&ctx);
         self.dispatch(events);
@@ -310,6 +306,34 @@ impl App {
         if self.persistence.wants_repaint() {
             ctx.request_repaint_after(std::time::Duration::from_millis(300));
         }
+    }
+
+    /// The rail, top to bottom (the order is set here, each slice draws its part).
+    fn rail_ui(&mut self, ui: &mut Ui, events: &mut Vec<Event>) {
+        let Self { world, spaces, projects, jump, updates, shortcuts_help, version, .. } = self;
+        let world: &World = world;
+        let collapsed = spaces.rail.collapsed(world, ui.ctx().content_rect().width());
+        let mut menu = |ui: &mut Ui, p: &Project, events: &mut Vec<Event>| projects.menu(ui, world, p, events);
+        rail::panel(collapsed).show(ui, |ui| {
+            if collapsed {
+                updates.rail_ui(ui, true);
+                spaces.rail.collapsed_ui(ui, world, |ui| jump.rail_ui(ui, true), &mut menu, events);
+                return;
+            }
+            ui.spacing_mut().item_spacing.y = 0.0;
+            rail::head(ui, |ui| jump.rail_ui(ui, false), events);
+            // The "Your turn" queue goes here, above the projects.
+            rail::footer(
+                ui,
+                |ui| {
+                    shortcuts_help.rail_ui(ui);
+                    updates.version_ui(ui, version);
+                },
+                events,
+            );
+            updates.rail_ui(ui, false);
+            spaces.rail.list_ui(ui, world, &mut menu, events);
+        });
     }
 
     /// Dispatches events to all slices, including the ones they emit in return.

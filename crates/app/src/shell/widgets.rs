@@ -84,7 +84,8 @@ pub fn status_mark(p: &Painter, center: Pos2, size: f32, status: Option<TermStat
             p.circle_filled(center, size / 2.0, color);
         }
         None | Some(TermStatus::Idle) => {
-            let width = size * 2.0 / STATUS_MARK;
+            // Two points, less when the mark is drawn small (a card zoomed out).
+            let width = if size < 8.0 { size * 2.0 / STATUS_MARK } else { (size * 2.0 / STATUS_MARK).max(2.0) };
             p.circle_stroke(center, (size - width) / 2.0, Stroke::new(width, color));
         }
         Some(TermStatus::Exited(_) | TermStatus::Dead) => {

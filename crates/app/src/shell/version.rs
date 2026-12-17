@@ -3,7 +3,7 @@
 
 use std::sync::OnceLock;
 
-/// The version shown in the toolbar and the window title.
+/// The version shown in the rail and the window title.
 pub fn current() -> &'static str {
     static VERSION: OnceLock<String> = OnceLock::new();
     VERSION.get_or_init(|| of_build(env!("CARGO_PKG_VERSION"), env!("TCANVAS_GIT_DESCRIBE")))
