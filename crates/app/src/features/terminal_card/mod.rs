@@ -18,12 +18,15 @@ use alacritty_terminal::vte::ansi::Rgb;
 use egui::{Align2, Color32, CornerRadius, FontId, Id, Key, Modifiers, MouseWheelUnit, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 use protocol::{AgentCmd, AgentEvent, Problem, SESSION_PREFIX, TermStatus};
 
+use crate::features::shortcuts::keymap::{Combo, Input, Shortcut, combo_of};
+use crate::features::tiles::tree::TEXT_DEFAULT;
+use crate::features::tiles::{Side, TextChange};
 use crate::shell::event::{Event, Notice, SendOutcome, SendRefusal};
 use crate::shell::fonts;
 use crate::shell::i18n::t;
 use crate::shell::icons::{self, Icon};
 use crate::shell::theme;
-use crate::shell::widgets::{confirm, icon_button, status_mark, text_prompt};
+use crate::shell::widgets::{self, confirm, icon_button, status_mark, text_prompt};
 use crate::shell::world::{Card, CardId, CardWorktree, World};
 pub use clipboard::{ClipboardSource, Fixed as FixedClipboard, FixedImage as FixedImageClipboard};
 use input::{ClipAction, MouseButton};
@@ -189,6 +192,8 @@ pub struct TerminalCards {
     written: Vec<(CardId, Vec<u8>)>,
     /// Where pasted images are saved (their path is pasted into the terminal).
     paste_dir: std::path::PathBuf,
+    /// Ctrl+wheel not yet worth a text size step (a touchpad's points).
+    zoom_acc: f32,
 }
 
 impl TerminalCards {
@@ -222,6 +227,7 @@ impl TerminalCards {
             },
             written: Vec::new(),
             paste_dir: paste_image::default_dir(),
+            zoom_acc: 0.0,
         }
     }
 
@@ -811,11 +817,34 @@ impl TerminalCards {
         if close_r.clicked() {
             events.push(Event::RequestClose(id.clone()));
         }
+        // Full screen button, left of it: back to the layout while full screen.
+        let (full, text_size) = world.tiles_of(&id).map_or((false, TEXT_DEFAULT), |t| (t.full_screen.as_deref() == Some(id.as_str()), t.text_size(&id)));
+        let full_rect = close_rect.translate(vec2(-close_rect.width(), 0.0));
+        let full_combo = combo_of(Shortcut::FullScreen).format();
+        let (full_a11y, full_hint) = if full {
+            ((t().back_to_layout_a11y)(&world.cards[i].title()), format!("{}  ({full_combo})", t().back_to_layout))
+        } else {
+            ((t().full_screen_a11y)(&world.cards[i].title()), format!("{}  ({full_combo})", t().full_screen_menu))
+        };
+        let full_r = ui.interact(full_rect, eid.with("full-screen"), Sense::click()).on_hover_text(full_hint);
+        full_r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &full_a11y));
+        if full_r.clicked() {
+            events.push(Event::ToggleFullScreen(id.clone()));
+        }
         let body_r = ui.interact(body, eid.with("body"), Sense::click_and_drag());
 
         // --- Interactions -------------------------------------------------------------
         if title_r.clicked() {
             events.push(Event::FocusCard(id.clone()));
+        }
+        if title_r.double_clicked() {
+            events.push(Event::ToggleFullScreen(id.clone()));
+        }
+        // Ctrl+wheel over the terminal: its text size, step by step.
+        if title_r.hovered() || body_r.hovered() {
+            for change in self.zoom_steps(ui) {
+                events.push(Event::TextSize(id.clone(), change));
+            }
         }
         title_r.context_menu(|ui| self.context_menu(ui, world, i, events));
 
@@ -888,7 +917,28 @@ impl TerminalCards {
         }
         let icon = Rect::from_center_size(close_rect.center(), Vec2::splat(16.0));
         icons::paint(&title_painter, icon, Icon::Close, if hot { theme::ON_ACCENT } else { theme::TEXT_DIM });
-        let right = close_rect.min.x - 6.0;
+        if full_r.hovered() {
+            title_painter.rect_filled(full_rect.shrink(3.0), CornerRadius::same(theme::RADIUS), theme::SURFACE_HI);
+        }
+        let icon = Rect::from_center_size(full_rect.center(), Vec2::splat(14.0));
+        icons::paint(&title_painter, icon, if full { Icon::Restore } else { Icon::Fit }, if full_r.hovered() { theme::TEXT } else { theme::TEXT_DIM });
+        let mut right = full_rect.min.x - 4.0;
+        // Its text size when it is not the normal one, against the buttons.
+        if text_size != TEXT_DEFAULT {
+            let label = format!("{text_size} %");
+            let galley = title_painter.layout_no_wrap(label, FontId::proportional(11.0), theme::TEXT);
+            let size = galley.size();
+            let width = size.x + 2.0 * SIZE_CHIP_PAD;
+            if let Some(x) = size_chip(label_rect.max.x, right, width) {
+                let rect = Rect::from_min_size(pos2(x, dot.y - size.y / 2.0 - 2.0), vec2(width, size.y + 4.0));
+                title_painter.rect_filled(rect, CornerRadius::same((rect.height() / 2.0).min(255.0) as u8), BADGE_BG);
+                title_painter.galley(pos2(x + SIZE_CHIP_PAD, dot.y - size.y / 2.0), galley, theme::TEXT);
+                let a11y = (t().text_size_a11y)(text_size);
+                let r = ui.interact(rect, eid.with("text-size"), Sense::hover()).on_hover_text(format!("{a11y}  ({})", Combo::ctrl(Input::Wheel).format()));
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &a11y));
+                right = x - 8.0;
+            }
+        }
         let prompt = header_prompt(card);
         let cwd = card.current_cwd().map(|cwd| title_painter.layout_no_wrap(cwd.to_string(), FontId::proportional(11.0), theme::TEXT_DIM));
         // Branch badge: the git worktree the card's folder is in.
@@ -999,6 +1049,30 @@ impl TerminalCards {
 
     fn context_menu(&mut self, ui: &mut Ui, world: &World, i: usize, events: &mut Vec<Event>) {
         let card = &world.cards[i];
+        let id = &card.id;
+        let tiles = world.tiles_of(id);
+        let mut item = |ui: &mut Ui, text: &str, hint: Option<String>, on: bool, ev: Event| {
+            let button = egui::Button::selectable(on, text);
+            let button = match hint {
+                Some(hint) => button.shortcut_text(hint),
+                None => button,
+            };
+            // Named by its text alone, without its shortcut.
+            if widgets::named(ui.add(button), text).clicked() {
+                events.push(ev);
+                ui.close();
+            }
+        };
+        item(ui, t().split_right, None, false, Event::SplitCard { card: id.clone(), side: Side::Right });
+        item(ui, t().split_down, None, false, Event::SplitCard { card: id.clone(), side: Side::Bottom });
+        // Checked while full screen: a click goes back to the layout.
+        let full = tiles.is_some_and(|t| t.full_screen.as_deref() == Some(id.as_str()));
+        item(ui, t().full_screen_menu, Some(combo_of(Shortcut::FullScreen).format()), full, Event::ToggleFullScreen(id.clone()));
+        ui.separator();
+        item(ui, t().larger_text, Some(Combo::ctrl(Input::Wheel).format()), false, Event::TextSize(id.clone(), TextChange::Larger));
+        item(ui, t().smaller_text, None, false, Event::TextSize(id.clone(), TextChange::Smaller));
+        item(ui, t().normal_text, None, false, Event::TextSize(id.clone(), TextChange::Normal));
+        ui.separator();
         if ui.button(t().rename_menu).clicked() {
             self.rename = Some((card.id.clone(), card.name.clone().unwrap_or_default()));
             ui.close();
@@ -1059,6 +1133,28 @@ impl TerminalCards {
                 self.unsent.remove(id);
             }
         }
+    }
+
+    /// The text size steps the frame's Ctrl+wheel asks for: one per notch of a mouse wheel, one per
+    /// `ZOOM_POINTS` of a touchpad. Wheel up: larger.
+    fn zoom_steps(&mut self, ui: &Ui) -> Vec<TextChange> {
+        let mut steps = Vec::new();
+        for ev in ui.input(|i| i.events.clone()) {
+            let egui::Event::MouseWheel { unit, delta, modifiers, .. } = ev else { continue };
+            if !modifiers.ctrl {
+                continue;
+            }
+            let amount = delta.y + delta.x;
+            self.zoom_acc += match unit {
+                MouseWheelUnit::Line | MouseWheelUnit::Page => amount,
+                MouseWheelUnit::Point => amount / ZOOM_POINTS,
+            };
+            let n = self.zoom_acc.trunc() as i32;
+            self.zoom_acc -= n as f32;
+            let change = if n > 0 { TextChange::Larger } else { TextChange::Smaller };
+            steps.extend(std::iter::repeat_n(change, n.unsigned_abs() as usize));
+        }
+        steps
     }
 
     /// Mouse → terminal (xterm reports if the application requests them, otherwise scrolling).
@@ -1173,7 +1269,7 @@ impl TerminalCards {
     /// A new terminal (`id`: chosen by the caller, else a new one), in `project` (else the open
     /// space), in `cwd` (else the group's folder), running `start` once. Its tile is placed by the
     /// placement setting (`World::add_card`).
-    fn new_card(&mut self, world: &mut World, id: Option<CardId>, project: Option<&str>, cwd: Option<String>, start: Option<Start>, out: &mut Vec<Event>) {
+    fn new_card(&mut self, world: &mut World, id: Option<CardId>, project: Option<&str>, cwd: Option<String>, start: Option<Start>, out: &mut Vec<Event>) -> CardId {
         // With no project given, the terminal is born in the open space; without any project, in
         // a new one.
         let known = project.and_then(|p| world.project(p)).or_else(|| world.open_group()).or(world.projects.first()).map(|p| p.id.clone());
@@ -1194,8 +1290,9 @@ impl TerminalCards {
         // screen it answers: this terminal opened by itself (its worktree is ready), or `App::frame`
         // would have closed the reply.
         if world.replying_to.is_none() {
-            out.push(Event::GoToCard(id));
+            out.push(Event::GoToCard(id.clone()));
         }
+        id
     }
 
     pub fn handle(&mut self, ev: &Event, world: &mut World, out: &mut Vec<Event>) {
@@ -1203,6 +1300,12 @@ impl TerminalCards {
             Event::NewCard { project, command, setup, cwd } => {
                 let start = Start::new(setup.as_deref(), command.as_deref());
                 self.new_card(world, None, project.as_deref(), cwd.clone(), start, out);
+            }
+            // A plain terminal, in the project of the one split, then moved beside it.
+            Event::SplitCard { card, side } => {
+                let Some(project) = world.card(card).and_then(|c| c.project.clone()) else { return };
+                let id = self.new_card(world, None, Some(&project), None, None, out);
+                world.place_beside(&id, card, *side);
             }
             Event::NewTaskCard(card) => {
                 // Never a second card for the same id (an event handled twice).
@@ -1497,6 +1600,19 @@ fn extras_layout(title_end: f32, right: f32, cwd_width: Option<f32>, badge_width
     let min_target = 16.0;
     let span = if right - x0 >= min_target { (x0, right) } else { (right - min_target, right) };
     HeaderLayout { cwd: false, badge: None, task: None, prompt: Some(span) }
+}
+
+/// Around the text of the text size chip.
+const SIZE_CHIP_PAD: f32 = 6.0;
+/// A touchpad's Ctrl+scroll worth one text size step.
+const ZOOM_POINTS: f32 = 50.0;
+
+/// Where the text size chip ("110 %", `width` wide) starts: against the buttons at `right`, when the
+/// title still has room left of it; else it is not shown (the title says more). The other extras
+/// of the title bar take what is left of it.
+fn size_chip(title_end: f32, right: f32, width: f32) -> Option<f32> {
+    let x = right - width;
+    (x - 14.0 >= title_end).then_some(x)
 }
 
 /// Height of a strip at the bottom of a card (screen points).
@@ -2120,6 +2236,13 @@ mod tests {
         assert_eq!(badge_label(&linked), "feat/invoice…nd-rounding · invoices");
         let detached = CardWorktree { linked: Some("a-very-long-worktree-folder".into()), branch: None, ..main };
         assert_eq!(badge_label(&detached), "HEAD détachée · a-very-l…-folder");
+    }
+
+    #[test]
+    fn the_text_size_chip_sits_against_the_buttons_when_the_title_leaves_room() {
+        assert_eq!(size_chip(100.0, 500.0, 40.0), Some(460.0));
+        assert_eq!(size_chip(446.0, 500.0, 40.0), Some(460.0), "just enough room");
+        assert_eq!(size_chip(447.0, 500.0, 40.0), None, "the title wins");
     }
 
     #[test]

@@ -278,6 +278,20 @@ pub enum Event {
     GoToCard(CardId),
     /// Like `GoToCard`, without giving it the keyboard.
     ShowCard(CardId),
+    /// Full screen for this terminal, or back to the layout when its project shows one (`tiles`).
+    ToggleFullScreen(CardId),
+    /// A new plain terminal on that side of this one, which keeps the share of the settings
+    /// (`terminal_card`, as `NewCard`).
+    SplitCard {
+        card: CardId,
+        side: crate::features::tiles::Side,
+    },
+    /// Changes a terminal's text size (`tiles`).
+    TextSize(CardId, crate::features::tiles::TextChange),
+    /// Goes to the tile next to the focused terminal's, on that side (`tiles`).
+    FocusNeighbor(crate::features::tiles::Side),
+    /// The focused terminal trades places with the one in the tile next to it (`tiles`).
+    SwapNeighbor(crate::features::tiles::Side),
     /// Opens a project's space (the only one visible).
     EnterSpace(ProjectId),
     RenameCard(CardId, Option<String>),

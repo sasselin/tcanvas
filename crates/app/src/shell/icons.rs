@@ -28,10 +28,12 @@ pub enum Icon {
     Up,
     Fold,
     Gear,
+    /// Corners pointing in: back from full screen.
+    Restore,
 }
 
 impl Icon {
-    pub const ALL: [Icon; 22] = [
+    pub const ALL: [Icon; 23] = [
         Icon::Plus,
         Icon::Search,
         Icon::Changes,
@@ -54,6 +56,7 @@ impl Icon {
         Icon::Up,
         Icon::Fold,
         Icon::Gear,
+        Icon::Restore,
     ];
 }
 
@@ -156,6 +159,12 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             pen.line(&[(10.0, 2.5), (13.5, 2.5), (13.5, 6.0)]);
             pen.line(&[(13.5, 10.0), (13.5, 13.5), (10.0, 13.5)]);
             pen.line(&[(6.0, 13.5), (2.5, 13.5), (2.5, 10.0)]);
+        }
+        Icon::Restore => {
+            pen.line(&[(2.5, 6.0), (6.0, 6.0), (6.0, 2.5)]);
+            pen.line(&[(10.0, 2.5), (10.0, 6.0), (13.5, 6.0)]);
+            pen.line(&[(13.5, 10.0), (10.0, 10.0), (10.0, 13.5)]);
+            pen.line(&[(6.0, 13.5), (6.0, 10.0), (2.5, 10.0)]);
         }
         Icon::Keyboard => {
             pen.rect(1.5, 4.0, 13.0, 8.5);

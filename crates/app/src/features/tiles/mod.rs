@@ -3,9 +3,12 @@
 //! free of UI, and where each tile goes on screen; the tiles are drawn by the terminal cards, the
 //! lines between them by `view`.
 
+pub mod actions;
+pub mod header;
 pub mod tree;
 pub mod view;
 
+pub use actions::{TextChange, full_screen_target, handle};
 pub use tree::{Branch, Dir, Layout, LeafRect, Node, Path, Placed, Preset, Side, SplitRule, Splitter, Tiles, grid};
 
 use egui::{Rect, Vec2, vec2};

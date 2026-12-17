@@ -518,6 +518,19 @@ impl World {
         }
     }
 
+    /// Moves a terminal just placed to `side` of `target`'s tile, which keeps the share of the
+    /// settings ("Split right", "Split down"). Nothing unless both are in the same tiles.
+    pub fn place_beside(&mut self, id: &str, target: &str, side: tiles::Side) {
+        let keep = self.settings.keep;
+        let Some(t) = self.card(id).and_then(|c| c.project.clone()).and_then(|p| self.tiles_mut(&p)) else { return };
+        if id == target || !t.contains(id) || !t.contains(target) {
+            return;
+        }
+        t.remove(id);
+        t.add_beside(id, target, side, keep);
+        self.touch();
+    }
+
     /// Group the card belongs to.
     pub fn project_of(&self, card: &Card) -> Option<&Project> {
         card.project.as_deref().and_then(|id| self.project(id))
