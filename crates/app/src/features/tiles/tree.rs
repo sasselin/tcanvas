@@ -192,6 +192,15 @@ impl Node {
         }
     }
 
+    /// Calls `f` on the ratio of every split.
+    fn splits_mut(&mut self, f: &mut impl FnMut(&mut f32)) {
+        if let Node::Split { ratio, first, second, .. } = self {
+            f(ratio);
+            first.splits_mut(f);
+            second.splits_mut(f);
+        }
+    }
+
     /// Replaces the node at `path` with what `f` makes of it.
     fn replace_at(&mut self, path: &[Branch], f: impl FnOnce(Node) -> Node) {
         if let Some(node) = self.at_mut(path) {
@@ -324,6 +333,8 @@ pub enum Placed {
     Alone,
     Beside(Side),
     Tab,
+    /// Nowhere: it was in the tree already, nothing changed.
+    Already,
 }
 
 /// What "split the active terminal" needs to know.
@@ -406,7 +417,7 @@ pub fn full_screen_factor(room_width: f32, tile_width: f32) -> f32 {
 }
 
 pub fn clamp_text_size(percent: u32) -> u32 {
-    let stepped = (percent + TEXT_STEP / 2) / TEXT_STEP * TEXT_STEP;
+    let stepped = percent.saturating_add(TEXT_STEP / 2) / TEXT_STEP * TEXT_STEP;
     stepped.clamp(TEXT_MIN, TEXT_MAX)
 }
 
@@ -474,7 +485,7 @@ impl Tiles {
     /// than `rule.min`, the other direction, else a tab in that tile.
     pub fn add_split(&mut self, new: &str, target: Option<&str>, room: Rect, rule: SplitRule) -> Placed {
         if self.contains(new) {
-            return Placed::Tab;
+            return Placed::Already;
         }
         let Some(target) = self.target_or_last(target) else {
             self.root = Some(Node::leaf(new));
@@ -567,10 +578,21 @@ impl Tiles {
         self.root = grid(&self.cards());
     }
 
-    /// The two terminals trade places (two tabs of a tile trade their order).
+    /// The two terminals trade places. Two tabs of one tile trade their order only: the tile goes
+    /// on showing the same terminal.
     pub fn swap(&mut self, a: &str, b: &str) -> bool {
         if a == b || !self.contains(a) || !self.contains(b) {
             return false;
+        }
+        let path = self.root.as_ref().and_then(|r| r.path_of(a));
+        if path.is_some() && path == self.root.as_ref().and_then(|r| r.path_of(b)) {
+            if let Some(Node::Leaf { tabs, .. }) = self.root.as_mut().and_then(|r| r.at_mut(&path.unwrap_or_default())) {
+                let (i, j) = (tabs.iter().position(|t| t == a), tabs.iter().position(|t| t == b));
+                if let (Some(i), Some(j)) = (i, j) {
+                    tabs.swap(i, j);
+                }
+            }
+            return true;
         }
         let other = |id: &CardId| {
             if id == a {
@@ -643,50 +665,46 @@ impl Tiles {
         true
     }
 
-    /// The terminal shown in the tile next to that of `id` on `side`, the closest one in that
-    /// direction (a tile across counts more than one in line).
+    /// The terminal shown in the tile next to that of `id` on `side`, never diagonally: only a tile
+    /// beyond that edge whose span across the direction overlaps that of `id`'s tile counts. The
+    /// closest edge wins, then the longest overlap, then the top one (or the left one): without a
+    /// history of focus, a tie goes to the first in reading order.
     pub fn neighbor(&self, id: &str, side: Side, room: Rect) -> Option<CardId> {
+        const EPS: f32 = 0.5;
         let layout = self.layout(room);
         let me = layout.leaf_of(id)?;
-        let center = me.rect.center();
-        let step = side.step();
+        let m = me.rect;
+        // Along: distance from my edge to theirs; across: their span and mine on the other axis.
+        let measure = |r: Rect| -> (f32, f32, f32) {
+            match side {
+                Side::Left => (m.min.x - r.max.x, (r.max.y.min(m.max.y) - r.min.y.max(m.min.y)), r.min.y),
+                Side::Right => (r.min.x - m.max.x, (r.max.y.min(m.max.y) - r.min.y.max(m.min.y)), r.min.y),
+                Side::Top => (m.min.y - r.max.y, (r.max.x.min(m.max.x) - r.min.x.max(m.min.x)), r.min.x),
+                Side::Bottom => (r.min.y - m.max.y, (r.max.x.min(m.max.x) - r.min.x.max(m.min.x)), r.min.x),
+            }
+        };
         layout
             .leaves
             .iter()
             .filter(|l| l.path != me.path)
             .filter_map(|l| {
-                let off = l.rect.center() - center;
-                let along = off.dot(step);
-                if along <= 0.5 {
-                    return None;
-                }
-                let across = if step.x != 0.0 { off.y.abs() } else { off.x.abs() };
-                Some((along + 3.0 * across, l))
+                let (distance, overlap, across_start) = measure(l.rect);
+                (distance >= -EPS && overlap > EPS).then_some((distance.max(0.0), overlap, across_start, l))
             })
-            .min_by(|a, b| a.0.total_cmp(&b.0))
-            .map(|(_, l)| l.active.clone())
+            .min_by(|a, b| a.0.total_cmp(&b.0).then(b.1.total_cmp(&a.1)).then(a.2.total_cmp(&b.2)))
+            .map(|(.., l)| l.active.clone())
     }
 
     /// Makes the tree hold exactly `cards`, each once: the others go (and what was kept about them),
     /// the missing ones are added by `place`, in the order of `cards`. Returns whether it changed.
+    /// It starts by repairing what a file may hold (`sanitize`), which counts as a change.
     pub fn ensure(&mut self, cards: &[CardId], mut place: impl FnMut(&mut Tiles, &str)) -> bool {
         let wanted: BTreeSet<&str> = cards.iter().map(String::as_str).collect();
-        let mut changed = false;
-        // A card twice (a hand-edited file): only its first place stays.
-        let mut seen = BTreeSet::new();
-        let mut extra = Vec::new();
-        for id in self.cards() {
-            if !wanted.contains(id.as_str()) || !seen.insert(id.clone()) {
-                extra.push(id);
-            }
-        }
+        let mut changed = self.sanitize();
+        let extra: Vec<CardId> = self.cards().into_iter().filter(|id| !wanted.contains(id.as_str())).collect();
         for id in extra {
             changed = true;
-            if wanted.contains(id.as_str()) {
-                self.take_last(&id);
-            } else {
-                self.remove(&id);
-            }
+            self.remove(&id);
         }
         self.text_sizes.retain(|id, _| wanted.contains(id.as_str()));
         if self.full_screen.as_deref().is_some_and(|id| !wanted.contains(id)) {
@@ -701,30 +719,41 @@ impl Tiles {
         changed
     }
 
-    /// Removes the last place of a card that is in the tree twice.
-    fn take_last(&mut self, id: &str) {
-        let count = self.cards().iter().filter(|c| *c == id).count();
-        if count < 2 {
-            return;
-        }
-        let Some(root) = &mut self.root else { return };
-        let mut seen = 0;
-        root.leaves_mut(&mut |tabs, active| {
-            tabs.retain(|t| {
-                if t != id {
-                    return true;
+    /// Repairs what a file read from disk may hold (a hand edit, an older or newer app): a card
+    /// twice keeps its first place, a tile without tabs goes (its sibling takes the room), an active
+    /// tab that is not one of its tile's becomes the first, a ratio outside 0..1 is clamped (not a
+    /// number: even), text sizes go back within their bounds and the full screen factor within
+    /// `1..=FULL_SCREEN_MAX_FACTOR`; full screen of a terminal not in the tree ends. Returns whether
+    /// anything changed.
+    pub fn sanitize(&mut self) -> bool {
+        let before = self.clone();
+        let mut seen = BTreeSet::new();
+        if let Some(root) = &mut self.root {
+            root.leaves_mut(&mut |tabs, active| {
+                tabs.retain(|t| seen.insert(t.clone()));
+                if !tabs.contains(active)
+                    && let Some(first) = tabs.first()
+                {
+                    *active = first.clone();
                 }
-                seen += 1;
-                seen < count
             });
-            if !tabs.contains(active)
-                && let Some(first) = tabs.first()
-            {
-                *active = first.clone();
-            }
-        });
-        // A tile left without tabs goes.
+            root.splits_mut(&mut |ratio| {
+                if !(*ratio > 0.0 && *ratio < 1.0) {
+                    *ratio = clamp_ratio(*ratio);
+                }
+            });
+        }
         self.root = self.root.take().and_then(prune);
+        let sizes = std::mem::take(&mut self.text_sizes);
+        for (id, size) in sizes {
+            self.set_text_size(&id, size);
+        }
+        self.full_screen_factor = if self.full_screen_factor.is_finite() { self.full_screen_factor.clamp(1.0, FULL_SCREEN_MAX_FACTOR) } else { 1.0 };
+        if self.full_screen.as_deref().is_some_and(|id| !self.contains(id)) {
+            self.leave_full_screen();
+        }
+        // NaN is never equal to itself: a ratio or factor that was one counts as a change.
+        *self != before
     }
 
     pub fn text_size(&self, id: &str) -> u32 {
@@ -830,31 +859,49 @@ fn guillotine(mut cards: Vec<(CardId, Rect)>) -> Option<Node> {
         _ => {}
     }
     let bounds = cards.iter().fold(Rect::NOTHING, |acc, (_, r)| acc.union(*r));
-    let best = [Dir::Row, Dir::Column].into_iter().filter_map(|dir| widest_gap(&cards, dir).map(|g| (dir, g))).max_by(|a, b| a.1.0.total_cmp(&b.1.0));
-    let Some((dir, (_, line))) = best else {
+    let best = [Dir::Row, Dir::Column].into_iter().filter_map(|dir| widest_gap(&cards, dir).map(|g| (dir, g))).max_by(|a, b| a.1.width.total_cmp(&b.1.width));
+    let fallback = |mut cards: Vec<(CardId, Rect)>| {
         cards.sort_by(|a, b| a.1.min.y.total_cmp(&b.1.min.y).then(a.1.min.x.total_cmp(&b.1.min.x)));
         let ids: Vec<CardId> = cards.into_iter().map(|(id, _)| id).collect();
-        return Preset::MainStack.build(&ids);
+        Preset::MainStack.build(&ids)
     };
+    let Some((dir, gap)) = best else { return fallback(cards) };
     let start = |r: &Rect| if dir == Dir::Row { r.min.x } else { r.min.y };
-    let (first, second): (Vec<_>, Vec<_>) = cards.into_iter().partition(|(_, r)| start(r) < line);
+    // Split by where the cards start, the card after the gap opening the second side: a card that
+    // overlaps the one before it by a little never lands on the first side again.
+    let (first, second): (Vec<_>, Vec<_>) = cards.iter().cloned().partition(|(_, r)| start(r) < gap.after);
+    if first.is_empty() || second.is_empty() {
+        // Cannot happen with cards of some size; never recurse on the same cards, never lose one.
+        return fallback(cards);
+    }
     let (low, len) = if dir == Dir::Row { (bounds.min.x, bounds.width()) } else { (bounds.min.y, bounds.height()) };
-    let ratio = if len > 0.0 { clamp_ratio((line - low) / len) } else { 0.5 };
+    let ratio = if len > 0.0 { clamp_ratio((gap.line - low) / len) } else { 0.5 };
     Some(Node::split(dir, ratio, guillotine(first)?, guillotine(second)?))
 }
 
-/// The widest gap that leaves cards on both sides along `dir` (x for a row): its width and the line
-/// in its middle.
-fn widest_gap(cards: &[(CardId, Rect)], dir: Dir) -> Option<(f32, f32)> {
+/// A clean gap between cards along a direction.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Gap {
+    /// Its width (negative: the cards overlap by that much, within `CUT_SLACK`).
+    width: f32,
+    /// Where its middle is: the line of the cut, for the ratio.
+    line: f32,
+    /// Where the card after it starts: that card and every one starting at it or later go second.
+    after: f32,
+}
+
+/// The widest gap that leaves cards on both sides along `dir` (x for a row).
+fn widest_gap(cards: &[(CardId, Rect)], dir: Dir) -> Option<Gap> {
     let span = |r: &Rect| if dir == Dir::Row { (r.min.x, r.max.x) } else { (r.min.y, r.max.y) };
     let mut spans: Vec<(f32, f32)> = cards.iter().map(|(_, r)| span(r)).collect();
     spans.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut reach = spans[0].1;
-    let mut best: Option<(f32, f32)> = None;
+    let mut best: Option<Gap> = None;
     for &(start, end) in &spans[1..] {
-        let gap = start - reach;
-        if gap >= CUT_SLACK && best.is_none_or(|(g, _)| gap > g) {
-            best = Some((gap, (start + reach) / 2.0));
+        let width = start - reach;
+        // Strictly after the first card's start: some card is left on the first side.
+        if width >= CUT_SLACK && start > spans[0].0 && best.is_none_or(|g| width > g.width) {
+            best = Some(Gap { width, line: (start + reach) / 2.0, after: start });
         }
         reach = reach.max(end);
     }
@@ -966,7 +1013,7 @@ mod tests {
     fn adding_a_terminal_already_there_changes_nothing() {
         let mut t = with(&["a", "b"]);
         let before = t.clone();
-        t.add_split("a", None, room(), rule());
+        assert_eq!(t.add_split("a", None, room(), rule()), Placed::Already);
         t.add_grid("b");
         t.add_beside("a", "b", Side::Left, 0.6);
         t.add_tab("b", "a");
@@ -1064,11 +1111,15 @@ mod tests {
         assert_eq!(after.leaf_of("c").unwrap().rect, before.leaf_of("a").unwrap().rect);
         assert_eq!(after.leaf_of("a").unwrap().rect, before.leaf_of("c").unwrap().rect);
         assert!(!t.swap("a", "a") && !t.swap("a", "zz"));
-        // Two tabs of one tile, the active one follows its terminal.
+        // Two tabs of one tile trade their order, the tile goes on showing the same one.
         let mut t = with(&["a"]);
         t.add_tab("b", "a");
-        t.swap("a", "b");
-        assert_eq!(t.root, Some(Node::Leaf { tabs: ids(&["b", "a"]), active: "a".into() }));
+        t.add_tab("c", "a");
+        t.set_active("b");
+        assert!(t.swap("a", "c"));
+        assert_eq!(t.root, Some(Node::Leaf { tabs: ids(&["c", "b", "a"]), active: "b".into() }));
+        assert!(t.swap("b", "a"));
+        assert_eq!(t.root, Some(Node::Leaf { tabs: ids(&["c", "a", "b"]), active: "b".into() }));
         valid(&t);
     }
 
@@ -1170,6 +1221,23 @@ mod tests {
         assert_eq!(t.neighbor("a", Side::Left, room()), None);
         assert_eq!(t.neighbor("b", Side::Right, room()), None);
         assert_eq!(t.neighbor("zz", Side::Right, room()), None);
+        // Never diagonally: a, b stacked on the left, c the whole height on the right.
+        let t = Tiles { root: Some(Node::split(Dir::Row, 0.5, Node::split(Dir::Column, 0.5, Node::leaf("a"), Node::leaf("b")), Node::leaf("c"))), ..Default::default() };
+        assert_eq!(t.neighbor("c", Side::Top, room()), None);
+        assert_eq!(t.neighbor("c", Side::Bottom, room()), None);
+        assert_eq!(t.neighbor("a", Side::Right, room()).as_deref(), Some("c"));
+        assert_eq!(t.neighbor("b", Side::Right, room()).as_deref(), Some("c"));
+        assert_eq!(t.neighbor("a", Side::Bottom, room()).as_deref(), Some("b"));
+        assert_eq!(t.neighbor("a", Side::Top, room()), None);
+        // Both overlap c as much: the top one.
+        assert_eq!(t.neighbor("c", Side::Left, room()).as_deref(), Some("a"));
+        // Otherwise the longest overlap: b takes most of the left side's height.
+        let t = Tiles { root: Some(Node::split(Dir::Row, 0.5, Node::split(Dir::Column, 0.3, Node::leaf("a"), Node::leaf("b")), Node::leaf("c"))), ..Default::default() };
+        assert_eq!(t.neighbor("c", Side::Left, room()).as_deref(), Some("b"));
+        // The closest edge first: across a tile in between, never beyond it.
+        let t = Tiles { root: chain(&ids(&["a", "b", "c"]), Dir::Row), ..Default::default() };
+        assert_eq!(t.neighbor("a", Side::Right, room()).as_deref(), Some("b"));
+        assert_eq!(t.neighbor("c", Side::Left, room()).as_deref(), Some("b"));
         // A tile with tabs answers with the one it shows.
         let mut t = with(&["a", "b"]);
         t.add_tab("c", "b");
@@ -1202,6 +1270,42 @@ mod tests {
     }
 
     #[test]
+    fn a_tree_read_from_a_file_is_repaired() {
+        let json = r#"{
+            "root": {"split": {"dir": "row", "ratio": 1.7,
+                "first": {"leaf": {"tabs": [], "active": "z"}},
+                "second": {"split": {"dir": "column", "ratio": -0.5,
+                    "first": {"leaf": {"tabs": ["a", "a", "b"], "active": "q"}},
+                    "second": {"split": {"dir": "row", "ratio": 0.0,
+                        "first": {"leaf": {"tabs": ["c"], "active": "c"}},
+                        "second": {"leaf": {"tabs": ["b", "d"], "active": "b"}}}}}}}},
+            "full_screen": "d",
+            "full_screen_factor": 25.0,
+            "text_sizes": {"a": 4000000000, "c": 3, "d": 100}
+        }"#;
+        let mut t: Tiles = serde_json::from_str(json).unwrap();
+        let cards = ids(&["a", "b", "c", "d"]);
+        assert!(t.ensure(&cards, |_, _| panic!("nothing missing")), "repaired: a change");
+        let expected = Node::split(Dir::Column, MIN_RATIO, Node::Leaf { tabs: ids(&["a", "b"]), active: "a".into() }, Node::split(Dir::Row, MIN_RATIO, Node::leaf("c"), Node::leaf("d")));
+        assert_eq!(t.root, Some(expected));
+        assert_eq!(t.text_sizes, BTreeMap::from([("a".to_string(), TEXT_MAX), ("c".to_string(), TEXT_MIN)]));
+        assert_eq!((t.full_screen.as_deref(), t.full_screen_factor), (Some("d"), FULL_SCREEN_MAX_FACTOR));
+        valid(&t);
+        assert!(!t.ensure(&cards, |_, _| panic!("nothing missing")), "already right");
+        // A ratio that is not a number evens; a factor below 1, or one with no full screen, goes.
+        let mut t = Tiles { root: Some(Node::split(Dir::Row, f32::NAN, Node::leaf("a"), Node::leaf("b"))), full_screen: Some("gone".into()), full_screen_factor: 0.2, ..Default::default() };
+        assert!(t.sanitize());
+        assert_eq!(t.root, Some(Node::split(Dir::Row, 0.5, Node::leaf("a"), Node::leaf("b"))));
+        assert_eq!((t.full_screen.as_deref(), t.full_screen_factor), (None, 1.0));
+        let mut t: Tiles = serde_json::from_str(r#"{"root": {"leaf": {"tabs": [], "active": "a"}}, "full_screen_factor": 0.5}"#).unwrap();
+        assert!(t.sanitize());
+        assert_eq!(t, Tiles::default());
+        // Valid ratios a preset makes (a tenth each) stay as they are.
+        let mut t = Tiles { root: chain(&ids(&["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"]), Dir::Row), ..Default::default() };
+        assert!(!t.sanitize());
+    }
+
+    #[test]
     fn text_sizes_go_by_steps_within_bounds() {
         let mut t = with(&["a"]);
         assert_eq!(t.text_size("a"), 100);
@@ -1220,6 +1324,8 @@ mod tests {
         assert_eq!(t.set_text_size("a", 134), 130);
         assert_eq!(t.set_text_size("a", 0), TEXT_MIN);
         assert_eq!(t.set_text_size("a", 1000), TEXT_MAX);
+        assert_eq!(t.set_text_size("a", u32::MAX), TEXT_MAX, "no overflow");
+        assert_eq!(clamp_text_size(u32::MAX), TEXT_MAX);
     }
 
     #[test]
@@ -1303,6 +1409,41 @@ mod tests {
     fn overlapping_cards_fall_back_to_main_and_stack_in_reading_order() {
         let old = cards(&[("late", rect(300.0, 250.0, 500.0, 300.0)), ("first", rect(0.0, 0.0, 500.0, 300.0)), ("mid", rect(150.0, 120.0, 500.0, 300.0))]);
         assert_eq!(from_rects(&old), Preset::MainStack.build(&ids(&["first", "mid", "late"])));
+    }
+
+    /// Every card once, and the tree valid.
+    fn keeps_all(node: &Option<Node>, names: &[&str]) {
+        let mut got = node.as_ref().map(Node::cards).unwrap_or_default();
+        got.sort();
+        let mut want = ids(names);
+        want.sort();
+        assert_eq!(got, want);
+        valid(&Tiles { root: node.clone(), ..Default::default() });
+    }
+
+    #[test]
+    fn migration_of_cards_overlapping_by_a_point_or_two_ends() {
+        // Side by side, overlapping by one point: still a cut between them.
+        let old = cards(&[("a", rect(0.0, 0.0, 500.0, 400.0)), ("b", rect(499.0, 0.0, 500.0, 400.0))]);
+        let node = from_rects(&old);
+        assert_eq!(node, Some(Node::split(Dir::Row, 0.5, Node::leaf("a"), Node::leaf("b"))));
+        let old = cards(&[("a", rect(0.0, 0.0, 500.0, 400.0)), ("b", rect(0.0, 398.0, 500.0, 400.0))]);
+        assert_eq!(from_rects(&old).map(|n| n.cards()), Some(ids(&["a", "b"])));
+        // One large on the left, two stacked on the right, one of them starting a point before the
+        // large one ends.
+        let old = cards(&[("a", rect(0.0, 0.0, 500.0, 800.0)), ("b", rect(501.0, 0.0, 400.0, 390.0)), ("c", rect(499.0, 401.0, 400.0, 390.0))]);
+        let node = from_rects(&old);
+        keeps_all(&node, &["a", "b", "c"]);
+        let Some(Node::Split { dir: Dir::Row, first, second, .. }) = node else { panic!("a cut side by side: {node:?}") };
+        assert_eq!(*first, Node::leaf("a"));
+        assert!(matches!(*second, Node::Split { dir: Dir::Column, .. }), "{second:?}");
+        assert_eq!(second.cards(), ids(&["b", "c"]));
+        // Two cards in the very same place: no cut, both kept.
+        let old = cards(&[("a", rect(0.0, 0.0, 500.0, 400.0)), ("b", rect(0.0, 0.0, 500.0, 400.0)), ("c", rect(0.0, 0.0, 1.0, 1.0))]);
+        keeps_all(&from_rects(&old), &["a", "b", "c"]);
+        // Tiny cards that overlap everywhere by less than the slack.
+        let old = cards(&[("a", rect(0.0, 0.0, 1.0, 1.0)), ("b", rect(0.5, 0.5, 1.0, 1.0)), ("c", rect(1.0, 1.0, 1.0, 1.0)), ("d", rect(0.0, 0.0, 0.0, 0.0))]);
+        keeps_all(&from_rects(&old), &["a", "b", "c", "d"]);
     }
 
     #[test]

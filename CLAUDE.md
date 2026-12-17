@@ -302,10 +302,14 @@ cargo build --release --target x86_64-pc-windows-gnu -p tcanvas   # Windows cros
   follows its tile (`grid_for`), so tmux resizes with it. The lines between tiles are dragged
   (`Splitter::ratio_at`, never below the smallest tile while there is room) or double-clicked (even).
   Going to a terminal (`GoToCard`) opens its project and brings its tab to the front; nothing flies.
-- The smallest tile is real columns and rows: at 14 points of Hack (8.4 × 16.3 points a cell), two
-  tiles of 80 columns side by side need a room about 1730 points wide. Tests that need terminals side
-  by side widen the window (`tiles_scene` in `tests/ui.rs`) or use the Grid placement; `add_card`
-  there lays its terminals out as a grid.
+- The smallest tile is real columns and rows (`settings::MinTile`: 40 × 10 by default, 60 × 15,
+  80 × 20; saved by size, older names read as the same size or the nearest): at 14 points of Hack
+  (8.4 × 16.3 points a cell), 40 × 10 lets a usual window (1440 × 900) split a second terminal 60/40
+  side by side and a third under the second; 80 × 20 needs a room about 1730 points wide for two side
+  by side. `tiles_scene` in `tests/ui.rs` opens a 1440 × 900 window; `add_card` there lays its
+  terminals out as a grid.
+- A tree read from `layout.json` is repaired before use (`Tiles::sanitize`, run by `ensure`): no
+  empty tile, no card twice, ratios and text sizes within bounds.
 - **The "Keyboard shortcuts" window (`shortcuts/keymap.rs`, `sections()`) and the README tables
   list every shortcut and mouse gesture**: any change that adds, removes or alters one updates
   both in the same PR, including the wording of the rows around it.

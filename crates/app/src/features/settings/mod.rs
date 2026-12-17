@@ -26,13 +26,19 @@ pub enum Placement {
     Ask,
 }
 
-/// The smallest tile before a new terminal becomes a tab instead of a split.
+/// The smallest tile before a new terminal becomes a tab instead of a split. Saved by its size
+/// ("40x10"), so that the names can change. Older apps saved "small" (60 x 15), "medium" (80 x 20)
+/// and "large" (100 x 25): each reads as the option of the same size, the largest one as the
+/// nearest that is left (80 x 20).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
 pub enum MinTile {
-    Small,
+    /// 40 columns by 10 rows: two terminals side by side on a usual screen at the usual text size.
     #[default]
+    #[serde(rename = "40x10")]
+    Small,
+    #[serde(rename = "60x15", alias = "small")]
     Medium,
+    #[serde(rename = "80x20", alias = "medium", alias = "large")]
     Large,
 }
 
@@ -42,9 +48,9 @@ impl MinTile {
     /// Columns and rows.
     pub fn cells(self) -> (u32, u32) {
         match self {
-            MinTile::Small => (60, 15),
-            MinTile::Medium => (80, 20),
-            MinTile::Large => (100, 25),
+            MinTile::Small => (40, 10),
+            MinTile::Medium => (60, 15),
+            MinTile::Large => (80, 20),
         }
     }
 
@@ -74,7 +80,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { placement: Placement::Split, keep: KEEP_DEFAULT, larger_text_in_full_screen: true, min_tile: MinTile::Medium }
+        Settings { placement: Placement::Split, keep: KEEP_DEFAULT, larger_text_in_full_screen: true, min_tile: MinTile::Small }
     }
 }
 
@@ -263,8 +269,8 @@ mod tests {
     #[test]
     fn defaults_are_those_of_the_spec() {
         let s = Settings::default();
-        assert_eq!((s.placement, s.keep, s.larger_text_in_full_screen, s.min_tile), (Placement::Split, 0.60, true, MinTile::Medium));
-        assert_eq!(s.min_tile.cells(), (80, 20));
+        assert_eq!((s.placement, s.keep, s.larger_text_in_full_screen, s.min_tile), (Placement::Split, 0.60, true, MinTile::Small));
+        assert_eq!(s.min_tile.cells(), (40, 10));
         assert_eq!(s.keep_percent(), 60);
         assert!(s.is_default());
     }
@@ -272,11 +278,26 @@ mod tests {
     #[test]
     fn missing_or_unknown_fields_take_their_defaults() {
         assert_eq!(serde_json::from_str::<Settings>("{}").unwrap(), Settings::default());
-        let s: Settings = serde_json::from_str(r#"{"placement": "spiral", "keep": 0.9, "min_tile": "large", "larger_text_in_full_screen": "yes"}"#).unwrap();
+        let s: Settings = serde_json::from_str(r#"{"placement": "spiral", "keep": 0.9, "min_tile": "80x20", "larger_text_in_full_screen": "yes"}"#).unwrap();
         assert_eq!(s, Settings { keep: KEEP_MAX, min_tile: MinTile::Large, ..Settings::default() });
+        let s: Settings = serde_json::from_str(r#"{"min_tile": "120x40"}"#).unwrap();
+        assert_eq!(s.min_tile, MinTile::Small, "a size this version does not offer");
         let s: Settings = serde_json::from_str(r#"{"placement": "grid", "keep": 0.66, "larger_text_in_full_screen": false}"#).unwrap();
         assert_eq!((s.placement, s.keep, s.larger_text_in_full_screen), (Placement::Grid, 0.65, false));
         assert_eq!(serde_json::from_str::<Settings>("null").unwrap(), Settings::default());
+    }
+
+    #[test]
+    fn smallest_tiles_of_an_older_app_read_as_the_same_size_or_the_nearest() {
+        let read = |name: &str| serde_json::from_str::<Settings>(&format!(r#"{{"min_tile": "{name}"}}"#)).unwrap().min_tile;
+        assert_eq!(read("small").cells(), (60, 15));
+        assert_eq!(read("medium").cells(), (80, 20));
+        assert_eq!(read("large").cells(), (80, 20), "100 x 25 is gone: the nearest");
+        for m in MinTile::ALL {
+            let (cols, rows) = m.cells();
+            assert_eq!(serde_json::to_value(m).unwrap(), serde_json::json!(format!("{cols}x{rows}")), "saved by its size");
+            assert_eq!(read(&format!("{cols}x{rows}")), m);
+        }
     }
 
     #[test]
@@ -313,8 +334,8 @@ mod tests {
     #[test]
     fn smallest_tiles_say_their_size() {
         i18n::set(Lang::Fr);
-        assert_eq!(MinTile::Large.label(), "100 colonnes × 25 lignes");
+        assert_eq!(MinTile::Large.label(), "80 colonnes × 20 lignes");
         i18n::set(Lang::En);
-        assert_eq!(MinTile::Small.label(), "60 columns × 15 rows");
+        assert_eq!(MinTile::Small.label(), "40 columns × 10 rows");
     }
 }

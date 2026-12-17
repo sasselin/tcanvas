@@ -443,7 +443,7 @@ mod tests {
         let mut p = Persistence::new(&dir);
         p.load(&mut w);
         assert_eq!(p.last_error, None);
-        assert_eq!(w.settings, Settings { placement: Placement::Split, keep: 0.65, larger_text_in_full_screen: false, min_tile: MinTile::Small });
+        assert_eq!(w.settings, Settings { placement: Placement::Split, keep: 0.65, larger_text_in_full_screen: false, min_tile: MinTile::Medium });
         fs::remove_dir_all(dir).unwrap();
     }
 

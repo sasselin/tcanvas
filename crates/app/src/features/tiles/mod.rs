@@ -120,8 +120,9 @@ mod tests {
             place(&mut t, id, Some("a"), room(), rule, Placement::Grid);
         }
         assert_eq!(t.root, grid(&["a".into(), "b".into(), "c".into()]));
-        let min = min_tile(MinTile::Medium, Vec2::new(8.0, 16.0));
+        let min = min_tile(MinTile::Large, Vec2::new(8.0, 16.0));
         assert_eq!(min, vec2(640.0 + 12.0 + 8.0, 320.0 + TITLE_H + 12.0 + 8.0));
-        assert_eq!(min_tile(MinTile::Medium, Vec2::ZERO), min_tile(MinTile::Medium, FALLBACK_CELL), "before the first frame");
+        assert_eq!(min_tile(MinTile::Small, Vec2::new(8.0, 16.0)), vec2(320.0 + 12.0 + 8.0, 160.0 + TITLE_H + 12.0 + 8.0));
+        assert_eq!(min_tile(MinTile::Large, Vec2::ZERO), min_tile(MinTile::Large, FALLBACK_CELL), "before the first frame");
     }
 }

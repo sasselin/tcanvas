@@ -462,13 +462,13 @@ fn layout_survives_a_restart() {
         id = add_card(&mut h, "persistent", pos2(123.0, 456.0));
         let other = add_card(&mut h, "other", pos2(123.0, 456.0));
         steps(&mut h, 2);
-        // The line between them, dragged: a ratio of its own.
+        // The line between them, dragged: a ratio of its own (above the smallest tile).
         let (a, b) = (screen_of(&h, &id), screen_of(&h, &other));
-        drag(&mut h, pos2((a.max.x + b.min.x) / 2.0, a.center().y), pos2(a.min.x + 0.3 * (b.max.x - a.min.x), a.center().y));
+        drag(&mut h, pos2((a.max.x + b.min.x) / 2.0, a.center().y), pos2(a.min.x + 0.4 * (b.max.x - a.min.x), a.center().y));
         h.state_mut().dispatch(vec![Event::NewProject]);
         steps(&mut h, 2);
         tiles = h.state().world.projects[0].tiles.clone();
-        assert!(matches!(tiles.root, Some(tcanvas::features::tiles::Node::Split { ratio, .. }) if (ratio - 0.3).abs() < 0.02), "{tiles:?}");
+        assert!(matches!(tiles.root, Some(tcanvas::features::tiles::Node::Split { ratio, .. }) if (ratio - 0.4).abs() < 0.02), "{tiles:?}");
         h.state_mut().save_now();
     }
     let mut h = harness(&dir);
@@ -9172,9 +9172,9 @@ fn the_gear_opens_the_settings_and_every_change_is_saved() {
     h.get_by_label("Texte plus grand en plein écran").click();
     steps(&mut h, 2);
     assert!(!settings_of(&h).larger_text_in_full_screen);
-    combo(&h, "80 colonnes × 20 lignes").click();
+    combo(&h, "40 colonnes × 10 lignes").click();
     steps(&mut h, 2);
-    h.get_by_label("100 colonnes × 25 lignes").click();
+    h.get_by_label("80 colonnes × 20 lignes").click();
     steps(&mut h, 2);
     assert_eq!(settings_of(&h).min_tile, MinTile::Large);
     let chosen = Settings { placement: Placement::Ask, keep: 0.70, larger_text_in_full_screen: false, min_tile: MinTile::Large };
@@ -9220,7 +9220,7 @@ fn the_settings_window_in_english() {
     h.get_by_label("Where a new terminal goes");
     h.get_by_label("Room kept by the terminal that is split: 60 %");
     h.get_by_label("Smallest tile before a new terminal becomes a tab");
-    combo(&h, "80 columns × 20 rows");
+    combo(&h, "40 columns × 10 rows");
     h.get_by_label("Even grid").click();
     steps(&mut h, 2);
     assert_eq!(settings_of(&h).placement, Placement::Grid);
@@ -9245,10 +9245,10 @@ fn the_gear_stays_in_reach_in_a_narrow_window() {
 
 // --- Tiles ----------------------------------------------------------------------------------
 
-/// A project with no terminal yet, open, in a window wide enough for two terminals of 80 columns
-/// side by side (the smallest tile of the default settings).
+/// A project with no terminal yet, open, in a usual window (1440 x 900): room for two terminals
+/// side by side and a third under the second, with the smallest tile of the default settings.
 fn tiles_scene(h: &mut Harness<'_, App>) -> String {
-    h.set_size(Vec2::new(2200.0, 1000.0));
+    h.set_size(Vec2::new(1440.0, 900.0));
     let project = add_project(h, "api", Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0)));
     h.state_mut().dispatch(vec![Event::EnterSpace(project.clone())]);
     steps(h, 2);
@@ -9286,13 +9286,34 @@ fn one_terminal_fills_the_room_and_a_second_one_takes_forty_percent_beside_it() 
 }
 
 #[test]
+fn on_a_usual_screen_three_terminals_give_one_large_left_and_two_stacked_right() {
+    let dir = temp_dir("tiles-usual");
+    let mut h = harness(&dir);
+    h.set_size(Vec2::new(1440.0, 900.0));
+    let project = add_project(&mut h, "api", Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0)));
+    h.state_mut().dispatch(vec![Event::EnterSpace(project.clone())]);
+    steps(&mut h, 2);
+    let a = new_terminal(&mut h);
+    let b = new_terminal(&mut h);
+    let inner = h.state().room().width() - 8.0;
+    let (ra, rb) = (screen_of(&h, &a), screen_of(&h, &b));
+    assert!(rb.min.x > ra.max.x && close_enough(ra.height(), rb.height()), "side by side: {ra:?} {rb:?}");
+    assert!(close_enough(ra.width() + 8.0, 0.6 * inner) && close_enough(rb.width() + 8.0, 0.4 * inner), "60/40: {ra:?} {rb:?}");
+    // The new one has the keyboard: the third splits it, stacked.
+    let c = new_terminal(&mut h);
+    let (a2, rb, rc) = (screen_of(&h, &a), screen_of(&h, &b), screen_of(&h, &c));
+    assert_eq!(a2, ra, "the large one stays");
+    assert!(close_enough(rb.min.x, rc.min.x) && close_enough(rb.width(), rc.width()) && rc.min.y > rb.max.y, "stacked on the right: {rb:?} {rc:?}");
+    assert!(rb.min.x > ra.max.x && rb.height() > rc.height(), "{rb:?} {rc:?}");
+    let leaves = h.state().world.project(&project).unwrap().tiles.layout(h.state().room()).leaves.len();
+    assert_eq!(leaves, 3, "three tiles, no tab");
+}
+
+#[test]
 fn a_third_terminal_splits_the_focused_one_and_closing_gives_the_room_back() {
     let dir = temp_dir("tiles-third");
     let mut h = harness(&dir);
     tiles_scene(&mut h);
-    // High enough for 20 rows in 40 % of it.
-    h.set_size(Vec2::new(2200.0, 1300.0));
-    steps(&mut h, 2);
     let a = new_terminal(&mut h);
     let b = new_terminal(&mut h);
     let whole_b = screen_of(&h, &b);
@@ -9348,7 +9369,7 @@ fn dragging_the_line_between_two_terminals_resizes_them_and_a_double_click_evens
     assert!(screen_of(&h, &a).width() < ra.width() - 200.0 && screen_of(&h, &b).width() > rb.width() + 200.0, "resized");
     assert!(h.state().cards.written(&a).is_empty() && h.state().cards.written(&b).is_empty(), "nothing typed into the terminals");
 
-    // Never below the smallest tile (80 columns) while there is room for it: dragged all the way,
+    // Never below the smallest tile (40 columns) while there is room for it: dragged all the way,
     // the line stops there.
     let line = widget_rect(&h, "Ligne entre api et web");
     drag(&mut h, line.center(), pos2(room.min.x + 2.0, line.center().y));
@@ -9388,8 +9409,8 @@ fn a_terminal_that_would_make_a_tile_too_small_becomes_a_tab_shown_in_the_header
     let mut h = harness(&dir);
     let project = add_project(&mut h, "api", Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0)));
     h.state_mut().dispatch(vec![Event::EnterSpace(project.clone())]);
-    // A narrow window: neither 40 % of the width nor of the height holds 80 columns by 20 rows.
-    h.set_size(Vec2::new(1100.0, 700.0));
+    // A small window: neither 40 % of the width nor of the height holds 40 columns by 10 rows.
+    h.set_size(Vec2::new(900.0, 560.0));
     steps(&mut h, 2);
     let a = new_terminal(&mut h);
     h.state_mut().dispatch(vec![Event::RenameCard(a.clone(), Some("api".into()))]);
