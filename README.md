@@ -38,8 +38,8 @@ also keeps the **worktrees** your agents work in, a **task list** they can read 
   at work or with changes. It collapses to the projects where something waits.
 - **Terminals that never overlap**: the one you drop keeps its place, its neighbors move aside.
 - **Linked folder**: new terminals in a group open in its folder, picked with a WSL folder browser.
-- **Live changes**: modified files, their diffs against `HEAD` with line numbers, and the branch's
-  recent commits, file by file.
+- **Live changes**: modified files, their diffs against `HEAD` with line numbers, in one column or
+  side by side, and the branch's recent commits, file by file.
 - **A whole canvas per group**: one header above it holds all that is about the open project (its
   name and menu, branch and worktrees, folder, linked projects, new terminal), and terminals stay
   in the group wherever they are dropped.
@@ -81,6 +81,8 @@ also keeps the **worktrees** your agents work in, a **task list** they can read 
 ![Linking a folder to a new group: the WSL folder browser, git repositories marked](docs/screenshots/folder.png)
 
 ![The "Changes" panel: uncommitted files, a live diff and the recent commits](docs/screenshots/changes.png)
+
+![The same file side by side: the old text on the left, the new one on the right](docs/screenshots/side-by-side.png)
 
 ![A commit in the "Changes" panel: its message, its files and the diff of the first one](docs/screenshots/commit.png)
 
@@ -217,7 +219,8 @@ coding agent hooks), `tcanvas-agent hooks [bash|zsh]` (print the hooks without i
 | Changes panel: drag the line between the list and the diff · **double-click** it | Resize them · back to the default size (kept after a restart) |
 | A commit in the Changes panel · one of its files | Unfold its message and its files, the first one shown · show the diff of that file |
 | **Show all** *n* in the Changes panel | List every uncommitted file, not only the first five (the one shown is always listed) |
-| Drag over the lines of a diff | Select them: copying takes their text, without line numbers nor signs |
+| Drag over the lines of a diff | Select them: copying takes their text, without line numbers nor signs. Side by side, the selection stays on the side it started on |
+| **Unified** · **Side by side** in the Changes panel | Show removed and added lines in one column · the old text on the left, the new one on the right (kept after a restart). Both sides scroll together |
 | **Wrap** in the Changes panel | Continue long diff lines on the next row instead of scrolling sideways |
 | Magnifier at the bottom | The text filter (`Ctrl+Shift+F`) |
 | *n* **waiting**, *n* **idle**... at the bottom · Ctrl+click | Show only the terminals in that status · add it to the filter |
@@ -284,7 +287,9 @@ locking the index). The **Changes** panel lists uncommitted files, most recent f
 `+/−` counts; files touched in the last few seconds are highlighted. Below them, the branch's
 recent commits; click a file to see its diff, or a commit to unfold its message and its files. Every
 line has its old and new numbers; a file that is new, deleted, renamed, binary or too large to be
-shown whole says so. With **Follow** (on by default), the
+shown whole says so. **Side by side** puts removed lines in front of those that replace them; it needs
+a panel at least 700 points wide (the list of files gives it room), and comes back by itself when
+the window is wide enough again. With **Follow** (on by default), the
 diff of the latest modified file or commit shows up on its own; clicking a file or a commit
 stops following.
 A pencil on another project in the rail means files are being written there right now. Outside git: list
