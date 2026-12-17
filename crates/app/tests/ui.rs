@@ -3062,6 +3062,29 @@ fn a_lone_main_checkout_with_merged_branches() {
 /// Fifteen worktrees with long branch names: the list scrolls, everything in it is reachable, and
 /// the rows under it stay in the window.
 #[test]
+fn a_terminal_that_does_not_fit_in_the_branch_menu_goes_to_the_next_line() {
+    let dir = temp_dir("branch-menu-wrap");
+    let mut h = harness_in(&dir, Lang::En);
+    let (main, _) = shop_group(&mut h);
+    let at = h.state().world.card(&main).unwrap().rect;
+    let mut names = Vec::new();
+    for n in 0..4 {
+        let id = add_card(&mut h, "terminal-of-the-shop", pos2(at.min.x + 30.0 * n as f32, at.max.y + 40.0));
+        let card = h.state_mut().world.card_mut(&id).unwrap();
+        (card.cwd, card.project) = (Some("/home/me/shop".into()), Some("p-shop".into()));
+        names.push(format!("terminal-of-the-shop ({})", n + 1));
+    }
+    h.state_mut().dispatch(vec![shop_worktrees("p-shop")]);
+    steps(&mut h, 3);
+    branch_menu(&mut h);
+    let rects: Vec<Rect> = names.iter().map(|n| widget_rect(&h, n)).collect();
+    assert!(rects.iter().all(|r| r.height() < 24.0), "each on one line: {rects:?}");
+    assert!(rects[3].min.y > rects[0].max.y - 1.0, "on several lines: {rects:?}");
+    let menu = widget_rect(&h, "New worktree…").expand(1.0).x_range();
+    assert!(rects.iter().all(|r| menu.contains(r.min.x) && menu.contains(r.max.x)), "inside the menu {menu:?}: {rects:?}");
+}
+
+#[test]
 fn the_branch_menu_stays_usable_with_many_worktrees() {
     let dir = temp_dir("many-worktrees");
     let mut h = harness(&dir);
