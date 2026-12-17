@@ -531,6 +531,28 @@ pub fn git_command(dir: &Path) -> Command {
     cmd
 }
 
+/// Put before every `diff` or `show` whose text the app reads: whatever the user's settings, paths
+/// carry `a/` and `b/`, accents are not escaped, and nothing else is mixed in (signatures, submodule
+/// logs). Lists read with `-z` do not need it. A name
+/// that is not UTF-8 then comes as raw bytes, shown with replacement characters in the diff's text
+/// only: requests and lists still name it as `name_text` does.
+pub const DIFF_CONFIG: [&str; 14] = [
+    "-c",
+    "diff.noprefix=false",
+    "-c",
+    "diff.mnemonicPrefix=false",
+    "-c",
+    "diff.srcPrefix=a/",
+    "-c",
+    "diff.dstPrefix=b/",
+    "-c",
+    "diff.submodule=short",
+    "-c",
+    "log.showSignature=false",
+    "-c",
+    "core.quotepath=off",
+];
+
 fn git(dir: &Path, args: &[&str]) -> Option<Output> {
     // No optional lock on the index: never get in the way of the user's (or Claude's) git.
     git_command(dir).args(args).env("GIT_OPTIONAL_LOCKS", "0").output().ok()
@@ -684,7 +706,8 @@ fn show_commit(w: &Watched, sha: &str) -> Result<(String, bool), Problem> {
     }
     let dir = resolve(&w.path)?;
     // Header in standard git format: git's output is not translated.
-    let out = git(&dir, &["show", "--no-color", "--no-ext-diff", "-M", "--stat", "--patch", "--format=commit %H%nAuthor: %an <%ae>%nDate:   %ad%n%n%w(0,4,4)%B", "--date=format:%Y-%m-%d %H:%M", sha]);
+    let show = ["show", "--no-color", "--no-ext-diff", "-M", "--stat", "--patch", "--format=commit %H%nAuthor: %an <%ae>%nDate:   %ad%n%n%w(0,4,4)%B", "--date=format:%Y-%m-%d %H:%M", sha];
+    let out = git(&dir, &[&DIFF_CONFIG[..], &show].concat());
     match out.filter(|o| o.status.success()) {
         Some(o) => Ok(truncate(String::from_utf8_lossy(&o.stdout).into_owned(), MAX_DIFF)),
         None => Err(Problem::CommitNotFound),
@@ -884,7 +907,7 @@ fn diff(w: &Watched, file: &str) -> Result<(String, bool), Problem> {
         Some(ChangeKind::Renamed(from)) => [os(&["diff", &repo.base, "--no-color", "--no-ext-diff", "-M", "--"]), vec![name_path(from).into_os_string(), name_path(file).into_os_string()]].concat(),
         _ => [os(&["diff", &repo.base, "--no-color", "--no-ext-diff", "--"]), vec![name_path(file).into_os_string()]].concat(),
     };
-    let out = git_os(&repo.top, &args);
+    let out = git_os(&repo.top, &[os(&DIFF_CONFIG), args].concat());
     let text = out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
     if text.is_empty() {
         return Err(Problem::NoDiff);

@@ -5,6 +5,7 @@
 //! (`view_key`), and the panel shows it instead of the group's folder. The panel has a second mode, the
 //! review of a worktree's whole branch against its base (`review`).
 
+pub mod diff;
 pub mod merge;
 pub mod review;
 
