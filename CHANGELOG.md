@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.12](https://github.com/sasselin/tcanvas/compare/v0.1.11...v0.1.12) - 2026-12-17
+
+### Added
+
+- Reply to a coding agent from the queue ([#93](https://github.com/sasselin/tcanvas/pull/93))
+- Show diffs side by side ([#92](https://github.com/sasselin/tcanvas/pull/92))
+- Show line numbers in diffs and the files of each commit ([#91](https://github.com/sasselin/tcanvas/pull/91))
+- Put changes and tasks in a drawer above a status bar ([#89](https://github.com/sasselin/tcanvas/pull/89))
+- Gather the open project's actions in one header ([#87](https://github.com/sasselin/tcanvas/pull/87))
+- Show what waits for you at the top of the rail ([#86](https://github.com/sasselin/tcanvas/pull/86))
+- List every project in a collapsible rail on the left ([#85](https://github.com/sasselin/tcanvas/pull/85))
+- Tell a coding agent that expects a message from one that asks a question ([#84](https://github.com/sasselin/tcanvas/pull/84))
+- Give the interface its own font, icons and a clearer palette ([#82](https://github.com/sasselin/tcanvas/pull/82))
+
+### Fixed
+
+- Say project everywhere instead of group ([#94](https://github.com/sasselin/tcanvas/pull/94))
+- Keep terminal names on one line in the branch menu ([#88](https://github.com/sasselin/tcanvas/pull/88))
+- Keep the user's git settings out of the diffs ([#81](https://github.com/sasselin/tcanvas/pull/81))
+- *(agent)* Send several lines as one text to a scrolled up terminal ([#95](https://github.com/sasselin/tcanvas/pull/95))
+- Keep the user's last prompt in the title bar when subagents report ([#90](https://github.com/sasselin/tcanvas/pull/90))
+
 ## [0.1.11](https://github.com/sasselin/tcanvas/compare/v0.1.10...v0.1.11) - 2026-12-17
 
 ### Added
