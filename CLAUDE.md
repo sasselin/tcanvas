@@ -46,7 +46,7 @@ Cargo workspace (`Cargo.toml`, edition 2024, resolver 3):
   on a permission prompt usually means "Yes": when in doubt the mark is `asking`, and
   `SendText { only_if_ready }` checks it again before the paste and before the Enter, and refuses
   several lines where they could be several Enters (`send.rs`, `takes_lines`: depends on the tmux
-  version). Without
+  version; copy mode is left first, it hides the answer). Without
   hooks, a known agent CLI quiet for 5 s counts as waiting (for what is unknown). The same hook keeps the last prompt
   and moves prompt/turn marks (with the checked-out commit) that a started task's status follows
   (`tasks/start.rs`, `Follow`). `install-hooks --tasks` is the separate, opt-in task integration
@@ -314,8 +314,11 @@ cargo build --release --target x86_64-pc-windows-gnu -p tcanvas   # Windows cros
   keyboard: what the filter or the drawer borrowed comes back to the field. Whatever closes it
   (Escape, the row leaving, a reply sent) leaves the keyboard to no terminal, so that what is typed on
   goes nowhere; a second Escape gives it back. Drafts stay in memory, one per terminal, never on disk.
-- A key held down types nothing in a terminal that got the keyboard meanwhile (`App::route_input`),
-  and only a first press of Escape gives the keyboard back, never its repeats
+- A key held down types nothing in a terminal that got the keyboard meanwhile (`shell/held_key.rs`):
+  a key event on its way to a terminal is dropped only when it is surely a repeat of the last key
+  pressed, whose press went elsewhere. In doubt it goes through: never lose typing. Compare keys by
+  their place (`physical_key`): a key's name changes with the modifiers between press and release.
+  Only a first press of Escape gives the keyboard back, never its repeats
   (`widgets::escape_pressed`).
 - The agent's answers are handled, then overdue sends given up, in that order and even without a frame
   (`App::settle`, called from `logic`: a minimized or covered window draws none). Closing the window

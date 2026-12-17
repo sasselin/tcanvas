@@ -3,6 +3,7 @@
 pub mod event;
 pub mod fonts;
 pub mod fuzzy;
+pub mod held_key;
 pub mod i18n;
 pub mod icons;
 pub mod launch;
@@ -11,8 +12,9 @@ pub mod version;
 pub mod widgets;
 pub mod world;
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::path::PathBuf;
+use std::time::Instant;
 
 use egui::{CentralPanel, Frame, Popup, Ui};
 
@@ -37,7 +39,8 @@ use crate::features::wires::{self, Wires};
 use crate::features::worktrees::Worktrees;
 use crate::features::worktrees::menu::ButtonWidths;
 use event::{Event, SendOutcome};
-use world::{Card, CardId, Project, World};
+use held_key::HeldKey;
+use world::{Card, Project, World};
 
 pub struct Config {
     pub launcher: Launcher,
@@ -74,8 +77,7 @@ pub struct App {
     persistence: Persistence,
     pub updates: Updates,
     shortcuts: Vec<Shortcut>,
-    /// The keys held down, with the terminal that got each press (`None`: the app did).
-    held_keys: HashMap<egui::Key, Option<CardId>>,
+    held_key: HeldKey,
     /// The window was asked to close while a text was being sent: it closes once that went through.
     closing: bool,
     /// Shown in the rail: `version::current()`, pinned by the screenshot scenes so the README
@@ -112,7 +114,7 @@ impl App {
             updates: Updates::new(ctx.clone(), &config.config_dir, version::current(), config.update_check),
             persistence,
             shortcuts: Vec::new(),
-            held_keys: HashMap::new(),
+            held_key: HeldKey::default(),
             closing: false,
             version: version::current(),
         }
@@ -180,27 +182,11 @@ impl App {
     }
 
     /// Removes global shortcuts, then gives the rest of the keyboard input to the focused terminal.
-    /// A key held down while the keyboard moved to a terminal types nothing there: the Escape that
-    /// closes a window, the Enter that chooses a row.
+    /// Before that, what a terminal would get of a key held down since before it had the keyboard is
+    /// dropped (`HeldKey`), and nothing else.
     fn route_input(&mut self, events: &mut Vec<egui::Event>, typing_elsewhere: bool) {
-        let to = self.world.focused.clone().filter(|_| !typing_elsewhere);
-        let held = &mut self.held_keys;
-        // The text of a key comes right after it.
-        let mut dropped = false;
-        events.retain(|ev| {
-            dropped = match ev {
-                egui::Event::Key { key, pressed: true, .. } => to.is_some() && *held.entry(*key).or_insert_with(|| to.clone()) != to,
-                egui::Event::Text(_) => dropped,
-                _ => false,
-            };
-            match ev {
-                egui::Event::Key { key, pressed: true, .. } if to.is_none() => _ = held.entry(*key).or_insert(None),
-                egui::Event::Key { key, pressed: false, .. } => _ = held.remove(key),
-                egui::Event::WindowFocused(false) => held.clear(),
-                _ => {}
-            }
-            !dropped
-        });
+        let to = self.world.focused.as_ref().filter(|_| !typing_elsewhere);
+        self.held_key.drop_repeats(events, to, Instant::now());
         events.retain(|ev| match shortcut_of(ev) {
             Some(s) => {
                 self.shortcuts.push(s);
@@ -534,6 +520,8 @@ impl eframe::App for App {
 
     /// Before each frame, and without one while the window is minimized or covered.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // An alert says whether the user is there. Without a frame, only `raw` is up to date.
+        self.world.window_focused = ctx.input(|i| i.raw.focused);
         self.settle();
         self.hold_close(ctx);
     }

@@ -478,9 +478,9 @@ sent stays in the field, with the reason. If it was typed in the terminal withou
 no answer came and it may have arrived, the field says that too, before you send anything again. Each
 terminal keeps its draft until it is closed or the app quits; drafts are not saved to disk.
 
-Several lines are sent only where they arrive as one message, which depends on tmux: up to 3.3 and
-from 3.7 it can tell. With tmux 3.4 to 3.6, write a reply on one line: one of several is refused, and
-kept.
+**Limit, with tmux 3.4 to 3.6** (Ubuntu 24.04 has 3.4): write a reply on one line. These versions
+cannot tell whether several lines would arrive as one message, so such a reply is refused, and kept.
+Up to 3.3 and from 3.7, several lines are sent when the agent takes them as one.
 
 What the app knows is what the agent's hooks say. Only Claude Code and Qwen Code report the tasks they
 run in the background: with the others, look at the terminal before you answer.

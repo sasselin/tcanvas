@@ -262,6 +262,8 @@ pub enum Event {
     /// comes if the agent answers late.
     TextSendOutcome {
         card: CardId,
+        /// The text, as it was asked.
+        text: String,
         outcome: SendOutcome,
         only_if_ready: bool,
     },

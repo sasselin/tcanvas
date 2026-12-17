@@ -8907,6 +8907,40 @@ fn a_key_held_down_while_the_keyboard_moves_types_nothing_in_the_terminal() {
     assert_eq!(h.state().cards.written(&near), b"\r\r");
 }
 
+/// A symbol is released under another name than it was pressed, once Shift is up: it is typed in
+/// every terminal all the same.
+#[test]
+fn shifted_symbols_are_typed_in_one_terminal_after_the_other() {
+    let dir = temp_dir("shifted-symbols");
+    let mut h = harness(&dir);
+    let (shell, _, near) = reply_scene(&mut h);
+    let key = |key, pressed, modifiers| egui::Event::Key { key, physical_key: Some(Key::Semicolon), pressed, repeat: false, modifiers };
+    for id in [&shell, &near, &shell, &near] {
+        h.state_mut().dispatch(vec![Event::FocusCard(id.clone())]);
+        for _ in 0..2 {
+            one_frame(&mut h, vec![key(Key::Colon, true, Modifiers::SHIFT), egui::Event::Text(":".into())]);
+            one_frame(&mut h, vec![key(Key::Semicolon, false, Modifiers::NONE)]);
+        }
+    }
+    assert_eq!([&shell, &near].map(|id| h.state().cards.written(id)), [b"::::".to_vec(), b"::::".to_vec()]);
+}
+
+/// Nothing is drawn while the window is minimized: alerts still know that the user is away.
+#[test]
+fn an_alert_raised_without_a_frame_knows_the_window_is_not_focused() {
+    use eframe::App as _;
+    let dir = temp_dir("logic-focus");
+    let mut h = harness(&dir);
+    reply_scene(&mut h);
+    assert!(h.state().world.window_focused);
+    let ctx = h.ctx.clone();
+    for focused in [false, true] {
+        let input = egui::RawInput { focused, ..Default::default() };
+        let _ = ctx.run_logic(&input, |ctx| h.state_mut().logic(ctx, &mut eframe::Frame::_new_kittest()));
+        assert_eq!(h.state().world.window_focused, focused);
+    }
+}
+
 /// An Escape held since before the field had the keyboard does not take it away.
 #[test]
 fn an_escape_held_down_since_before_leaves_the_field_alone() {
@@ -9011,6 +9045,51 @@ fn a_late_answer_corrects_what_was_said() {
     assert!(h.query_by_label("Envoi…").is_some());
     answer(&mut h, 3, None, false);
     assert_eq!(draft(&h, &near), None);
+}
+
+/// The first try arrived, but its answer came too late: the second one, refused since the agent is at
+/// work, does not say otherwise, whichever answer comes first.
+#[test]
+fn a_text_that_arrived_late_is_not_said_refused_by_its_second_try() {
+    for late_first in [true, false] {
+        let dir = temp_dir("reply-late-retry");
+        let mut h = harness(&dir);
+        let (_, _, near) = reply_scene(&mut h);
+        send_reply(&mut h, "go on");
+        h.state_mut().cards.overdue_sends();
+        steps(&mut h, 3);
+        h.key_press(Key::Enter);
+        steps(&mut h, 2);
+        let answers = [(0, None), (1, Some(Problem::NotReady))];
+        for (request, problem) in if late_first {
+            answers
+        } else {
+            let [a, b] = answers;
+            [b, a]
+        } {
+            answer(&mut h, request, problem, false);
+        }
+        assert_eq!((draft(&h, &near), h.state().cards.unsent_text(&near)), (None, None), "{late_first}");
+        assert!(h.query_by_label_contains("Non envoyé : ").is_none());
+    }
+    // Another text was tried since: refused, it was not sent.
+    for late_first in [true, false] {
+        let dir = temp_dir("reply-late-other");
+        let mut h = harness(&dir);
+        let (_, _, near) = reply_scene(&mut h);
+        send_reply(&mut h, "go on");
+        h.state_mut().cards.overdue_sends();
+        steps(&mut h, 3);
+        type_text(&mut h, "!");
+        h.key_press(Key::Enter);
+        steps(&mut h, 2);
+        let order = if late_first { [0, 1] } else { [1, 0] };
+        for request in order {
+            answer(&mut h, request, (request == 1).then_some(Problem::NotReady), false);
+        }
+        assert_eq!(draft(&h, &near).as_deref(), Some("go on!"), "{late_first}");
+        assert!(h.query_by_label_contains("Non envoyé : ").is_some());
+    }
 }
 
 #[test]
@@ -9311,7 +9390,8 @@ fn a_reply_without_an_answer_may_have_arrived() {
     h.get_by_label("Renvoyer").click();
     steps(&mut h, 3);
     assert_eq!(replies_sent(&h).len(), 2);
-    let no_answer = Event::TextSendOutcome { card: near.clone(), outcome: tcanvas::shell::event::SendOutcome::Refused(tcanvas::shell::event::SendRefusal::NoAnswer), only_if_ready: true };
+    let no_answer =
+        Event::TextSendOutcome { card: near.clone(), text: "go on".into(), outcome: tcanvas::shell::event::SendOutcome::Refused(tcanvas::shell::event::SendRefusal::NoAnswer), only_if_ready: true };
     h.state_mut().dispatch(vec![no_answer]);
     steps(&mut h, 3);
     assert!(h.query_by_label_contains("Sans confirmation : l'agent n'a pas répondu à temps").is_some());

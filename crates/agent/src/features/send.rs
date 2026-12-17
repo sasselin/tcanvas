@@ -26,7 +26,9 @@
 //! program that has not asked for bracketed paste would read each line break as an Enter, and only
 //! the last one is checked. tmux 3.7 tells (`#{bracket_paste_flag}`). Up to 3.3, tmux asks its
 //! clients for bracketed paste exactly when the active pane's program did, so the app knows. From 3.4
-//! to 3.6 it always asks them: nothing tells, and such a message is refused.
+//! to 3.6 it always asks them: nothing tells, and such a message is refused. Copy mode hides what
+//! the program asked for, from the flag and from the clients: it is left first (the Enter leaves it
+//! anyway), and where only the app knows, it is told to ask again (`Problem::ScrolledUp`).
 //!
 //! Two cases are known and accepted, where the process in the foreground is the one the mark
 //! names although the agent no longer reads the terminal: a wrapper script that runs the agent in
@@ -185,6 +187,35 @@ pub struct ReadyPane {
     bracket_flag: String,
     /// The version of the tmux server.
     version: String,
+    /// `#{pane_mode}`: empty when the pane shows its program.
+    mode: String,
+    /// The text has several lines: tmux brackets no paste while the pane is scrolled up.
+    lines: bool,
+}
+
+/// A text of several lines may go to `pane`: only where they arrive as one (the module's doc).
+fn check_lines(session: &str, pane: ReadyPane, client: Option<bool>, check: impl Fn() -> Result<Option<ReadyPane>, Problem>) -> Result<Option<ReadyPane>, Problem> {
+    let told = |pane: &ReadyPane, client| takes_lines(&pane.bracket_flag, &pane.version, client);
+    // Nothing would tell, scrolled up or not.
+    if told(&pane, client).is_none() {
+        return Err(Problem::SeveralLines { known: false });
+    }
+    if pane.mode.is_empty() {
+        return if told(&pane, client) == Some(true) { Ok(Some(ReadyPane { lines: true, ..pane })) } else { Err(Problem::SeveralLines { known: true }) };
+    }
+    let busy = |mode: &str| Err(Problem::PaneBusy { session: session.to_string(), mode: mode.to_string() });
+    if !matches!(pane.mode.as_str(), "copy-mode" | "view-mode") {
+        return busy(&pane.mode);
+    }
+    run_guarded(session, &leave_copy_mode(session, &pane))?;
+    if pane.bracket_flag.is_empty() {
+        return Err(Problem::ScrolledUp);
+    }
+    match check()? {
+        Some(now) if !now.mode.is_empty() => busy(&now.mode),
+        Some(now) if told(&now, None) != Some(true) => Err(Problem::SeveralLines { known: true }),
+        now => Ok(now.map(|pane| ReadyPane { lines: true, ..pane })),
+    }
 }
 
 /// Whether the lines of a paste arrive as one text in a pane: `flag` is its `#{bracket_paste_flag}`
@@ -207,10 +238,11 @@ impl ReadyPane {
     /// foreground program again when it runs the command.
     fn condition(&self) -> String {
         let pane = format!("#{{&&:#{{m:ready *,#{{{}}}}},#{{&&:#{{==:#{{pane_pid}},{}}},#{{?#{{pane_synchronized}},0,1}}}}}}", agent_hooks::PANE_OPTION, self.pane_pid);
-        match &self.program {
+        let pane = match &self.program {
             Some(program) => format!("#{{&&:{pane},#{{==:#{{pane_current_command}},{program}}}}}"),
             None => pane,
-        }
+        };
+        if self.lines { format!("#{{&&:{pane},#{{?#{{pane_in_mode}},0,1}}}}") } else { pane }
     }
 }
 
@@ -218,13 +250,16 @@ impl ReadyPane {
 /// a message, by its own mark.
 fn ready_pane(session: &str) -> Result<ReadyPane, Problem> {
     let target = format!("={session}:");
-    let format =
-        format!("#{{session_name}} #{{pane_dead}} #{{pane_pid}} #{{{}}}|#{{{}}}|#{{bracket_paste_flag}}|#{{version}}|#{{pane_current_command}}", agent_hooks::PANE_OPTION, agent_hooks::SESSION_OPTION);
+    let format = format!(
+        "#{{session_name}} #{{pane_dead}} #{{pane_pid}} #{{{}}}|#{{{}}}|#{{bracket_paste_flag}}|#{{version}}|#{{pane_mode}}|#{{pane_current_command}}",
+        agent_hooks::PANE_OPTION,
+        agent_hooks::SESSION_OPTION
+    );
     let out = tmux(&["display-message", "-p", "-t", &target, &format]).map_err(|e| Problem::SendFailed { detail: e.to_string() })?;
     let stdout = String::from_utf8_lossy(&out.stdout);
-    let mut parts = stdout.splitn(5, '|');
+    let mut parts = stdout.splitn(6, '|');
     let mut part = || parts.next().unwrap_or_default();
-    let (pane, session_id, bracket_flag, version, program) = (part(), part(), part(), part(), part());
+    let (pane, session_id, bracket_flag, version, mode, program) = (part(), part(), part(), part(), part(), part());
     let mut fields = pane.splitn(4, ' ');
     if fields.next() != Some(session) {
         return Err(Problem::SessionNotFound { session: session.to_string() });
@@ -241,7 +276,7 @@ fn ready_pane(session: &str) -> Result<ReadyPane, Problem> {
     let program = Some(program.trim_end_matches('\n').to_string()).filter(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)));
     let session_id = agent_hooks::trusted(agent_hooks::decode_owned(session_id).as_ref(), Some(fg.pid));
     let key = agent_hooks::agent_key(pane_pid, fg.pid, session_id.as_deref());
-    Ok(ReadyPane { pane_pid, agent: fg.pid, program, key, bracket_flag: bracket_flag.into(), version: version.into() })
+    Ok(ReadyPane { pane_pid, agent: fg.pid, program, key, bracket_flag: bracket_flag.into(), version: version.into(), mode: mode.into(), lines: false })
 }
 
 /// One tmux command, run by the server as a whole: against the active pane of `session`, prints
@@ -266,6 +301,13 @@ fn guarded(session: &str, ready: Option<&ReadyPane>, cleanup: &str, act: &str) -
 pub fn paste_command(session: &str, buffer: &str, ready: Option<&ReadyPane>) -> Vec<String> {
     let t = format!("={session}:");
     guarded(session, ready, &format!("delete-buffer -b {buffer} ; "), &format!("paste-buffer -p -d -b {buffer} -t '{t}' ; display-message -p tcanvas-done"))
+}
+
+/// Copy mode (or view mode) left, while the pane still is as it was found.
+fn leave_copy_mode(session: &str, ready: &ReadyPane) -> Vec<String> {
+    let t = format!("={session}:");
+    let act = format!("if-shell -F -t '{t}' '#{{pane_in_mode}}' {{ send-keys -t '{t}' -X cancel }} ; display-message -p tcanvas-done");
+    guarded(session, Some(ready), "", &act)
 }
 
 /// The Enter: copy mode (or view mode) left first, then Enter, unless that uncovers another tmux
@@ -312,10 +354,7 @@ pub fn send(r: &Request, delay: Duration) -> Result<(), Failure> {
         if r.agent.as_ref().is_some_and(|agent| *agent != ready.key) { Err(Problem::NotReady) } else { Ok(Some(ready)) }
     };
     let lines = |ready: Option<ReadyPane>| match &ready {
-        Some(pane) if text_has_lines(&r.text) => match takes_lines(&pane.bracket_flag, &pane.version, r.bracketed) {
-            Some(true) => Ok(ready),
-            refused => Err(Problem::SeveralLines { known: refused.is_some() }),
-        },
+        Some(_) if text_has_lines(&r.text) => check_lines(session, ready.expect("some"), r.bracketed, check),
         _ => Ok(ready),
     };
     if expired() {
@@ -432,7 +471,8 @@ mod tests {
 
     #[test]
     fn the_ready_check_is_in_the_command_that_acts() {
-        let ready = ReadyPane { pane_pid: 42, agent: 43, program: Some("claude".into()), key: "42 43 s".into(), bracket_flag: String::new(), version: "3.2a".into() };
+        let ready =
+            ReadyPane { pane_pid: 42, agent: 43, program: Some("claude".into()), key: "42 43 s".into(), bracket_flag: String::new(), version: "3.2a".into(), mode: String::new(), lines: false };
         let cond = "'#{&&:#{&&:#{m:ready *,#{@tc_agent}},#{&&:#{==:#{pane_pid},42},#{?#{pane_synchronized},0,1}}},#{==:#{pane_current_command},claude}}'";
         let paste = &paste_command("tc_x", "b1", Some(&ready))[6];
         assert!(paste.contains(&format!("if-shell -F -t '=tc_x:' {cond} {{ paste-buffer -p -d -b b1 -t '=tc_x:' ; display-message -p tcanvas-done }} {{ delete-buffer -b b1 ; display-message -p -t '=tc_x:' 'tcanvas-notready' }}")), "{paste}");

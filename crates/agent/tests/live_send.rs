@@ -623,9 +623,40 @@ fn several_lines_go_only_where_they_arrive_as_one_message() {
                 want += if asked { pasted } else { "" };
             }
         }
+        // Scrolled up: copy mode hides what the program asked for. It is left first; up to 3.3, the app
+        // then looks again.
+        server.tmux(&["copy-mode", "-t", &format!("={session}:")]);
+        let scrolled = agent.message_to(id + 3, session, two, None, Some(false));
+        match tmux_minor() {
+            ..=3 => {
+                assert_eq!((scrolled, server.mode(session).as_str()), ((Some(Problem::ScrolledUp), false), "0"));
+                assert_eq!(agent.message_to(id + 4, session, two, None, Some(asked)), if asked { (None, false) } else { refused(true) });
+                want += if asked { pasted } else { "" };
+            }
+            4..=6 => assert_eq!((scrolled, server.mode(session).as_str()), (refused(false), "1 copy-mode"), "nothing to look at: left as it is"),
+            _ => {
+                assert_eq!(scrolled, if asked { (None, false) } else { refused(true) });
+                want += if asked { pasted } else { "" };
+            }
+        }
         assert_eq!(agent.message_to(id + 2, session, "three", None, None), (None, false));
-        want += if asked { "\x1b[200~three\x1b[201~\n" } else { "three\n" };
+        // (Still scrolled up there, where tmux brackets no paste.)
+        let bracketed = asked && !(4..=6).contains(&tmux_minor());
+        want += if bracketed { "\x1b[200~three\x1b[201~\n" } else { "three\n" };
         server.wait_file(&out, &want);
+        // Scrolled up right after the check: not pasted line by line.
+        if asked && !(4..=6).contains(&tmux_minor()) {
+            server.after_check(&format!("copy-mode -t '={session}:'"));
+            assert_eq!(agent.message_to(id + 6, session, two, None, Some(true)), (Some(Problem::NotReady), false));
+            server.tmux(&["set-hook", "-gu", "after-display-message"]);
+            server.tmux(&["send-keys", "-t", &format!("={session}:"), "-X", "cancel"]);
+            assert_eq!(server.file(&out), want);
+        }
+        // Another tmux screen takes the keys: said as such.
+        server.tmux(&["clock-mode", "-t", &format!("={session}:")]);
+        let clock = agent.message_to(id + 5, session, two, None, Some(asked));
+        let busy = (Some(Problem::PaneBusy { session: session.into(), mode: "clock-mode".into() }), false);
+        assert_eq!(clock, if (4..=6).contains(&tmux_minor()) { refused(false) } else { busy });
     }
     assert_eq!(server.tmux(&["list-buffers"]), "", "no buffer left behind");
 }

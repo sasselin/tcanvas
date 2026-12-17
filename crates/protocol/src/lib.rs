@@ -150,6 +150,10 @@ pub enum Problem {
     SeveralLines {
         known: bool,
     },
+    /// Text of several lines not sent yet: its pane was scrolled up (copy mode), which hides whether
+    /// its program asked for bracketed paste. Copy mode is left now: to be asked again once the app's
+    /// client knows (`AgentCmd::SendText::bracketed`).
+    ScrolledUp,
     /// Worktree not created: git does not accept this branch name (`git check-ref-format
     /// --branch`), or it could pass for an option or a revision (`-x`, `@{-1}`, `HEAD`).
     InvalidBranchName {

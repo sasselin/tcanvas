@@ -290,22 +290,34 @@ fn a_reply_reaches_only_an_agent_that_expects_it() {
     assert_eq!(s.got("ready.txt"), "up\ngo on\n", "once");
     s.end_agent(&shell);
 
-    // Two lines: one message, where this tmux tells that they arrive as one.
-    s.ready_agent("lines.txt");
-    let id = s.id.clone();
-    wait(&mut s.h, "bracketed paste is on", 10, |h| h.state().cards.bracketed_paste(&id));
-    s.type_text("go on");
-    s.h.key_press_modifiers(Modifiers::SHIFT, Key::Enter);
-    s.type_text("and test");
-    s.h.key_press(Key::Enter);
-    s.settled();
+    // Two lines: one message, where this tmux tells that they arrive as one, scrolled up or not.
     let version = String::from_utf8_lossy(&in_wsl("tmux").arg("-V").output().unwrap().stdout).trim().to_string();
-    if ["tmux 3.4", "tmux 3.5", "tmux 3.6"].iter().any(|v| version.starts_with(v)) {
-        assert_eq!((s.got("lines.txt").as_str(), s.draft().as_deref()), ("up\n", Some("go on\nand test")), "{version} cannot tell");
-    } else {
-        assert_eq!((s.got("lines.txt").as_str(), s.draft()), ("up\ngo on\nand test\n", None), "{version}");
+    let untold = ["tmux 3.4", "tmux 3.5", "tmux 3.6"].iter().any(|v| version.starts_with(v));
+    for (scrolled, out) in [(false, "lines.txt"), (true, "scrolled.txt")] {
+        s.ready_agent(out);
+        let id = s.id.clone();
+        wait(&mut s.h, "bracketed paste is on", 10, |h| h.state().cards.bracketed_paste(&id));
+        s.select_draft();
+        s.type_text("go on");
+        s.h.key_press_modifiers(Modifiers::SHIFT, Key::Enter);
+        s.type_text("and test");
+        if scrolled {
+            s.tmux(&["copy-mode", "-t", &s.target()]);
+            if !untold {
+                // Up to 3.3, copy mode shows as a program that takes no bracketed paste.
+                s.settled();
+            }
+        }
+        s.h.key_press(Key::Enter);
+        s.settled();
+        if untold {
+            assert_eq!((s.got(out).as_str(), s.draft().as_deref()), ("up\n", Some("go on\nand test")), "{version} cannot tell");
+            s.tmux(&["send-keys", "-t", &s.target(), "-X", "cancel"]);
+        } else {
+            assert_eq!((s.got(out).as_str(), s.draft()), ("up\ngo on\nand test\n", None), "{version}, scrolled up: {scrolled}");
+        }
+        s.end_agent(&shell);
     }
-    s.end_agent(&shell);
 
     // 2. It asks for a permission by the time of the Enter.
     s.ready_agent("asks.txt");

@@ -141,6 +141,8 @@ impl Texts {
             Problem::Expired => self.send_refused_expired.into(),
             Problem::NotReady => self.send_refused_not_ready.into(),
             Problem::SeveralLines { known } => self.several_lines(*known).into(),
+            // Never shown: the app asks again.
+            Problem::ScrolledUp => self.several_lines(true).into(),
             Problem::BranchChanged { path, expected, found } => (self.branch_changed)(path, expected, found.as_deref().unwrap_or(self.detached_head)),
             Problem::InvalidBranchName { branch } => (self.invalid_branch_name)(branch),
             Problem::BranchExists { branch } => (self.branch_exists)(branch),

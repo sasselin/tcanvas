@@ -75,8 +75,6 @@ struct Draft {
     text: String,
     /// Handed to the agent, not answered yet: the text is locked.
     sending: bool,
-    /// The text of the last try, to know it again when its answer comes late.
-    sent: String,
     note: Option<Note>,
     typed: Option<Typed>,
 }
@@ -254,16 +252,23 @@ impl Replies {
                     open.retake = true;
                 }
             }
-            Event::TextSendOutcome { card, outcome, only_if_ready: true } => self.settle(world, card, outcome),
+            Event::TextSendOutcome { card, text, outcome, only_if_ready: true } => self.settle(world, card, text, outcome),
             _ => {}
         }
     }
 
-    fn settle(&mut self, world: &World, card: &str, outcome: &SendOutcome) {
-        // On its way, or given up and answered at last.
-        let Some(draft) = self.drafts.get_mut(card).filter(|d| d.sending || matches!(d.note, Some(Note::Unsure(_)))) else { return };
+    fn settle(&mut self, world: &World, card: &str, text: &str, outcome: &SendOutcome) {
+        // On its way; or given up and answered at last: then only a text that did arrive corrects what
+        // was said of a later try of it.
+        let arrived = *outcome == SendOutcome::Sent;
+        let corrects = |d: &Draft| match d.note {
+            Some(Note::Unsure(_)) => true,
+            Some(Note::NotSent(_)) => arrived && clean(&d.text) == text,
+            None => false,
+        };
+        let Some(draft) = self.drafts.get_mut(card).filter(|d| d.sending || corrects(d)) else { return };
         // Written over since: what is there now was never sent.
-        let other = !draft.sending && draft.text != draft.sent;
+        let other = !draft.sending && clean(&draft.text) != text;
         (draft.sending, draft.note) = (false, None);
         if let Some(open) = self.open.as_mut().filter(|o| o.card == card) {
             open.reveal = true;
@@ -409,7 +414,7 @@ impl Replies {
             ui.ctx().request_repaint();
         }
         if send {
-            (draft.sending, draft.note, draft.sent) = (true, None, draft.text.clone());
+            (draft.sending, draft.note) = (true, None);
             events.push(Event::SendText { card: card.id.clone(), text: clean(&draft.text), enter: true, only_if_ready: true, agent: Some(open.agent.clone()) });
         }
         if closed {
