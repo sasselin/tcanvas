@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.11](https://github.com/sasselin/tcanvas/compare/v0.1.10...v0.1.11) - 2026-12-17
+
+### Added
+
+- Merge a reviewed branch from the app ([#55](https://github.com/sasselin/tcanvas/pull/55))
+- Review a branch against its base in the Changes panel ([#54](https://github.com/sasselin/tcanvas/pull/54))
+- Add a "Your turn" queue across projects ([#53](https://github.com/sasselin/tcanvas/pull/53))
+- Start a task in its own worktree with a coding agent ([#52](https://github.com/sasselin/tcanvas/pull/52))
+- Let coding agents read and write tasks ([#51](https://github.com/sasselin/tcanvas/pull/51))
+
+### Fixed
+
+- Keep a group's label visible when a strip or panel appears ([#56](https://github.com/sasselin/tcanvas/pull/56))
+
 ## [0.1.10](https://github.com/sasselin/tcanvas/compare/v0.1.9...v0.1.10) - 2026-12-17
 
 ### Added
