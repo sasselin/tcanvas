@@ -150,6 +150,11 @@ pub fn terminal_foreground(pid: u32) -> Option<u32> {
     stat_fields(pid)?.get(5)?.parse::<u32>().ok().filter(|&p| p > 0)
 }
 
+/// Number of the terminal a process is attached to (0: none).
+pub fn terminal_of(pid: u32) -> Option<i64> {
+    stat_fields(pid)?.get(4)?.parse().ok()
+}
+
 /// Command line of a process, its arguments joined with spaces.
 pub fn cmdline_of(pid: u32) -> Option<String> {
     let raw = fs::read(format!("/proc/{pid}/cmdline")).ok()?;

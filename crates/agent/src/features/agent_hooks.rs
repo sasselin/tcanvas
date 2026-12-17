@@ -54,8 +54,10 @@ pub enum AgentState {
 pub enum MarkChange {
     Clear,
     Set(AgentState),
-    /// Set, unless the mark says the agent is asking: decided by tmux, in the hook's own call.
-    SetUnlessAsking(AgentState),
+    /// `Ready`, unless the mark says the agent is asking: decided by tmux, in the hook's own call.
+    ReadyUnlessAsking,
+    /// `Asking`, unless the mark already says `ready` (it stays as it is): decided by tmux too.
+    AskingUnlessReady,
 }
 
 /// A parsed `@tc_agent` value.
@@ -69,20 +71,30 @@ pub struct AgentMark {
 pub const PANE_OPTION: &str = "@tc_agent";
 
 /// Hook event name (any agent's casing) and its payload -> what becomes of the mark (`None`: not
-/// an event of ours).
+/// an event of ours). An Enter on a question may approve it, while a message that is not offered
+/// costs little: in doubt, `Asking`.
+///
+/// - A turn end is `Ready` when the agent says that no agent of its own still runs. With one, a
+///   question of that agent may be on screen, and the mark cannot tell: a tool of the main agent
+///   may have replaced its `Asking` since. With a payload that says nothing of them, a pending
+///   `Asking` stays, even when it was a permission the user refused: no message is offered then,
+///   until the next prompt, tool or question answered.
+/// - `idle_prompt` (nothing typed since the turn ended) only confirms `Ready`: after a turn that
+///   was interrupted, or an agent left running behind, it does not tell what is on screen.
+/// - Any other notification, or a payload that did not read, is a question.
 pub fn state_of(event: &str, payload: Option<&Value>) -> Option<MarkChange> {
     use AgentState::{Asking, Ready, Working};
     Some(match event.to_ascii_lowercase().as_str() {
         "userpromptsubmit" | "userpromptsubmitted" | "beforeagent" | "posttooluse" | "aftertool" => MarkChange::Set(Working),
         "stop" | "agentstop" | "afteragent" => match payload {
-            Some(p) if !has_background_tasks(p) => MarkChange::Set(Ready),
-            // Work goes on behind the turn that ended (or it cannot be told): the pending question
-            // may be a background agent's.
-            _ => MarkChange::SetUnlessAsking(Ready),
+            None => MarkChange::Set(Asking),
+            Some(p) => match p.get("background_tasks") {
+                None => MarkChange::ReadyUnlessAsking,
+                Some(tasks) if only_shell_tasks(tasks) => MarkChange::Set(Ready),
+                Some(_) => MarkChange::Set(Asking),
+            },
         },
-        // "Nothing typed since the turn ended" (Claude Code, Qwen Code). A question still on
-        // screen wins. Any other type, or none, is a question.
-        "notification" if notification_type(payload) == Some("idle_prompt") => MarkChange::SetUnlessAsking(Ready),
+        "notification" if notification_type(payload) == Some("idle_prompt") => MarkChange::AskingUnlessReady,
         "notification" | "permissionrequest" => MarkChange::Set(Asking),
         "sessionend" => MarkChange::Clear,
         _ => return None,
@@ -94,9 +106,10 @@ fn notification_type(payload: Option<&Value>) -> Option<&str> {
     payload?.get("notification_type")?.as_str()
 }
 
-/// `background_tasks` of a turn end (Claude Code, Qwen Code): what still runs behind it.
-fn has_background_tasks(payload: &Value) -> bool {
-    payload.get("background_tasks").is_some_and(|t| !t.is_null() && t.as_array().is_none_or(|a| !a.is_empty()))
+/// `background_tasks` of a turn end (Claude Code, Qwen Code), what still runs behind it: nothing,
+/// or only commands, which ask for no permission.
+fn only_shell_tasks(tasks: &Value) -> bool {
+    tasks.as_array().is_some_and(|all| all.iter().all(|t| t.get("type").and_then(Value::as_str) == Some("shell")))
 }
 
 pub fn format_mark(state: AgentState, pids: &[u32]) -> String {
@@ -139,20 +152,39 @@ pub fn waiting_for(mark: Option<&AgentMark>, fg: Option<&Foreground>) -> Option<
     }
 }
 
-/// The processes a mark belongs to: the hook's ancestors up to the one in the terminal's
-/// foreground. Those above it (a shell started inside the pane's shell, say) are in the
-/// foreground again once the agent quits: the mark must not name them.
-fn owners() -> Vec<u32> {
-    let pids = ancestors();
-    let leader = pids.iter().find_map(|&p| status::terminal_foreground(p));
-    up_to(pids, leader)
+/// The processes a hook's mark names.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Owners {
+    /// Every ancestor of the hook: for a mark that only tells a status.
+    all: Vec<u32>,
+    /// For a `ready` mark, under which text may be typed: the ancestors up to the process in the
+    /// terminal's foreground. Those above it (a shell started inside the pane's shell, say) are
+    /// in the foreground again once the agent quits. `None`: what is typed in the pane may not
+    /// reach the agent, which is never `ready` then.
+    typed_to: Option<Vec<u32>>,
 }
 
-fn up_to(mut pids: Vec<u32>, leader: Option<u32>) -> Vec<u32> {
-    if let Some(k) = leader.and_then(|l| pids.iter().position(|&p| p == l)) {
-        pids.truncate(k + 1);
+impl Owners {
+    fn of_hook() -> Owners {
+        let all = ancestors();
+        // `$TMUX`: socket, server pid, session.
+        let server = std::env::var("TMUX").ok().and_then(|t| t.rsplit(',').nth(1)?.parse().ok());
+        let leader = all.iter().find_map(|&p| status::terminal_foreground(p));
+        let typed_to = typed_to(&all, leader, server, status::terminal_of).filter(|pids| reads_terminal(pids));
+        Owners { all, typed_to }
     }
-    pids
+}
+
+/// `pids` (closest first) up to `leader`, the process in the foreground of the hook's terminal,
+/// if that terminal is the pane's own: from `leader` up to the tmux `server`, every process is on
+/// the same one. Anything unclear (a job in the background, a terminal inside the pane, a broken
+/// chain) is `None`.
+fn typed_to(pids: &[u32], leader: Option<u32>, server: Option<u32>, terminal_of: impl Fn(u32) -> Option<i64>) -> Option<Vec<u32>> {
+    let leader_at = pids.iter().position(|&p| Some(p) == leader)?;
+    let server_at = pids.iter().position(|&p| Some(p) == server)?;
+    let terminal = terminal_of(pids[leader_at])?;
+    let same = pids.get(leader_at..server_at)?.iter().all(|&p| terminal_of(p) == Some(terminal));
+    same.then(|| pids[..=leader_at].to_vec())
 }
 
 /// Whether the agent running the hook (the closest coding agent in `pids`) can be typed to: one
@@ -161,14 +193,6 @@ fn up_to(mut pids: Vec<u32>, leader: Option<u32>) -> Vec<u32> {
 fn reads_terminal(pids: &[u32]) -> bool {
     let Some(agent) = pids.iter().find(|&&p| status::cmdline_of(p).is_some_and(|c| status::is_coding_agent(&c))) else { return true };
     fs::read_link(format!("/proc/{agent}/fd/0")).is_ok_and(|t| t.starts_with("/dev/pts") || t.starts_with("/dev/tty"))
-}
-
-/// `change`, where an agent that cannot be typed to is never `Ready`.
-fn for_terminal(change: MarkChange, reads_terminal: bool) -> MarkChange {
-    match change {
-        MarkChange::Set(AgentState::Ready) | MarkChange::SetUnlessAsking(AgentState::Ready) if !reads_terminal => MarkChange::Set(AgentState::Asking),
-        other => other,
-    }
 }
 
 /// Parent pids of the current process, closest first (stops at init).
@@ -402,20 +426,33 @@ pub fn decode_owned(value: &str) -> Option<Owned> {
 /// True (tmux format) unless the pane's mark says its agent is asking (`waiting`: see
 /// `parse_mark`).
 const NOT_ASKING: &str = "#{?#{||:#{m:asking *,#{@tc_agent}},#{m:waiting *,#{@tc_agent}}},0,1}";
+/// True (tmux format) unless the pane's mark says its agent is ready.
+const NOT_READY: &str = "#{?#{m:ready *,#{@tc_agent}},0,1}";
 
 /// Arguments of the single `tmux` call a hook makes (commands chained with `;`):
 /// set the mark and whatever the payload brings, or unset all of it on `SessionEnd`.
-pub fn tmux_args(pane: &str, change: MarkChange, pids: &[u32], payload: &Payload) -> Vec<String> {
+pub fn tmux_args(pane: &str, change: MarkChange, owners: &Owners, payload: &Payload) -> Vec<String> {
     let mut args = Vec::new();
     let mut sets: Vec<(&str, Option<String>)> = Vec::new();
-    match change {
-        MarkChange::Set(state) | MarkChange::SetUnlessAsking(state) => {
-            let mark = format_mark(state, pids);
-            if matches!(change, MarkChange::SetUnlessAsking(_)) {
+    let pids = &owners.all;
+    let (state, condition) = match change {
+        MarkChange::Clear => (None, None),
+        MarkChange::Set(state) => (Some(state), None),
+        MarkChange::ReadyUnlessAsking => (Some(AgentState::Ready), Some(NOT_ASKING)),
+        MarkChange::AskingUnlessReady => (Some(AgentState::Asking), Some(NOT_READY)),
+    };
+    match state {
+        Some(state) => {
+            // An agent that cannot be typed to is never ready, whatever the mark was.
+            let (mark, condition) = match (state, &owners.typed_to) {
+                (AgentState::Ready, Some(typed_to)) => (format_mark(state, typed_to), condition),
+                (AgentState::Ready, None) => (format_mark(AgentState::Asking, pids), None),
+                _ => (format_mark(state, pids), condition),
+            };
+            match condition {
                 // The pane id and the mark hold nothing tmux would read otherwise in quotes.
-                args.extend(["if-shell", "-F", "-t", pane, NOT_ASKING, &format!("set -p -t '{pane}' {PANE_OPTION} '{mark}'")].map(String::from));
-            } else {
-                sets.push((PANE_OPTION, Some(mark)));
+                Some(condition) => args.extend(["if-shell", "-F", "-t", pane, condition, &format!("set -p -t '{pane}' {PANE_OPTION} '{mark}'")].map(String::from)),
+                None => sets.push((PANE_OPTION, Some(mark))),
             }
             // These stay set until `SessionEnd` or the pane closes (an agent killed without its
             // hooks cannot clear them), so readers trust them only under a trusted mark and
@@ -423,7 +460,7 @@ pub fn tmux_args(pane: &str, change: MarkChange, pids: &[u32], payload: &Payload
             let fields = [(SESSION_OPTION, &payload.session_id), (TRANSCRIPT_OPTION, &payload.transcript), (PROMPT_OPTION, &payload.prompt)];
             sets.extend(fields.into_iter().filter_map(|(option, v)| v.as_deref().map(|v| (option, Some(encode_owned(pids, v))))));
         }
-        MarkChange::Clear => sets.extend([PANE_OPTION, SESSION_OPTION, TRANSCRIPT_OPTION, PROMPT_OPTION].map(|o| (o, None))),
+        None => sets.extend([PANE_OPTION, SESSION_OPTION, TRANSCRIPT_OPTION, PROMPT_OPTION].map(|o| (o, None))),
     }
     for (option, value) in sets {
         if !args.is_empty() {
@@ -460,8 +497,7 @@ pub fn hook_cli(event: Option<&str>) -> io::Result<()> {
         let value = rx.recv_timeout(Duration::from_millis(300)).ok().flatten();
         let change = state_of(event, value.as_ref()).unwrap_or(MarkChange::Set(AgentState::Asking));
         let payload = payload_of(event, value.as_ref());
-        let pids = if change == MarkChange::Clear { Vec::new() } else { owners() };
-        let change = for_terminal(change, reads_terminal(&pids));
+        let owners = if change == MarkChange::Clear { Owners { all: Vec::new(), typed_to: None } } else { Owners::of_hook() };
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
         // Only a prompt or a turn end costs a `git rev-parse` (never a tool call).
         let count = counter_of(event)
@@ -475,8 +511,8 @@ pub fn hook_cli(event: Option<&str>) -> io::Result<()> {
             args
         };
         // The payload must never cost the mark: if the combined call fails, set the mark alone.
-        if !run_tmux(&with_count(tmux_args(&pane, change, &pids, &payload))) && payload != Payload::default() {
-            run_tmux(&with_count(tmux_args(&pane, change, &pids, &Payload::default())));
+        if !run_tmux(&with_count(tmux_args(&pane, change, &owners, &payload))) && payload != Payload::default() {
+            run_tmux(&with_count(tmux_args(&pane, change, &owners, &Payload::default())));
         }
     } else {
         let _ = rx.recv_timeout(Duration::from_millis(300));
@@ -954,20 +990,29 @@ mod tests {
         }
     }
 
+    /// Owners that can be typed to, as they all are.
+    fn owners(pids: &[u32]) -> Owners {
+        Owners { all: pids.to_vec(), typed_to: Some(pids.to_vec()) }
+    }
+
     #[test]
     fn a_turn_end_is_ready() {
+        for tasks in [json!([]), json!([{"id": "a", "type": "shell"}, {"id": "b", "type": "shell"}])] {
+            assert_eq!(state_of("Stop", Some(&json!({"background_tasks": tasks}))), Some(MarkChange::Set(AgentState::Ready)), "{tasks}");
+        }
+        // Nothing said of background agents: a pending question stays.
         for e in ["Stop", "agentStop", "AfterAgent"] {
-            assert_eq!(state_of(e, Some(&json!({"session_id": "s"}))), Some(MarkChange::Set(AgentState::Ready)), "{e}");
-            assert_eq!(state_of(e, Some(&json!({"background_tasks": []}))), Some(MarkChange::Set(AgentState::Ready)), "{e}");
+            assert_eq!(state_of(e, Some(&json!({"session_id": "s"}))), Some(MarkChange::ReadyUnlessAsking), "{e}");
         }
     }
 
     #[test]
-    fn a_turn_end_that_may_hide_a_background_question_keeps_it() {
-        let unless = Some(MarkChange::SetUnlessAsking(AgentState::Ready));
-        assert_eq!(state_of("Stop", Some(&json!({"background_tasks": [{"id": "a", "type": "subagent"}]}))), unless);
-        assert_eq!(state_of("Stop", Some(&json!({"background_tasks": "odd"}))), unless);
-        assert_eq!(state_of("Stop", None), unless, "payload not read");
+    fn a_turn_end_with_agents_still_running_is_asking() {
+        let asking = Some(MarkChange::Set(AgentState::Asking));
+        for tasks in [json!([{"type": "shell"}, {"type": "subagent"}]), json!([{"type": "something_new"}]), json!([{"id": "a"}]), json!(["shell"]), json!("odd"), json!(null)] {
+            assert_eq!(state_of("Stop", Some(&json!({"background_tasks": tasks}))), asking, "{tasks}");
+        }
+        assert_eq!(state_of("Stop", None), asking, "payload not read");
     }
 
     #[test]
@@ -988,7 +1033,7 @@ mod tests {
             assert_eq!(state_of("notification", Some(&odd)), asking, "{odd}");
         }
         assert_eq!(state_of("Notification", None), asking, "payload not read");
-        assert_eq!(state_of("Notification", Some(&json!({"notification_type": "idle_prompt"}))), Some(MarkChange::SetUnlessAsking(AgentState::Ready)));
+        assert_eq!(state_of("Notification", Some(&json!({"notification_type": "idle_prompt"}))), Some(MarkChange::AskingUnlessReady));
     }
 
     #[test]
@@ -1013,20 +1058,32 @@ mod tests {
     }
 
     #[test]
-    fn a_mark_names_nobody_above_the_foreground_process() {
-        assert_eq!(up_to(vec![90, 80, 70, 60], Some(80)), [90, 80]);
-        assert_eq!(up_to(vec![90, 80, 70], Some(55)), [90, 80, 70]);
-        assert_eq!(up_to(vec![90, 80], None), [90, 80]);
+    fn a_ready_mark_names_nobody_above_the_foreground_process() {
+        // The hook's shell (no terminal of its own matters), the agent, two shells, the server.
+        let pids = [90, 80, 70, 60, 50, 40];
+        let terminal = |p: u32| Some(if p <= 50 { 0 } else { 7 });
+        assert_eq!(typed_to(&pids, Some(80), Some(50), terminal), Some(vec![90, 80]));
+        assert_eq!(typed_to(&pids, Some(80), Some(50), |p| if p == 90 { Some(0) } else { terminal(p) }), Some(vec![90, 80]), "a hook detached from the terminal");
+        assert_eq!(typed_to(&pids, Some(80), Some(50), |p| if p == 80 || p == 70 { Some(8) } else { terminal(p) }), None, "a terminal inside the pane");
+        assert_eq!(typed_to(&pids, Some(80), Some(50), |_| None), None);
+        assert_eq!(typed_to(&pids, Some(55), Some(50), terminal), None, "another job in front");
+        assert_eq!(typed_to(&pids, None, Some(50), terminal), None, "no terminal");
+        assert_eq!(typed_to(&pids, Some(80), Some(51), terminal), None, "a chain that does not reach the server");
+        assert_eq!(typed_to(&pids, Some(80), None, terminal), None);
     }
 
     #[test]
-    fn an_agent_without_a_terminal_is_never_ready() {
-        for change in [MarkChange::Set(AgentState::Ready), MarkChange::SetUnlessAsking(AgentState::Ready)] {
-            assert_eq!(for_terminal(change, false), MarkChange::Set(AgentState::Asking));
-            assert_eq!(for_terminal(change, true), change);
+    fn an_agent_that_cannot_be_typed_to_is_never_ready() {
+        let o = Owners { all: vec![9, 8, 7], typed_to: None };
+        for change in [MarkChange::Set(AgentState::Ready), MarkChange::ReadyUnlessAsking] {
+            assert_eq!(tmux_args("%3", change, &o, &Payload::default()).join(" "), "set -p -t %3 @tc_agent asking 9,8,7");
         }
-        assert_eq!(for_terminal(MarkChange::Set(AgentState::Working), false), MarkChange::Set(AgentState::Working));
-        assert_eq!(for_terminal(MarkChange::Clear, false), MarkChange::Clear);
+        assert_eq!(tmux_args("%3", MarkChange::Set(AgentState::Working), &o, &Payload::default()).join(" "), "set -p -t %3 @tc_agent working 9,8,7");
+        // One that can: only a ready mark leaves out the processes above it, not the payload.
+        let o = Owners { typed_to: Some(vec![9, 8]), ..o };
+        let p = Payload { session_id: Some("s1".into()), ..Payload::default() };
+        assert_eq!(tmux_args("%3", MarkChange::Set(AgentState::Ready), &o, &p).join(" "), "set -p -t %3 @tc_agent ready 9,8 ; set -p -t %3 @tc_agent_session 9,8,7 7331");
+        assert_eq!(tmux_args("%3", MarkChange::Set(AgentState::Asking), &o, &Payload::default()).join(" "), "set -p -t %3 @tc_agent asking 9,8,7");
     }
 
     #[test]
@@ -1088,7 +1145,7 @@ mod tests {
         let worst = Payload { session_id: Some("x".repeat(SESSION_ID_MAX_BYTES)), transcript: Some("y".repeat(TRANSCRIPT_MAX_BYTES)), prompt: one_line(&"\u{1f600}".repeat(PROMPT_MAX_CHARS * 2)) };
         assert_eq!(payload_of("UserPromptSubmit", Some(&json!({"session_id": worst.session_id, "transcript_path": worst.transcript}))).session_id, worst.session_id, "the worst case is accepted");
         let pids = vec![u32::MAX; MAX_PIDS];
-        let args = tmux_args("%4294967295", MarkChange::SetUnlessAsking(AgentState::Working), &pids, &worst);
+        let args = tmux_args("%4294967295", MarkChange::ReadyUnlessAsking, &owners(&pids), &worst);
         let size: usize = args.iter().map(|a| a.len() + 1).sum();
         assert!(size <= 10 * 1024, "{size} bytes");
     }
@@ -1175,17 +1232,18 @@ mod tests {
     #[test]
     fn one_tmux_call_sets_the_mark_and_the_payload() {
         let p = Payload { session_id: Some("s1".into()), transcript: None, prompt: Some("Hi".into()) };
-        let args = tmux_args("%3", MarkChange::Set(AgentState::Working), &[9, 8], &p);
+        let args = tmux_args("%3", MarkChange::Set(AgentState::Working), &owners(&[9, 8]), &p);
         assert_eq!(args.join(" "), "set -p -t %3 @tc_agent working 9,8 ; set -p -t %3 @tc_agent_session 9,8 7331 ; set -p -t %3 @tc_agent_prompt 9,8 4869");
         // Nothing new in the payload: only the mark, as before.
-        assert_eq!(tmux_args("%3", MarkChange::Set(AgentState::Asking), &[9], &Payload::default()).join(" "), "set -p -t %3 @tc_agent asking 9");
+        assert_eq!(tmux_args("%3", MarkChange::Set(AgentState::Asking), &owners(&[9]), &Payload::default()).join(" "), "set -p -t %3 @tc_agent asking 9");
         // Decided by tmux, in the same call as the rest.
-        let args = tmux_args("%3", MarkChange::SetUnlessAsking(AgentState::Ready), &[9, 8], &Payload { session_id: Some("s1".into()), ..Payload::default() });
+        let args = tmux_args("%3", MarkChange::ReadyUnlessAsking, &owners(&[9, 8]), &Payload { session_id: Some("s1".into()), ..Payload::default() });
         assert_eq!(args[..6], ["if-shell", "-F", "-t", "%3", NOT_ASKING, "set -p -t '%3' @tc_agent 'ready 9,8'"]);
         assert_eq!(args[6..].join(" "), "; set -p -t %3 @tc_agent_session 9,8 7331");
+        assert_eq!(tmux_args("%3", MarkChange::AskingUnlessReady, &owners(&[9]), &Payload::default()), ["if-shell", "-F", "-t", "%3", NOT_READY, "set -p -t '%3' @tc_agent 'asking 9'"]);
         // SessionEnd clears everything.
         assert_eq!(
-            tmux_args("%3", MarkChange::Clear, &[], &p).join(" "),
+            tmux_args("%3", MarkChange::Clear, &owners(&[]), &p).join(" "),
             "set -p -u -t %3 @tc_agent ; set -p -u -t %3 @tc_agent_session ; set -p -u -t %3 @tc_agent_transcript ; set -p -u -t %3 @tc_agent_prompt"
         );
     }
@@ -1474,7 +1532,7 @@ mod tests {
         }
         assert_eq!(counter_args("%3", TURNS_OPTION, "17-42").join(" "), "; set -p -t %3 @tc_agent_turn_mark 17-42");
         // One tmux call per event: the mark goes with the state, in the same argument list.
-        let mut one = tmux_args("%3", MarkChange::Set(AgentState::Ready), &[9], &Payload::default());
+        let mut one = tmux_args("%3", MarkChange::Set(AgentState::Ready), &owners(&[9]), &Payload::default());
         one.extend(counter_args("%3", TURNS_OPTION, &mark_token(17, 42)));
         assert_eq!(one.join(" "), "set -p -t %3 @tc_agent ready 9 ; set -p -t %3 @tc_agent_turn_mark 17-42");
         // Concurrent hooks (same instant, other processes) and a restarted agent (time goes on)
@@ -1490,6 +1548,6 @@ mod tests {
         assert_eq!(split_mark(Some("  ")), (None, None));
         assert_eq!(split_mark(None), (None, None));
         // `SessionEnd` unsets the mark and the payload, never the counters.
-        assert!(!tmux_args("%3", MarkChange::Clear, &[], &Payload::default()).iter().any(|a| a == PROMPTS_OPTION || a == TURNS_OPTION));
+        assert!(!tmux_args("%3", MarkChange::Clear, &owners(&[]), &Payload::default()).iter().any(|a| a == PROMPTS_OPTION || a == TURNS_OPTION));
     }
 }
