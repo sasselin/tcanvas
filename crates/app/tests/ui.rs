@@ -5752,6 +5752,218 @@ fn a_diff_refreshed_while_being_read_does_not_jump() {
     assert_eq!(first_line(&h), 1);
 }
 
+// --- Changes: side by side -------------------------------------------------------------------
+
+/// Lines 1 to `n`, each tenth one changed, and after line 300 a run of 40 removed and 5 added ones.
+fn changed_lines(n: usize) -> String {
+    let mut out = String::new();
+    for i in 1..=n {
+        match i {
+            300 => {
+                out.extend((0..40).map(|k| format!("-gone {k}\n")));
+                out.extend((0..5).map(|k| format!("+came {k}\n")));
+            }
+            _ if i.is_multiple_of(10) => out.push_str(&format!("-was {i}\n+now {i}{}\n", " some words".repeat(20))),
+            _ => out.push_str(&format!(" line {i}\n")),
+        }
+    }
+    out
+}
+
+/// The first unchanged line in view, and where it is.
+fn first_kept(h: &Harness<'_, App>) -> (usize, f32) {
+    (1..2000_usize).find_map(|i| Some((i, h.query_all_by_label(&format!("line {i}")).next()?.rect().min.y))).expect("a line in view")
+}
+
+/// Where the diff starts, left of its numbers.
+fn diff_left(h: &Harness<'_, App>, split: &str) -> f32 {
+    widget_rect(h, split).min.x + 2.0
+}
+
+#[test]
+fn side_by_side_is_kept_after_a_restart() {
+    for (lang, unified, sides, before, after) in [(Lang::Fr, "Unifié", "Côte à côte", "ligne 1 avant", "ligne 1 après"), (Lang::En, "Unified", "Side by side", "line 1 before", "line 1 after")] {
+        let dir = temp_dir(&format!("sides-{lang:?}"));
+        let diff = " kept\n-old\n+new\n+more\n";
+        {
+            let mut h = harness_in(&dir, lang);
+            changes_open(&mut h, diff);
+            assert!(widget_rect(&h, "+new").min.y > widget_rect(&h, "-old").min.y, "one column at first");
+            h.get_by_label(sides).click();
+            steps(&mut h, 3);
+            h.state_mut().save_now();
+        }
+        let mut h = harness_in(&dir, lang);
+        changes_open(&mut h, diff);
+        let (old, new) = (widget_rect(&h, "-old"), widget_rect(&h, "+new"));
+        assert!(old.min.y == new.min.y && old.max.x < new.min.x, "a change of one line is one row: {old:?} {new:?}");
+        assert!(widget_rect(&h, before).max.x < widget_rect(&h, after).min.x, "{lang:?}");
+        assert_eq!(h.query_all_by_label("kept").count(), 2, "on both sides");
+        h.get_by_label(unified).click();
+        steps(&mut h, 3);
+        assert!(!h.state().world.diff_side_by_side && h.query_by_label(after).is_none());
+    }
+}
+
+#[test]
+fn switching_keeps_the_line_in_view() {
+    let dir = temp_dir("sides-line");
+    let mut h = harness_in(&dir, Lang::En);
+    changes_open(&mut h, &changed_lines(900));
+    let over = widget_rect(&h, "line 1").left_center() + Vec2::new(5.0, 0.0);
+    // Further and further, then at the very end.
+    for wheel in [-3_000.0, -4_000.0, -9_000.0, -1_000_000.0] {
+        wheel_at(&mut h, over, wheel);
+        let (line, _) = first_kept(&h);
+        assert!(line > 100, "{line}");
+        for button in ["Side by side", "Wrap", "Unified", "Side by side", "Wrap", "Unified"] {
+            h.get_by_label(button).click();
+            steps(&mut h, 5);
+            assert!(h.query_all_by_label(&format!("line {line}")).next().is_some(), "{button}: line {line} left, {:?} now", first_kept(&h));
+        }
+        assert_eq!(first_kept(&h).0, line, "back where it was");
+    }
+}
+
+#[test]
+fn a_diff_side_by_side_stays_in_place_when_refreshed_or_resized() {
+    let dir = temp_dir("sides-refresh");
+    let mut h = harness_in(&dir, Lang::En);
+    changes_open(&mut h, &changed_lines(900));
+    for button in ["Modified file src/main.rs", "Side by side", "Wrap"] {
+        h.get_by_label(button).click();
+        steps(&mut h, 3);
+    }
+    let over = widget_rect(&h, "line 1 before").right_center() + Vec2::new(30.0, 0.0);
+    wheel_at(&mut h, over, -5_000.0);
+    let (line, y) = first_kept(&h);
+    assert!(line > 100, "{line}");
+    // 40 lines added above.
+    let added: String = (0..40).map(|i| format!("+added {i}\n")).collect();
+    answer_file(&mut h, "src/main.rs", diff_of("src/main.rs", &format!("{added}{}", changed_lines(900))), false);
+    let (now, at) = first_kept(&h);
+    assert!(now == line && (at - y).abs() < 1.0, "line {line} at {y}, then {now} at {at}");
+    // The window narrower and narrower, past the width for both sides, and back.
+    for width in [1_100.0, 800.0, 740.0, 700.0, 800.0, 1_400.0] {
+        h.set_size(Vec2::new(width, 900.0));
+        steps(&mut h, 5);
+        assert_eq!(h.query_by_label(&format!("line {line} before")).is_some(), width > 756.0, "both sides show from 700 points on: {width}");
+        assert!(h.query_all_by_label(&format!("line {line}")).next().is_some(), "{width}: line {line} left, {:?} now", first_kept(&h));
+    }
+    assert!(first_kept(&h).0.abs_diff(line) <= 1, "{line}, then {:?}", first_kept(&h));
+}
+
+#[test]
+fn each_side_scrolls_with_the_other() {
+    let dir = temp_dir("sides-scroll");
+    let mut h = harness_in(&dir, Lang::En);
+    let long = format!("-{}\n+short\n", "x".repeat(2000));
+    changes_open(&mut h, &format!("{long}{}", changed_lines(400)));
+    h.get_by_label("Side by side").click();
+    steps(&mut h, 3);
+    let rects = |h: &Harness<'_, App>, label: &str| h.query_all_by_label(label).map(|n| n.rect()).collect::<Vec<_>>();
+    let before = rects(&h, "line 2");
+    assert_eq!(before.len(), 2);
+    let numbers = ["line 3 before", "line 3 after"].map(|l| widget_rect(&h, l));
+    // Sideways over the left one: both texts move as much, the numbers do not.
+    h.event(egui::Event::PointerMoved(before[0].left_center() + Vec2::new(5.0, 0.0)));
+    h.step();
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: Vec2::new(-300.0, 0.0),
+        modifiers: Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+    });
+    steps(&mut h, 40);
+    let moved = rects(&h, "line 2");
+    assert!(moved[0].min.x < before[0].min.x - 250.0 && (moved[0].min.x - before[0].min.x - moved[1].min.x + before[1].min.x).abs() < 0.5, "{before:?} -> {moved:?}");
+    assert_eq!(["line 3 before", "line 3 after"].map(|l| widget_rect(&h, l)), numbers);
+    // Down, over either one: every line faces itself.
+    for over in before {
+        wheel_at(&mut h, over.left_center() + Vec2::new(5.0, 0.0), -2_000.0);
+        let (line, _) = first_kept(&h);
+        assert!(line > 50, "{line}");
+        let pair = rects(&h, &format!("line {line}"));
+        assert!(pair.len() == 2 && pair[0].min.y == pair[1].min.y, "{pair:?}");
+    }
+}
+
+#[test]
+fn a_drawer_under_700_points_shows_unified() {
+    let reason = [
+        (Lang::Fr, "Unifié", "Côte à côte", SPLIT_FR, "Le panneau est trop étroit pour deux colonnes. Votre choix est gardé pour quand la fenêtre sera plus large."),
+        (Lang::En, "Unified", "Side by side", SPLIT_EN, "The panel is too narrow for two columns. Your choice is kept for when the window is wider."),
+    ];
+    for (lang, unified, sides, split, why) in reason {
+        let dir = temp_dir(&format!("sides-narrow-{lang:?}"));
+        let mut h = harness_in(&dir, lang);
+        changes_open(&mut h, "-old\n+new\n");
+        h.get_by_label(sides).click();
+        steps(&mut h, 3);
+        // The rail is collapsed there, 56 points wide: the drawer is 699 then 700 points wide.
+        h.set_size(Vec2::new(755.0, 900.0));
+        steps(&mut h, 4);
+        assert!(disabled(&h.get_by_label(sides)) && disabled(&h.get_by_label(unified)));
+        assert!(widget_rect(&h, "+new").min.y > widget_rect(&h, "-old").min.y, "one column");
+        assert!((diff_left(&h, split) - 56.0 - 344.0).abs() < 3.0, "the list keeps its width");
+        h.get_by_label(sides).hover();
+        steps(&mut h, 60);
+        assert!(h.query_by_label(why).is_some(), "{lang:?}: says why");
+        h.get_by_label(sides).click();
+        steps(&mut h, 3);
+        assert!(h.state().world.diff_side_by_side, "the choice is kept");
+        h.set_size(Vec2::new(756.0, 900.0));
+        steps(&mut h, 4);
+        assert!(!disabled(&h.get_by_label(sides)));
+        assert_eq!(widget_rect(&h, "+new").min.y, widget_rect(&h, "-old").min.y);
+        assert!((diff_left(&h, split) - 56.0 - 220.0).abs() < 3.0, "the list gives way to both sides: {}", diff_left(&h, split));
+        // The list is narrow there: its switch is on two lines, each text whole.
+        let modes = [i18n::t().review_mode_working, i18n::t().review_mode_review].map(|mode| widget_rect(&h, mode));
+        assert!(modes.iter().all(|r| r.height() < 30.0 && r.max.x < diff_left(&h, split)), "{modes:?}");
+        // Every option stays in the window, the smallest one included.
+        for width in [1_400.0, 756.0, 640.0] {
+            h.set_size(Vec2::new(width, 900.0));
+            steps(&mut h, 4);
+            for option in [unified, sides, i18n::t().wrap, i18n::t().follow] {
+                let r = widget_rect(&h, option);
+                assert!(r.max.x <= width && r.min.x > diff_left(&h, split), "{width}: {option} {r:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn files_of_every_kind_show_side_by_side() {
+    let dir = temp_dir("sides-kinds");
+    let mut h = harness_in(&dir, Lang::En);
+    let sha = commit_open(&mut h, "Many things", &["src/main.rs"]);
+    h.get_by_label("Side by side").click();
+    h.get_by_label("Commit Many things").click();
+    steps(&mut h, 3);
+    let patch = "diff --git a/added.rs b/added.rs\nnew file mode 100644\n--- /dev/null\n+++ b/added.rs\n@@ -0,0 +1,2 @@\n+one\n+two\n\\ No newline at end of file\ndiff --git a/gone.rs b/gone.rs\ndeleted file mode 100644\n--- a/gone.rs\n+++ /dev/null\n@@ -4,1 +0,0 @@\n-last\ndiff --git a/old.rs b/new.rs\nrename from old.rs\nrename to new.rs\n@@ -1 +1 @@\n-a\n+b\ndiff --git a/a.png b/a.png\nBinary files a/a.png and b/a.png differ\ndiff --git a/empty b/empty\nnew file mode 100644\ndiff --git a/cut.rs b/cut.rs\n@@ -1,9 +1,9 @@\n-x\n+y";
+    answer_commit(&mut h, &sha, "aaa", "Many things", patch, true);
+    let open = |h: &mut Harness<'_, App>, file: &str, said: &[&str]| {
+        h.get_by_label(&format!("File of the commit {file}")).click();
+        steps(h, 3);
+        for text in said {
+            assert!(h.query_by_label(text).is_some(), "{file}: {text}");
+        }
+    };
+    open(&mut h, "added.rs", &["New file.", "Line 1", "+one", "+two", "No newline at the end of the file", "added line 2"]);
+    let left = diff_left(&h, SPLIT_EN);
+    let middle = left + (1_400.0 - left) / 2.0;
+    for right in ["+one", "added line 1", "No newline at the end of the file"] {
+        assert!(widget_rect(&h, right).min.x > middle - 5.0, "nothing on the left of a new file: {right}");
+    }
+    open(&mut h, "gone.rs", &["Deleted file.", "Line 4", "removed line 4"]);
+    assert!(widget_rect(&h, "-last").max.x < middle + 5.0, "nothing on the right of a deleted one");
+    open(&mut h, "new.rs", &["Renamed from old.rs.", "-a", "+b"]);
+    open(&mut h, "a.png", &["Binary file: its content is not shown."]);
+    open(&mut h, "empty", &["New file, empty."]);
+    open(&mut h, "cut.rs", &["-x", "+y", "This diff is too large: it is cut here."]);
+}
+
 #[test]
 fn numbers_stay_in_view_when_a_long_line_is_scrolled_sideways() {
     let dir = temp_dir("sideways");
@@ -5812,6 +6024,10 @@ fn the_review_of_a_commit_has_the_same_rows_and_its_message() {
     steps(&mut h, 3);
     assert!(h.state().world.changes_wrap, "the same option as the working changes");
     h.get_by_label("Retour à la ligne").click();
+    h.get_by_label("Côte à côte").click();
+    steps(&mut h, 3);
+    assert!(h.state().world.diff_side_by_side && widget_rect(&h, "+dashmap").min.x > 1000.0, "so is the view: the new text on the right");
+    h.get_by_label("Unifié").click();
     // Reading further down, a look at the working changes and back: the same place.
     answer(&mut h, diff_of("Cargo.toml", &long_lines(900, 1)));
     let over = widget_rect(&h, "line 2").left_center() + Vec2::new(5.0, 0.0);
@@ -8205,7 +8421,18 @@ fn the_status_bar_and_the_drawer_in_english() {
     }
     h.get_by_label("Changes 2").click();
     steps(&mut h, 3);
-    for label in ["Enlarge the panel", "Close the panel", "Drag to resize the panel · double-click: default size", "Working changes", "Review branch", "Uncommitted 2", "Wrap", "Follow"] {
+    for label in [
+        "Enlarge the panel",
+        "Close the panel",
+        "Drag to resize the panel · double-click: default size",
+        "Working changes",
+        "Review branch",
+        "Uncommitted 2",
+        "Unified",
+        "Side by side",
+        "Wrap",
+        "Follow",
+    ] {
         assert!(h.query_by_label(label).is_some(), "{label} missing");
     }
     h.get_by_label("1 waiting").click();

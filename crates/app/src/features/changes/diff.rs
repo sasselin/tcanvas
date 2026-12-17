@@ -117,7 +117,7 @@ impl FileDiff {
     }
 }
 
-/// One row of a side-by-side diff, as indexes into `FileDiff::lines`.
+/// One row of a side-by-side diff, as indexes into the lines given to `pairs`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pair {
     /// Across both sides: a hunk header, or a note about the whole file.
@@ -327,29 +327,57 @@ fn unquote(name: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Where a line goes in a side-by-side diff.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    Removed,
+    Added,
+    Kept,
+    /// About the line above.
+    Note,
+    /// Across both sides.
+    Head,
+}
+
+impl From<&Line> for Part {
+    fn from(line: &Line) -> Self {
+        match line {
+            Line::Del { .. } | Line::Merged { sign: '-', .. } => Part::Removed,
+            Line::Add { .. } | Line::Merged { sign: '+', .. } => Part::Added,
+            Line::Context { .. } | Line::Merged { .. } => Part::Kept,
+            Line::Note(_) => Part::Note,
+            Line::Hunk { .. } => Part::Head,
+        }
+    }
+}
+
 /// The rows of a side-by-side diff: each run of removed lines faces the added lines that follow it.
 /// Every line appears, in order on its side. A note stays under the line it is about, on its side.
-pub fn pairs(lines: &[Line]) -> Vec<Pair> {
+/// `T`: a `Line`, or the row made from it.
+pub fn pairs<T>(lines: &[T]) -> Vec<Pair>
+where
+    for<'a> Part: From<&'a T>,
+{
     let mut out = Vec::with_capacity(lines.len());
     let (mut left, mut right): (Vec<usize>, Vec<usize>) = (Vec::new(), Vec::new());
     for (i, line) in lines.iter().enumerate() {
-        match line {
-            Line::Del { .. } | Line::Merged { sign: '-', .. } => {
+        match Part::from(line) {
+            Part::Removed => {
                 // Removed lines come first in a run: this one starts another.
                 if !right.is_empty() {
                     face(&mut out, &mut left, &mut right);
                 }
                 left.push(i);
             }
-            Line::Add { .. } | Line::Merged { sign: '+', .. } => right.push(i),
-            Line::Note(_) if !right.is_empty() => right.push(i),
-            Line::Note(_) if !left.is_empty() => left.push(i),
-            Line::Context { .. } | Line::Merged { .. } => {
+            Part::Added => right.push(i),
+            Part::Note if !right.is_empty() => right.push(i),
+            Part::Note if !left.is_empty() => left.push(i),
+            Part::Kept => {
                 face(&mut out, &mut left, &mut right);
                 out.push(Pair::Both { left: Some(i), right: Some(i) });
             }
-            Line::Note(_) if matches!(out.last(), Some(Pair::Both { .. })) => out.push(Pair::Both { left: Some(i), right: Some(i) }),
-            Line::Hunk { .. } | Line::Note(_) => {
+            Part::Note if matches!(out.last(), Some(Pair::Both { .. })) => out.push(Pair::Both { left: Some(i), right: Some(i) }),
+            Part::Head | Part::Note => {
                 face(&mut out, &mut left, &mut right);
                 out.push(Pair::Head(i));
             }
@@ -658,6 +686,6 @@ index 1111111..2222222 100644
         assert_eq!(pairs(&[del(1, "a"), n(), add(1, "a"), add(2, "b"), n()]), vec![both(0, 2), both(1, 3), both(None, 4)]);
         assert_eq!(pairs(&[ctx(1, 1, "a"), n()]), vec![both(0, 0), both(1, 1)]);
         assert_eq!(pairs(&[note("old mode 100644"), hunk(1, ""), add(1, "a")]), vec![Pair::Head(0), Pair::Head(1), both(None, 2)]);
-        assert_eq!(pairs(&[]), vec![]);
+        assert_eq!(pairs::<Line>(&[]), vec![]);
     }
 }

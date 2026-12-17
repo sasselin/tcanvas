@@ -315,6 +315,8 @@ pub enum Event {
     SetChangesListWidth(Option<f32>),
     /// Wraps the long diff lines, or not.
     WrapDiff(bool),
+    /// Shows the old text next to the new one in diffs, or both in one column.
+    SideBySideDiff(bool),
     /// Opens the drawer on its "Tasks" tab, or closes it if that tab is the open one.
     ToggleTasks,
     /// Opens the drawer on its "Changes" tab, whatever it shows.

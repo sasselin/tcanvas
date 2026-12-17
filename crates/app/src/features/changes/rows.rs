@@ -1,17 +1,21 @@
 //! The rows of a diff and their drawing: both line numbers, the sign, then the text, on a color as
-//! wide as the panel. The working changes and the review of a branch share them.
+//! wide as the panel; or the old text next to the new one, each side with its number and its sign.
+//! The working changes and the review of a branch share them.
 //!
 //! The text is read once into rows (`rows`), and where each row starts is measured once per width.
 //! A frame then only goes through the rows in view; their layout comes from egui's cache.
+//!
+//! Side by side, a row on screen holds one line or two (`diff::pairs`). The place of the reader is
+//! always a line, never a row on screen: it means the same in both views.
 
 use std::ops::Range;
 use std::sync::Arc;
 
 use egui::text::{LayoutJob, TextFormat};
 use egui::text_selection::LabelSelectionState;
-use egui::{Align2, Color32, CornerRadius, FontId, Galley, Id, Pos2, Rect, Response, ScrollArea, Sense, Stroke, Ui, UiBuilder, WidgetInfo, pos2, vec2};
+use egui::{Align2, Color32, CornerRadius, CursorIcon, FontId, Galley, Id, Pos2, Rangef, Rect, Response, ScrollArea, Sense, Stroke, Ui, UiBuilder, WidgetInfo, pos2, vec2};
 
-use super::diff::{FileDiff, FileStatus, Line};
+use super::diff::{FileDiff, FileStatus, Line, Pair, Part, pairs};
 use crate::shell::i18n::t;
 use crate::shell::theme;
 use crate::shell::widgets;
@@ -30,6 +34,10 @@ const NUMBER_PAD: f32 = 10.0;
 const SIGN_W: f32 = 16.0;
 /// On both sides of a hunk's header and of a notice, and on the right of a line.
 const PAD: f32 = 14.0;
+/// When both sides show: what is on the right of a line, and of its number, where the sign is.
+const SIDE_PAD: f32 = 10.0;
+const SIDE_NUMBER_PAD: f32 = 15.0;
+const SIDE_SIGN: f32 = 11.0;
 /// A plain line longer than this is drawn in pieces of this many characters, only those in view.
 const PIECE: usize = 512;
 
@@ -44,6 +52,29 @@ pub enum Kind {
     Note,
     /// A sentence about the whole file.
     About,
+}
+
+/// How the rows are shown.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct View {
+    /// Long lines continue on the next row.
+    pub wrap: bool,
+    /// The old text next to the new one.
+    pub sides: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Side {
+    Old,
+    New,
+}
+
+/// What a selection stays in when both sides show: the lines of one side, or the rest (headers and
+/// what is said about the file or a line).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Zone {
+    Lines(Side),
+    Rest,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -112,8 +143,13 @@ impl Row {
         }
     }
 
-    /// What its line numbers say to assistive tools.
-    fn numbers(&self) -> Option<String> {
+    /// What its line numbers say to assistive tools, on one side or for both at once.
+    fn numbers(&self, side: Option<Side>) -> Option<String> {
+        match (side, self.kind) {
+            (Some(Side::Old), Kind::Context) => return self.old.map(t().diff_line_before),
+            (Some(Side::New), Kind::Context) => return self.new.map(t().diff_line_after),
+            _ => {}
+        }
         match (self.old, self.new) {
             (Some(old), Some(new)) => Some((t().diff_kept_line)(old, new)),
             (None, Some(new)) if self.kind == Kind::Context => Some((t().diff_kept_line)(new, new)),
@@ -126,6 +162,25 @@ impl Row {
     /// Takes the whole width, numbers included.
     fn across(&self) -> bool {
         matches!(self.kind, Kind::Hunk(_) | Kind::About)
+    }
+
+    fn zone(&self, side: Option<Side>) -> Zone {
+        match (side, self.kind) {
+            (Some(side), Kind::Context | Kind::Add | Kind::Del) => Zone::Lines(side),
+            _ => Zone::Rest,
+        }
+    }
+}
+
+impl From<&Row> for Part {
+    fn from(row: &Row) -> Self {
+        match row.kind {
+            Kind::Del => Part::Removed,
+            Kind::Add => Part::Added,
+            Kind::Context => Part::Kept,
+            Kind::Note => Part::Note,
+            Kind::Hunk(_) | Kind::About => Part::Head,
+        }
     }
 }
 
@@ -204,17 +259,17 @@ pub fn visible_lines(tops: &[f32], top: f32, bottom: f32) -> Range<usize> {
     first..end.max(first)
 }
 
-/// A place in the rows: one of them, and how far into it.
+/// A place in the diff: one of its rows (`Page::rows`), and how far into it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Place {
     row: usize,
     into: f32,
 }
 
-/// Where each row starts, for a given layout: a diff can have thousands of rows.
+/// Where each row on screen starts, for a given layout: a diff can have thousands of rows.
 struct Measured {
     width: f32,
-    wrap: bool,
+    view: View,
     pixels_per_point: f32,
     /// One more than the rows: the last one is the total height.
     tops: Vec<f32>,
@@ -223,16 +278,23 @@ struct Measured {
 /// The rows of one file on screen, and where the reader is in them.
 pub struct Page {
     rows: Vec<Row>,
+    /// The rows on screen when both sides show, and which one each of `rows` is in.
+    pairs: Vec<Pair>,
+    pair_of: Vec<usize>,
     /// Digits of the greatest line number, and columns of the longest line.
     digits: usize,
     columns: usize,
     measured: Option<Measured>,
     /// How many times the rows were measured (tests).
     measures: usize,
-    /// The first row in view at the last frame, and where to scroll at the next one.
+    /// The first row in view at the last frame and how far the page was scrolled then, and where to
+    /// scroll at the next one.
     top: Place,
+    scrolled: f32,
     go: Option<Place>,
-    wrapped: bool,
+    view: View,
+    /// Where the selection was started, when both sides show.
+    zone: Zone,
     /// What the scroll bar takes of the width.
     bar: f32,
 }
@@ -240,7 +302,21 @@ pub struct Page {
 impl Page {
     /// A file, from its first row.
     pub fn new(rows: Vec<Row>) -> Self {
-        let mut page = Page { rows: vec![], digits: 0, columns: 0, measured: None, measures: 0, top: Place::default(), go: Some(Place::default()), wrapped: false, bar: 0.0 };
+        let mut page = Page {
+            rows: vec![],
+            pairs: vec![],
+            pair_of: vec![],
+            digits: 0,
+            columns: 0,
+            measured: None,
+            measures: 0,
+            top: Place::default(),
+            scrolled: 0.0,
+            go: Some(Place::default()),
+            view: View::default(),
+            zone: Zone::Rest,
+            bar: 0.0,
+        };
         page.set(rows);
         page
     }
@@ -248,6 +324,13 @@ impl Page {
     fn set(&mut self, rows: Vec<Row>) {
         self.digits = rows.iter().filter_map(|r| r.old.max(r.new)).max().unwrap_or(0).to_string().len();
         self.columns = rows.iter().filter(|r| r.kind != Kind::About).map(|r| columns(&r.text) + if r.across() { 16 } else { 0 }).max().unwrap_or(0);
+        self.pairs = pairs(&rows);
+        self.pair_of = vec![0; rows.len()];
+        for (i, pair) in self.pairs.iter().enumerate() {
+            for row in lines_of(*pair) {
+                self.pair_of[row] = i;
+            }
+        }
         self.rows = rows;
         self.measured = None;
     }
@@ -258,6 +341,9 @@ impl Page {
             return;
         }
         // Read from its top, it still is.
+        if self.scrolled == 0.0 && self.go.is_none() {
+            self.top = Place::default();
+        }
         if self.top != Place::default() {
             self.go = Some(Place { row: same_place(&self.rows, &rows, self.top.row), into: self.top.into });
         }
@@ -273,51 +359,70 @@ impl Page {
         NUMBER_W.max((self.digits as f32 * glyph + NUMBER_PAD + 8.0).ceil())
     }
 
-    /// Finds where each row starts, unless it is known for this width; only the rows that may not
-    /// fit are laid out. Returns whether it did.
-    fn measure(&mut self, ui: &Ui, width: f32, wrap: bool) -> bool {
+    /// Width of what is before the text of a side: its numbers and its sign.
+    fn side_gutter(&self, glyph: f32) -> f32 {
+        NUMBER_W.max((self.digits as f32 * glyph + SIDE_NUMBER_PAD + 8.0).ceil())
+    }
+
+    /// Width of the text of a side.
+    fn side_room(&self, width: f32, glyph: f32) -> f32 {
+        half(width) - self.side_gutter(glyph) - SIDE_PAD
+    }
+
+    /// Finds where each row on screen starts, unless it is known for this width; only the lines that
+    /// may not fit are laid out. Returns whether it did.
+    fn measure(&mut self, ui: &Ui, width: f32, view: View) -> bool {
         let pixels_per_point = ui.ctx().pixels_per_point();
-        if self.measured.as_ref().is_some_and(|m| m.width == width && m.wrap == wrap && m.pixels_per_point == pixels_per_point) {
+        if self.measured.as_ref().is_some_and(|m| m.width == width && m.view == view && m.pixels_per_point == pixels_per_point) {
             return false;
         }
         let glyph = glyph_width(ui);
-        let room = width - 2.0 * self.number_width(glyph) - SIGN_W - PAD;
         // How much higher than one line.
         let more = |row: &Row, room: f32| {
             let text = row.drawn();
             // One more column: rounding must never hide a second row.
-            let fits = !wrap || (text.is_ascii() && (columns(&text) + 1) as f32 * glyph <= room);
+            let fits = !view.wrap || (text.is_ascii() && (columns(&text) + 1) as f32 * glyph <= room);
             if fits { 0.0 } else { (layout(ui, row, room).rows.len().max(1) - 1) as f32 * WRAPPED_H }
         };
-        let mut y = 0.0;
-        let mut tops = Vec::with_capacity(self.rows.len() + 1);
-        tops.push(y);
-        for row in &self.rows {
-            y += match row.kind {
+        let height = |row: usize, room: f32| {
+            let row = &self.rows[row];
+            match row.kind {
                 Kind::About => layout(ui, row, width - 2.0 * PAD).size().y + 2.0 * ABOUT_PAD,
                 Kind::Hunk(_) => HUNK_H + more(row, width - 2.0 * PAD),
                 _ => LINE_H + more(row, room),
+            }
+        };
+        let room = width - 2.0 * self.number_width(glyph) - SIGN_W - PAD;
+        let side_room = self.side_room(width, glyph);
+        let shown = if view.sides { self.pairs.len() } else { self.rows.len() };
+        let mut tops = Vec::with_capacity(shown + 1);
+        tops.push(0.0);
+        for i in 0..shown {
+            let height = match self.shown(i) {
+                Pair::Head(row) => height(row, room),
+                // As high as the taller side.
+                pair => lines_of(pair).map(|row| height(row, side_room)).fold(0.0, f32::max),
             };
-            tops.push(y);
+            tops.push(tops[i] + height);
         }
-        self.measured = Some(Measured { width, wrap, pixels_per_point, tops });
+        self.measured = Some(Measured { width, view, pixels_per_point, tops });
         self.measures += 1;
         true
     }
 
     /// Draws the rows in view. `id`: what the diff is about, so that a selection never passes from
     /// one file to another.
-    pub fn ui(&mut self, ui: &mut Ui, id: Id, wrap: bool) {
+    pub fn ui(&mut self, ui: &mut Ui, id: Id, view: View) {
         ui.spacing_mut().item_spacing.y = 0.0;
-        if std::mem::replace(&mut self.wrapped, wrap) != wrap && self.go.is_none() {
+        let outer = ui.available_width();
+        // Another view, or another width, may move every row: the first one in view stays.
+        if std::mem::replace(&mut self.view, view) != view && self.go.is_none() {
             self.go = Some(Place { row: self.top.row, into: 0.0 });
         }
-        let outer = ui.available_width();
-        // Another width may move every row: the first one in view stays.
-        if self.measure(ui, outer - self.bar, wrap) && self.go.is_none() {
+        if self.measure(ui, outer - self.bar, view) && self.go.is_none() {
             self.go = Some(self.top);
         }
-        let area = if wrap { ScrollArea::vertical().horizontal_scroll_offset(0.0) } else { ScrollArea::both() };
+        let area = if view.wrap { ScrollArea::vertical().horizontal_scroll_offset(0.0) } else { ScrollArea::both() };
         let mut area = area.id_salt(("diff-rows", id)).auto_shrink([false, false]);
         let asked = self.go.take().map(|place| (place, self.offset(place)));
         if let Some((place, y)) = asked {
@@ -330,23 +435,26 @@ impl Page {
             // The scroll bar came or went: measured again, in place at the next frame.
             if (outer - self.bar - viewport.width()).abs() > 0.1 {
                 self.bar = outer - viewport.width();
-                let top = self.place(viewport.min.y);
-                if self.measure(ui, outer - self.bar, wrap) && wrap {
+                let top = asked.map_or_else(|| self.reading(viewport.min.y), |(place, _)| place);
+                if self.measure(ui, outer - self.bar, view) && view.wrap {
                     self.go = Some(top);
                     ui.ctx().request_repaint();
                 }
             }
-            self.draw(ui, id, viewport, wrap);
+            self.draw(ui, id, viewport);
         });
         let y = shown.state.clamped_offset().y;
-        self.top = self.place(y);
+        // Asked to go to a line, even one too close to the end to come first: it is the one being
+        // read until the page is scrolled.
+        self.top = asked.map_or_else(|| self.reading(y), |(place, _)| place);
+        self.scrolled = y;
         // egui holds the offset within the previous content, which may have been shorter: this frame
         // is right, the next one needs to be told again.
         if let Some((place, wanted)) = asked
             && self.go.is_none()
             && (wanted.clamp(0.0, (shown.content_size.y - shown.inner_rect.height()).max(0.0)) - y).abs() > 0.5
         {
-            (self.top, self.go) = (place, Some(place));
+            self.go = Some(place);
             ui.ctx().request_repaint();
         }
     }
@@ -355,78 +463,250 @@ impl Page {
         self.measured.as_ref().map_or(&[0.0], |m| &m.tops)
     }
 
+    /// The row on screen that holds a row of the diff.
+    fn shown_in(&self, row: usize) -> usize {
+        if self.view.sides { self.pair_of.get(row).copied().unwrap_or(self.pairs.len()) } else { row }
+    }
+
+    /// What a row on screen holds. In one column, each is a row of the diff.
+    fn shown(&self, i: usize) -> Pair {
+        if self.view.sides { self.pairs[i] } else { Pair::Head(i) }
+    }
+
     fn offset(&self, place: Place) -> f32 {
         let tops = self.tops();
-        let row = place.row.min(tops.len() - 1);
-        let height = tops.get(row + 1).map_or(0.0, |next| next - tops[row]);
-        tops[row] + place.into.min((height - 1.0).max(0.0))
+        let i = self.shown_in(place.row).min(tops.len() - 1);
+        let height = tops.get(i + 1).map_or(0.0, |next| next - tops[i]);
+        tops[i] + place.into.min((height - 1.0).max(0.0))
     }
 
-    fn place(&self, y: f32) -> Place {
+    /// What is being read when the page is scrolled to `y`: the same line as long as it is the first
+    /// one in view, and as long as the page is not scrolled.
+    fn reading(&self, y: f32) -> Place {
+        if (y - self.scrolled).abs() < 0.5 {
+            return self.top;
+        }
         let tops = self.tops();
-        let row = tops.partition_point(|&top| top <= y).saturating_sub(1);
-        Place { row, into: (y - tops[row]).max(0.0) }
+        let i = tops.partition_point(|&top| top <= y).saturating_sub(1);
+        let into = (y - tops[i]).max(0.0);
+        if i + 1 >= tops.len() {
+            return Place { row: self.rows.len(), into };
+        }
+        // Of two lines facing each other, the removed one: in one column, what follows it holds both.
+        let row = if self.shown_in(self.top.row) == i { self.top.row } else { lines_of(self.shown(i)).next().unwrap_or(0) };
+        Place { row, into }
     }
 
-    fn draw(&self, ui: &mut Ui, id: Id, viewport: Rect, wrap: bool) {
+    fn draw(&mut self, ui: &mut Ui, id: Id, viewport: Rect) {
+        let view = self.view;
         let glyph = glyph_width(ui);
         let number = self.number_width(glyph);
-        let gutter = 2.0 * number + SIGN_W;
-        let tops = self.tops();
         let origin = ui.max_rect().min;
-        ui.set_height(tops[tops.len() - 1]);
-        if !wrap {
-            ui.set_min_width(viewport.width().max(gutter + self.columns as f32 * glyph + PAD));
-        }
         // The numbers stay in view when the text is scrolled sideways: the text goes under them.
         let (left, right) = (origin.x + viewport.min.x, origin.x + viewport.max.x);
+        let middle = left + half(viewport.width());
+        let text_w = self.columns as f32 * glyph;
         let clip = ui.clip_rect();
-        let mut texts = ui.new_child(UiBuilder::new().id_salt("diff-texts"));
-        texts.set_clip_rect(clip.with_min_x(clip.min.x.max(left + gutter)));
-        let selecting = ui.input(|i| i.pointer.any_down() || i.pointer.any_released()) || ui.ctx().plugin::<LabelSelectionState>().lock().has_selection();
-
-        for i in visible_lines(tops, viewport.min.y, viewport.max.y) {
-            let (row, id) = (&self.rows[i], id.with(i));
-            let area = Rect::from_min_max(pos2(left, origin.y + tops[i]), pos2(right, origin.y + tops[i + 1]));
-            if let Some(color) = row.background() {
-                ui.painter().rect_filled(area, CornerRadius::ZERO, color);
-            }
-            let (on, start) = if row.across() { (&*ui, PAD) } else { (&texts, gutter) };
-            let room = if wrap || row.kind == Kind::About { viewport.width() - start - PAD } else { f32::INFINITY };
-            let pad = match row.kind {
-                Kind::Hunk(_) => (HUNK_H - WRAPPED_H) / 2.0,
-                Kind::About => ABOUT_PAD,
-                _ => (LINE_H - WRAPPED_H) / 2.0,
+        let mut lane = |side: Option<Side>, left: f32, right: f32| {
+            let (gutter, room) = match side {
+                None => (2.0 * number + SIGN_W, right - left - 2.0 * number - SIGN_W - PAD),
+                Some(_) => (self.side_gutter(glyph), self.side_room(viewport.width(), glyph)),
             };
-            let at = pos2(if row.kind == Kind::About { left } else { origin.x } + start, area.min.y + pad);
-            let rect = area.with_min_x(at.x);
-            let long = room.is_infinite() && !row.across() && row.text.len() > PIECE && row.text.bytes().all(|b| b.is_ascii() && b != b'\t');
-            if long && !selecting {
-                selectable(on, rect.with_max_x(at.x + row.text.len() as f32 * glyph), id, row);
-                draw_pieces(on, row, at, glyph, viewport);
-            } else {
-                let galley = layout(on, row, room);
-                let resp = selectable(on, rect.with_max_x(right.max(at.x + galley.size().x)), id, row);
-                LabelSelectionState::label_text_selection(on, &resp, at, galley, row.color(), Stroke::NONE);
-            }
-            if let Some(name) = row.numbers() {
-                let gutter = area.with_max_x(left + gutter);
-                ui.interact(gutter, id.with("numbers"), Sense::hover()).widget_info(|| WidgetInfo::labeled(egui::Role::Label, true, &name));
-                draw_numbers(ui, row, area, number);
+            let mut texts = ui.new_child(UiBuilder::new().id_salt(("diff-texts", side)));
+            texts.set_clip_rect(clip.intersect(Rect::everything_right_of(left + gutter)).intersect(Rect::everything_left_of(right)));
+            Lane { side, left, right, number, gutter, room, texts }
+        };
+        let whole = lane(None, left, right);
+        let sides = view.sides.then(|| [lane(Some(Side::Old), left, middle - 1.0), lane(Some(Side::New), middle, right)]);
+        ui.set_height(self.tops()[self.tops().len() - 1]);
+        if !view.wrap {
+            // One scroll for both sides: as far as the longest line of either needs.
+            let lane = sides.as_ref().map_or(&whole, |[old, _]| old);
+            ui.set_min_width(viewport.width() + (text_w - lane.room).max(0.0));
+        }
+        if let Some([_, new]) = &sides {
+            self.start_selection(ui, clip, origin.y, new.left);
+        }
+        let (selecting, dragging, copying) = ui.input(|i| {
+            let down = i.pointer.any_down();
+            (down || i.pointer.any_released(), down, i.events.iter().any(|e| matches!(e, egui::Event::Copy | egui::Event::Cut)))
+        });
+        let selecting = selecting || ui.ctx().plugin::<LabelSelectionState>().lock().has_selection();
+        let frame = FrameState { id, viewport, wrap: view.wrap, glyph, selecting, dragging, zone: view.sides.then_some(self.zone) };
+
+        let tops = self.tops();
+        for i in visible_lines(tops, viewport.min.y, viewport.max.y) {
+            let until = |side: Option<Side>| copying.then(|| origin.y + self.copied_until(i, side));
+            let y = Rangef::new(origin.y + tops[i], origin.y + tops[i + 1]);
+            match (self.shown(i), &sides) {
+                (Pair::Both { left, right }, Some([old, new])) => {
+                    for (lane, row) in [(old, left), (new, right)] {
+                        match row {
+                            Some(row) => self.draw_row(ui, lane, row, y, until(lane.side), &frame),
+                            None => {
+                                ui.painter().rect_filled(Rect::from_x_y_ranges(lane.left..=lane.right, y), CornerRadius::ZERO, theme::BG);
+                            }
+                        }
+                    }
+                    ui.painter().vline(middle - 0.5, y, Stroke::new(1.0, theme::LINE));
+                }
+                (Pair::Head(row), _) => self.draw_row(ui, &whole, row, y, until(None), &frame),
+                (Pair::Both { .. }, None) => {}
             }
         }
+    }
+
+    /// A press decides where the selection it starts stays: on one side, or out of both.
+    fn start_selection(&mut self, ui: &Ui, clip: Rect, top: f32, middle: f32) {
+        let pressed = ui.input(|i| (i.pointer.primary_pressed() && !i.modifiers.shift).then(|| i.pointer.interact_pos()).flatten());
+        let Some(at) = pressed.filter(|at| clip.contains(*at)) else { return };
+        let tops = self.tops();
+        let i = tops.partition_point(|&y| y <= at.y - top).saturating_sub(1);
+        let side = if at.x < middle { Side::Old } else { Side::New };
+        self.zone = match self.pairs.get(i) {
+            Some(Pair::Both { left, right }) => {
+                let row = if side == Side::Old { left } else { right };
+                // Nothing there: the drag goes on to the lines of that side.
+                row.map_or(Zone::Lines(side), |row| self.rows[row].zone(Some(side)))
+            }
+            _ => Zone::Rest,
+        };
+    }
+
+    /// How far down the text of the row on screen `i` reaches when it is copied. egui puts copied
+    /// texts one under the other from where they are: it adds an empty line where there is a gap, and
+    /// skips empty texts. So a text reaches the next one to copy (on its side, past the rows where the
+    /// other side is alone), and an empty line, copied as a line break, starts inside the one above:
+    /// no line break is added for it.
+    fn copied_until(&self, i: usize, side: Option<Side>) -> f32 {
+        let line = |i: usize| match (self.shown(i), side) {
+            (Pair::Both { left, .. }, Some(Side::Old)) => left,
+            (Pair::Both { right, .. }, Some(Side::New)) => right,
+            (Pair::Head(row), None) => Some(row),
+            _ => None,
+        };
+        let copied = |row: &usize| side.is_none() || self.rows[*row].zone(side) != Zone::Rest;
+        let tops = self.tops();
+        let next = (i + 1..tops.len() - 1).find_map(|i| Some((i, line(i).filter(copied)?)));
+        next.map_or(tops[i + 1], |(i, row)| tops[i] + if self.rows[row].drawn().is_empty() { 2.0 } else { 0.0 })
+    }
+
+    /// Draws one row of the diff in its lane, at the height `y`. `until`: what the copied text of the
+    /// row reaches down to.
+    fn draw_row(&self, ui: &Ui, lane: &Lane, row: usize, y: Rangef, until: Option<f32>, frame: &FrameState) {
+        let (index, row) = (row, &self.rows[row]);
+        let id = lane.side.map_or_else(|| frame.id.with(index), |side| frame.id.with((side, index)));
+        let (glyph, viewport) = (frame.glyph, frame.viewport);
+        let area = Rect::from_x_y_ranges(lane.left..=lane.right, y);
+        if let Some(color) = row.background() {
+            ui.painter().rect_filled(area, CornerRadius::ZERO, color);
+        }
+        let (on, start) = if row.across() { (ui, PAD) } else { (&lane.texts, lane.gutter) };
+        let room = match row.kind {
+            Kind::About => area.width() - 2.0 * PAD,
+            _ if !frame.wrap => f32::INFINITY,
+            Kind::Hunk(_) => area.width() - 2.0 * PAD,
+            _ => lane.room,
+        };
+        let pad = match row.kind {
+            Kind::Hunk(_) => (HUNK_H - WRAPPED_H) / 2.0,
+            Kind::About => ABOUT_PAD,
+            _ => (LINE_H - WRAPPED_H) / 2.0,
+        };
+        let scrolled = if row.kind == Kind::About { 0.0 } else { viewport.min.x };
+        let at = pos2(lane.left - scrolled + start, area.min.y + pad);
+        let rect = area.with_min_x(at.x);
+        // Side by side, a selection started in another zone does not enter this row.
+        let active = frame.zone.is_none_or(|zone| zone == row.zone(lane.side));
+        let long = room.is_infinite() && !row.across() && row.text.len() > PIECE && row.text.bytes().all(|b| b.is_ascii() && b != b'\t');
+        if long && !(frame.selecting && active) {
+            selectable(on, rect.with_max_x(at.x + row.text.len() as f32 * glyph), id, row);
+            draw_pieces(on, row, at, glyph, viewport);
+        } else {
+            let mut galley = layout(on, row, room);
+            let rect = rect.with_max_x(area.max.x.max(at.x + galley.size().x));
+            if !active {
+                if selectable(on, rect, id, row).hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::Text);
+                }
+                on.painter().galley(at, galley, row.color());
+            } else {
+                // Dragged over the other side, the selection goes on along this one.
+                let across = frame.dragging && matches!(frame.zone, Some(Zone::Lines(_)));
+                let resp = if across { selectable(ui, Rect::from_x_y_ranges(ui.clip_rect().x_range(), y), id, row) } else { selectable(on, rect, id, row) };
+                if let Some(until) = until {
+                    let mut copied = if galley.text().is_empty() { (*self::galley(on, "\n".into(), row, room)).clone() } else { (*galley).clone() };
+                    copied.rect.max.y = copied.rect.min.y + until - at.y;
+                    galley = Arc::new(copied);
+                }
+                LabelSelectionState::label_text_selection(on, &resp, at, galley, row.color(), Stroke::NONE);
+            }
+        }
+        if let Some(name) = row.numbers(lane.side) {
+            let gutter = area.with_max_x(lane.left + lane.gutter);
+            ui.interact(gutter, id.with("numbers"), Sense::hover()).widget_info(|| WidgetInfo::labeled(egui::Role::Label, true, &name));
+        }
+        draw_numbers(ui, row, lane, area.min.y + LINE_H / 2.0);
     }
 }
 
-/// The line numbers and the sign, on the left of the first line of `area`.
-fn draw_numbers(ui: &Ui, row: &Row, area: Rect, width: f32) {
-    let (font, y) = (FontId::monospace(FONT), area.min.y + LINE_H / 2.0);
-    for (number, side) in [(row.old, 1.0), (row.new, 2.0)] {
+/// What the rows drawn in a frame share.
+struct FrameState {
+    id: Id,
+    viewport: Rect,
+    wrap: bool,
+    glyph: f32,
+    selecting: bool,
+    /// A button of the pointer is down.
+    dragging: bool,
+    /// The only zone the selection is in (`None`: anywhere).
+    zone: Option<Zone>,
+}
+
+/// Where rows are drawn: the whole width (`side`: `None`), or one side of it.
+struct Lane {
+    side: Option<Side>,
+    left: f32,
+    right: f32,
+    /// Width of a column of numbers when there are two, of all that comes before the text, and of the
+    /// text.
+    number: f32,
+    gutter: f32,
+    room: f32,
+    /// Draws the texts, which never go over the numbers nor over the other side.
+    texts: Ui,
+}
+
+/// Width of the left side, the line between both included.
+fn half(width: f32) -> f32 {
+    (width / 2.0).floor()
+}
+
+/// The lines of a row on screen, the old one first; a line on both sides once.
+fn lines_of(pair: Pair) -> impl Iterator<Item = usize> {
+    let (first, second) = match pair {
+        Pair::Head(row) => (Some(row), None),
+        Pair::Both { left, right } => (left, right.filter(|_| right != left)),
+    };
+    first.into_iter().chain(second)
+}
+
+/// The line numbers and the sign of a row, on the left of its first line, centered on `y`.
+fn draw_numbers(ui: &Ui, row: &Row, lane: &Lane, y: f32) {
+    let font = FontId::monospace(FONT);
+    let text_x = lane.left + lane.gutter;
+    let (numbers, sign_x) = match lane.side {
+        None => (vec![(row.old, lane.left + lane.number - NUMBER_PAD), (row.new, lane.left + 2.0 * lane.number - NUMBER_PAD)], text_x - SIGN_W),
+        Some(side) => (vec![(if side == Side::Old { row.old } else { row.new }, text_x - SIDE_NUMBER_PAD)], text_x - SIDE_SIGN),
+    };
+    for (number, x) in numbers {
         if let Some(n) = number {
-            ui.painter().text(pos2(area.min.x + side * width - NUMBER_PAD, y), Align2::RIGHT_CENTER, n, font.clone(), theme::TEXT_DIM);
+            ui.painter().text(pos2(x, y), Align2::RIGHT_CENTER, n, font.clone(), theme::TEXT_DIM);
         }
     }
-    ui.painter().text(pos2(area.min.x + 2.0 * width, y), Align2::LEFT_CENTER, row.sign(), font, row.color());
+    if !row.sign().is_empty() {
+        ui.painter().text(pos2(sign_x, y), Align2::LEFT_CENTER, row.sign(), font, row.color());
+    }
 }
 
 /// The text of a row, to select, read by assistive tools with its sign.
@@ -565,15 +845,17 @@ mod tests {
 
     struct Shown {
         page: Page,
-        wrap: bool,
+        view: View,
     }
 
-    fn panel(rows: Vec<Row>, wrap: bool) -> Harness<'static, Shown> {
+    const VIEWS: [View; 4] = [View { wrap: false, sides: false }, View { wrap: true, sides: false }, View { wrap: false, sides: true }, View { wrap: true, sides: true }];
+
+    fn panel(rows: Vec<Row>, view: View) -> Harness<'static, Shown> {
         i18n::set(Lang::En);
         Harness::builder()
             .with_size(Vec2::new(800.0, 400.0))
             .with_step_dt(1.0 / 60.0)
-            .build_ui_state(|ui, s: &mut Shown| s.page.ui(ui, Id::unique("page"), s.wrap), Shown { page: Page::new(rows), wrap })
+            .build_ui_state(|ui, s: &mut Shown| s.page.ui(ui, Id::unique("page"), s.view), Shown { page: Page::new(rows), view })
     }
 
     fn text_shapes(h: &Harness<'_, Shown>) -> (usize, usize) {
@@ -595,17 +877,18 @@ mod tests {
     fn only_the_rows_in_view_are_drawn_and_they_are_measured_once() {
         let many = || (1..=5000).map(|n| added(format!("line {n}"), n)).collect::<Vec<_>>();
         let long = || (1..=40).map(|n| added(format!("{n} {}", "word_and_more ".repeat(750)), n)).collect::<Vec<_>>();
-        for wrap in [false, true] {
+        for view in VIEWS {
+            let wrap = view.wrap;
             for rows in [many(), long()] {
-                let mut h = panel(rows, wrap);
+                let mut h = panel(rows, view);
                 h.run_steps(3);
                 let measures = h.state().page.measures;
                 h.run_steps(20);
-                assert_eq!(h.state().page.measures, measures, "wrap {wrap}: not measured again");
+                assert_eq!(h.state().page.measures, measures, "{view:?}: not measured again");
                 assert!(measures <= 2, "once, and once more when the scroll bar appears: {measures}");
                 let (shapes, glyphs) = text_shapes(&h);
                 // 22 rows fit: a number, a sign and up to three pieces of text each.
-                assert!(shapes < 120, "wrap {wrap}: {shapes} texts");
+                assert!(shapes < 120, "{view:?}: {shapes} texts");
                 assert!(wrap || glyphs < 40_000, "{glyphs} characters for what is in view");
             }
         }
@@ -613,7 +896,7 @@ mod tests {
 
     #[test]
     fn a_long_plain_line_is_drawn_where_its_whole_text_would_be() {
-        let mut h = panel(vec![added("x".repeat(3000), 1)], false);
+        let mut h = panel(vec![added("x".repeat(3000), 1)], View::default());
         h.run_steps(2);
         let glyph = |h: &Harness<'_, Shown>| h.ctx.fonts_mut(|f| f.glyph_width(&FontId::monospace(FONT), 'm'));
         let whole = h.ctx.fonts_mut(|f| f.layout_no_wrap("x".repeat(3000), FontId::monospace(FONT), Color32::WHITE).size().x);
@@ -627,28 +910,133 @@ mod tests {
         let patch = parse(text);
         for wrap in [false, true] {
             i18n::set(Lang::En);
-            let mut h = panel(rows(&patch.files.iter().collect::<Vec<_>>(), false), wrap);
+            let mut h = panel(rows(&patch.files.iter().collect::<Vec<_>>(), false), View { wrap, sides: false });
             h.run_steps(2);
             // From the start of the first line to the end of the last one.
             let x = 8.0 + 2.0 * NUMBER_W + SIGN_W;
-            let (from, to) = (pos2(x + 1.0, 8.0 + HUNK_H + 9.0), pos2(x + 300.0, 8.0 + HUNK_H + 4.0 * LINE_H + 9.0));
-            let press = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
-            h.event(Event::PointerMoved(from));
-            h.event(press(from, true));
-            h.step();
-            for k in 1..=5 {
-                h.event(Event::PointerMoved(from + (to - from) * (k as f32 / 5.0)));
-                h.step();
-            }
-            h.event(press(to, false));
-            h.step();
-            h.event(Event::Copy);
-            h.step();
-            let copied = h.output().platform_output.commands.iter().find_map(|c| match c {
-                egui::OutputCommand::CopyText(text) => Some(text.clone()),
-                _ => None,
-            });
+            let copied = copy(&mut h, pos2(x + 1.0, 8.0 + HUNK_H + 9.0), pos2(x + 300.0, 8.0 + HUNK_H + 4.0 * LINE_H + 9.0));
             assert_eq!(copied.as_deref(), Some("\tkept\ngone\nnew one\n\nlast"), "wrap {wrap}");
+        }
+    }
+
+    /// What is copied after dragging from a point to another.
+    fn copy(h: &mut Harness<'_, Shown>, from: Pos2, to: Pos2) -> Option<String> {
+        let press = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        h.event(Event::PointerMoved(from));
+        h.event(press(from, true));
+        h.step();
+        for k in 1..=5 {
+            h.event(Event::PointerMoved(from + (to - from) * (k as f32 / 5.0)));
+            h.step();
+        }
+        h.event(press(to, false));
+        h.step();
+        h.event(Event::Copy);
+        h.step();
+        h.output().platform_output.commands.iter().find_map(|c| match c {
+            egui::OutputCommand::CopyText(text) => Some(text.clone()),
+            _ => None,
+        })
+    }
+
+    /// Empty lines are copied, however many follow each other.
+    #[test]
+    fn empty_lines_are_copied() {
+        let rows: Vec<Row> = ["a", "", "", "b", "", "c", "", "", "", "d"].iter().zip(1..).map(|(text, n)| added(*text, n)).collect();
+        for view in VIEWS {
+            let mut h = panel(rows.clone(), view);
+            h.run_steps(2);
+            let x = if view.sides { side_x(Side::New) } else { 8.0 + 2.0 * NUMBER_W + SIGN_W };
+            assert_eq!(copy(&mut h, pos2(x + 1.0, 17.0), pos2(x + 100.0, 17.0 + 9.0 * LINE_H)).as_deref(), Some("a\n\n\nb\n\nc\n\n\n\nd"), "{view:?}");
+        }
+    }
+
+    /// Where the text of a side starts, in the harness.
+    fn side_x(side: Side) -> f32 {
+        let start = if side == Side::Old { 0.0 } else { half(800.0 - 16.0) };
+        8.0 + start + NUMBER_W
+    }
+
+    #[test]
+    fn a_selection_side_by_side_stays_on_its_side() {
+        let text = "diff --git a/x b/x\n@@ -1,4 +1,5 @@\n kept\n-gone\n-\n+new one\n+second\n+third\n end\n@@ -20 +21 @@ fn f()\n-old tail\n+new tail\n\\ No newline at end of file\n";
+        let patch = parse(text);
+        for wrap in [false, true] {
+            i18n::set(Lang::En);
+            let mut h = panel(rows(&patch.files.iter().collect::<Vec<_>>(), false), View { wrap, sides: true });
+            h.run_steps(2);
+            let line = |n: f32| 8.0 + HUNK_H + n * LINE_H + 9.0;
+            let tail = line(5.0) + HUNK_H;
+            let (old, new) = (side_x(Side::Old), side_x(Side::New));
+            let (olds, news) = ("kept\ngone\n\nend\nold tail", "kept\nnew one\nsecond\nthird\nend\nnew tail");
+            assert_eq!(copy(&mut h, pos2(old + 1.0, line(0.0)), pos2(old + 200.0, tail)).as_deref(), Some(olds), "wrap {wrap}: the old text, without a gap where the new one is longer");
+            assert_eq!(copy(&mut h, pos2(new + 1.0, line(0.0)), pos2(new + 200.0, tail)).as_deref(), Some(news), "wrap {wrap}");
+            // Dragged into the other side, downwards then upwards: still the side it started on.
+            assert_eq!(copy(&mut h, pos2(old + 1.0, line(0.0)), pos2(new + 200.0, tail)).as_deref(), Some(olds), "wrap {wrap}");
+            assert_eq!(copy(&mut h, pos2(new + 200.0, tail), pos2(old + 1.0, line(0.0))).as_deref(), Some(news), "wrap {wrap}");
+            // A header is selected alone.
+            assert_eq!(copy(&mut h, pos2(8.0 + PAD + 1.0, 8.0 + 12.0), pos2(old + 100.0, line(2.0))).as_deref(), Some("Line 1"), "wrap {wrap}");
+        }
+    }
+
+    #[test]
+    fn a_row_is_as_high_as_its_taller_side() {
+        let long = "word ".repeat(40);
+        let del = |old: u32, text: &str| Row { kind: Kind::Del, old: Some(old), new: None, text: text.into() };
+        let mut h = panel(vec![del(1, "a"), added(long.clone(), 1), context(2, 2), del(3, &long), del(4, "b"), added("c", 3)], View { wrap: true, sides: true });
+        h.run_steps(3);
+        let tops = h.state().page.tops().to_vec();
+        let heights: Vec<f32> = tops.windows(2).map(|w| w[1] - w[0]).collect();
+        assert_eq!(heights.len(), 4, "{heights:?}");
+        assert!(heights[0] > 2.0 * LINE_H && heights[0] == heights[2], "{heights:?}");
+        assert_eq!((heights[1], heights[3]), (LINE_H, LINE_H));
+        h.state_mut().view.wrap = false;
+        h.run_steps(2);
+        assert_eq!(h.state().page.tops().last(), Some(&(4.0 * LINE_H)), "one line each without the wrap");
+    }
+
+    /// From one view to the other and back, the line read is the same one: of the lines removed or
+    /// of those added, even where fewer rows are left to scroll.
+    #[test]
+    fn the_line_read_survives_the_views() {
+        let del = |old: u32| Row { kind: Kind::Del, old: Some(old), new: None, text: format!("del {old}") };
+        let rows: Vec<Row> = (1..=60).map(|n| context(n, n)).chain((61..=90).map(del)).chain((61..=90).map(|n| added("new", n))).chain((91..=100).map(|n| context(n, n))).collect();
+        for line in [30, 70, 100, 125] {
+            let mut h = panel(rows.clone(), View::default());
+            h.run_steps(2);
+            h.state_mut().page.go = Some(Place { row: line, into: 0.0 });
+            h.run_steps(3);
+            for view in [VIEWS[2], VIEWS[3], VIEWS[0], VIEWS[2], VIEWS[1]] {
+                h.state_mut().view = view;
+                h.run_steps(4);
+                let page = &h.state().page;
+                assert_eq!(page.top.row, line, "{view:?}");
+                let (from, y) = (page.scrolled, page.tops()[page.shown_in(line)]);
+                assert!(y >= from - 0.5 && y < from + 384.0, "line {line} is in view, {view:?}: {y} from {from}");
+            }
+        }
+    }
+
+    /// Each line says its side and what happened to it; the colors are not alone to say so.
+    #[test]
+    fn every_side_says_its_line_and_its_sign() {
+        use egui_kittest::kittest::Queryable;
+        let patch = parse("diff --git a/x b/x\n@@ -7,2 +9,2 @@\n kept\n-gone\n+new\ndiff --cc y\n@@@ -1,1 -1,1 +1,1 @@@\n- M\n++R\n");
+        i18n::set(Lang::En);
+        for file in &patch.files {
+            let mut h = panel(rows(&[file], false), View { wrap: false, sides: true });
+            h.run_steps(2);
+            let x = |label: &str| h.get_by_label(label).rect().min.x;
+            let names: &[(&str, Side)] = match file.path.as_str() {
+                "x" => &[("line 7 before", Side::Old), ("line 9 after", Side::New), ("removed line 8", Side::Old), ("added line 10", Side::New), ("-gone", Side::Old), ("+new", Side::New)],
+                // A resolved conflict has no old numbers: the signs are there.
+                _ => &[("-M", Side::Old), ("+R", Side::New), ("added line 1", Side::New)],
+            };
+            for (name, side) in names {
+                assert_eq!(x(name) >= side_x(Side::New) - NUMBER_W, *side == Side::New, "{name}");
+            }
+            let signs = h.output().shapes.iter().filter(|s| matches!(&s.shape, Shape::Text(t) if matches!(t.galley.text(), "+" | "-"))).count();
+            assert_eq!(signs, 2, "drawn too");
         }
     }
 
@@ -659,8 +1047,8 @@ mod tests {
         let many = || (1..=5000).map(|n| added(format!("    let value_{n} = compute({n}, \"some text\");"), n)).collect::<Vec<_>>();
         let long = || (1..=50).map(|n| added(format!("{n} {}", "word_and_more ".repeat(715)), n)).collect::<Vec<_>>();
         for (name, rows) in [("5000 lines", many()), ("50 lines of 10000 characters", long())] {
-            for wrap in [false, true] {
-                let mut h = panel(rows.clone(), wrap);
+            for view in VIEWS {
+                let mut h = panel(rows.clone(), view);
                 h.run_steps(3);
                 // Other lines: nothing of the layout is in egui's cache.
                 let other = rows.iter().map(|r| added(format!("other {}", r.text), r.new.unwrap_or(0))).collect();
@@ -674,7 +1062,7 @@ mod tests {
                 let shapes = h.output().shapes.clone();
                 let start = std::time::Instant::now();
                 let meshes = h.ctx.tessellate(shapes, 1.0);
-                println!("{name}, wrap {wrap}: measured in {first:?}, then {frame:?} a frame, {} texts, {:?} to tessellate ({} meshes)", text_shapes(&h).0, start.elapsed(), meshes.len());
+                println!("{name}, {view:?}: measured in {first:?}, then {frame:?} a frame, {} texts, {:?} to tessellate ({} meshes)", text_shapes(&h).0, start.elapsed(), meshes.len());
                 assert!(frame < std::time::Duration::from_millis(4), "{frame:?}");
             }
         }

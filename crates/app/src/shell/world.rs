@@ -330,6 +330,8 @@ pub struct World {
     pub changes_list_width: Option<f32>,
     /// Long diff lines wrap inside the drawer (saved).
     pub changes_wrap: bool,
+    /// Diffs show the old text next to the new one, where the drawer is wide enough (saved).
+    pub diff_side_by_side: bool,
     /// Last file modification seen in each project's linked folder (Unix seconds).
     pub file_activity: BTreeMap<ProjectId, u64>,
     /// Number of uncommitted files in each project's linked folder.
