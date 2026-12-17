@@ -15,7 +15,7 @@ pub mod rows;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use egui::{Align, Color32, CursorIcon, FontId, Frame, Id, Layout, Margin, Rect, RichText, ScrollArea, Sense, Stroke, Ui, UiBuilder, WidgetInfo, pos2, vec2};
+use egui::{Align, Color32, CornerRadius, CursorIcon, FontId, Frame, Id, Layout, Margin, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, WidgetInfo, pos2, vec2};
 use protocol::{AgentCmd, AgentEvent, ChangeKind, ChangeSet, CommitInfo, FileChange, Problem, WorktreeList};
 
 use crate::features::drawer::{Tab, status_bar::TabLabel};
@@ -34,6 +34,10 @@ const HUNK: Color32 = theme::FOCUS;
 const LIST_W: f32 = 344.0;
 const MIN_LIST: f32 = 200.0;
 const MIN_DIFF: f32 = 280.0;
+/// Least width of the drawer for a diff side by side. The diff then keeps more of it: between this
+/// width and the one where both fit, the list gives way.
+const MIN_SIDES: f32 = 700.0;
+const MIN_SIDES_DIFF: f32 = 480.0;
 /// Width of the line between them, where it can be dragged (on the diff's side: the list has its
 /// scroll bar there).
 const SPLIT_W: f32 = 7.0;
@@ -41,7 +45,7 @@ const SPLIT_W: f32 = 7.0;
 /// Around the rows of the list.
 const LIST_PAD: f32 = 8.0;
 
-/// Height of the line above the diff, and of a second one for its options when it is narrow.
+/// Height of the line above the diff, and of each one below it for its options when it is narrow.
 const HEAD_H: f32 = 46.0;
 const OPTIONS_H: f32 = 34.0;
 /// Most of the diff's height the news of a merge take.
@@ -53,10 +57,35 @@ const MIN_NAME: f32 = 130.0;
 /// Width of the list out of the `avail` shared with the diff, as `set` by hand or by default.
 /// Neither one disappears; in a drawer too narrow for both, each gets half.
 pub fn list_width(avail: f32, set: Option<f32>) -> f32 {
-    if avail <= MIN_LIST + MIN_DIFF {
+    list_width_beside(MIN_DIFF, avail, set)
+}
+
+/// The same, next to a diff at least `diff` points wide.
+fn list_width_beside(diff: f32, avail: f32, set: Option<f32>) -> f32 {
+    if avail <= MIN_LIST + diff {
         return avail.max(0.0) / 2.0;
     }
-    set.unwrap_or(LIST_W).round().clamp(MIN_LIST, avail - MIN_DIFF)
+    set.unwrap_or(LIST_W).round().clamp(MIN_LIST, avail - diff)
+}
+
+/// How diffs are shown in a drawer: what was chosen, as far as its width allows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Look {
+    view: rows::View,
+    /// Wide enough for both sides.
+    room: bool,
+}
+
+impl Look {
+    fn of(world: &World, width: f32) -> Self {
+        let room = width >= MIN_SIDES;
+        Look { view: rows::View { wrap: world.changes_wrap, sides: room && world.diff_side_by_side }, room }
+    }
+
+    /// Least width of the diff.
+    fn min_diff(self) -> f32 {
+        if self.view.sides { MIN_SIDES_DIFF } else { MIN_DIFF }
+    }
 }
 
 /// What, if it changes, makes the displayed diff stale.
@@ -499,6 +528,10 @@ impl Changes {
                 world.changes_wrap = *on;
                 world.touch();
             }
+            Event::SideBySideDiff(on) => {
+                world.diff_side_by_side = *on;
+                world.touch();
+            }
             Event::ViewWorktree(id, path) => {
                 if world.project(id).is_some_and(|p| p.cwd.is_some()) {
                     self.view(id, path.clone(), world);
@@ -553,7 +586,8 @@ impl Changes {
             Frame::new().inner_margin(Margin::same(DIFF_PAD as i8)).show(ui, |ui| ui.label(RichText::new(t().changes_unlinked).color(theme::TEXT_DIM)));
             return;
         };
-        let split = area.min.x + list_width(area.width(), world.changes_list_width);
+        let look = Look::of(world, area.width());
+        let split = area.min.x + list_width_beside(look.min_diff(), area.width(), world.changes_list_width);
         let list = Rect::from_min_max(area.min, pos2(split, area.max.y));
         let diff = Rect::from_min_max(pos2(split + 1.0, area.min.y), area.max);
         ui.painter().vline(split + 0.5, area.y_range(), Stroke::new(1.0, theme::LINE));
@@ -585,11 +619,11 @@ impl Changes {
         let top = diff.min.y + self.merge_news_ui(&mut part(ui, "merge-news", diff), &project.id, reviewing, world, events);
         let mut right = part(ui, "changes-right", Rect::from_min_max(pos2(diff.min.x, top), diff.max));
         if reviewing {
-            self.review_diff_ui(&mut right, &project.id, world.changes_wrap, events);
+            self.review_diff_ui(&mut right, &project.id, look, events);
         } else {
-            self.diff_ui(&mut right, &key, world.changes_wrap, events);
+            self.diff_ui(&mut right, &key, look, events);
         }
-        if let Some(width) = split_ui(ui, area, split) {
+        if let Some(width) = split_ui(ui, area, split, look.min_diff()) {
             events.push(Event::SetChangesListWidth(width));
         }
     }
@@ -622,7 +656,7 @@ impl Changes {
     }
 
     /// The diff of the file or commit selected, under its name and the diff's options.
-    fn diff_ui(&mut self, ui: &mut Ui, key: &str, wrap: bool, events: &mut Vec<Event>) {
+    fn diff_ui(&mut self, ui: &mut Ui, key: &str, look: Look, events: &mut Vec<Event>) {
         let set = self.sets.get(key);
         let head = self.diff.as_ref().filter(|d| d.key == key).map(|d| match &d.target {
             Target::File(path) => {
@@ -633,18 +667,13 @@ impl Changes {
             }
             Target::Commit { sha, .. } => commit_head(sha, set.and_then(|s| s.commits.iter().find(|c| &c.sha == sha)), d.answer.as_ref(), d.path()),
         });
-        let options = [(t().wrap, t().wrap_hint, wrap), (t().follow, t().follow_hint, self.follow)];
-        match head_ui(ui, head.as_ref(), &options) {
-            Some(0) => events.push(Event::WrapDiff(!wrap)),
-            Some(_) => {
-                self.follow = !self.follow;
-                if self.follow
-                    && let Some(n) = self.sets.get(key).and_then(newest)
-                {
-                    self.select(key, n, events);
-                }
+        if head_ui(ui, head.as_ref(), look, Some(self.follow), events) {
+            self.follow = !self.follow;
+            if self.follow
+                && let Some(n) = self.sets.get(key).and_then(newest)
+            {
+                self.select(key, n, events);
             }
-            None => {}
         }
         let Some(d) = self.diff.as_mut().filter(|d| d.key == key) else {
             if self.sets.get(key).is_some_and(|s| s.git) {
@@ -653,17 +682,17 @@ impl Changes {
             return;
         };
         let id = Id::unique(("diff", key, d.target.reply_key(), d.path()));
-        answer_ui(ui, d.answer.as_ref(), d.problem.as_ref(), &mut d.page, id, wrap);
+        answer_ui(ui, d.answer.as_ref(), d.problem.as_ref(), &mut d.page, id, look.view);
     }
 }
 
 /// What the agent answered: rows, or why there are none.
-fn answer_ui(ui: &mut Ui, answer: Option<&Answer>, problem: Option<&Problem>, page: &mut rows::Page, id: Id, wrap: bool) {
+fn answer_ui(ui: &mut Ui, answer: Option<&Answer>, problem: Option<&Problem>, page: &mut rows::Page, id: Id, view: rows::View) {
     match (problem, answer) {
         (Some(p), _) => say(ui, &t().problem(p)),
         (None, None) => say(ui, t().loading_diff),
         (None, Some(a)) if page.rows().is_empty() => say(ui, a.nothing()),
-        (None, Some(_)) => page.ui(ui, id, wrap),
+        (None, Some(_)) => page.ui(ui, id, view),
     }
 }
 
@@ -705,21 +734,36 @@ fn commit_head(sha: &str, info: Option<&CommitInfo>, answer: Option<&Answer>, pa
     Head { path, name, detail, hint, lines: file.and_then(file_lines) }
 }
 
-/// The line above a diff: what it is about, then its `options` (text, hint, on), on a second line
-/// when there is no room for both. Returns the option clicked, and leaves `ui` with the diff's area.
-fn head_ui(ui: &mut Ui, head: Option<&Head>, options: &[(&str, &str, bool)]) -> Option<usize> {
+/// The line above a diff: what it is about, then its options (one column or two, the wrap, and
+/// "Follow" where there is something to follow), below it when there is no room for both. Returns
+/// whether "Follow" was clicked, and leaves `ui` with the diff's area.
+fn head_ui(ui: &mut Ui, head: Option<&Head>, look: Look, follow: Option<bool>, events: &mut Vec<Event>) -> bool {
     const GAP: f32 = 10.0;
     let area = ui.max_rect();
     let strong = FontId::new(14.0, fonts::strong());
-    let wide: f32 = options.iter().map(|(text, ..)| widgets::segment_width(ui, text) + GAP).sum();
+    let mut options = vec![(Opt::Sides, sides_switch_width(ui) + GAP), (Opt::Wrap, widgets::segment_width(ui, t().wrap) + GAP)];
+    options.extend(follow.map(|on| (Opt::Follow(on), widgets::segment_width(ui, t().follow) + GAP)));
+    let wide: f32 = options.iter().map(|(_, width)| width).sum();
     let counts = head.and_then(|h| h.lines).map(|(a, r)| [(format!("+{a}"), ADD), (format!("−{r}"), DEL)]);
     let counts_w: f32 = counts.iter().flatten().map(|(text, _)| widgets::text_width(ui, text, &strong) + GAP).sum();
-    let one_line = area.width() >= DIFF_PAD + MIN_NAME + counts_w + wide;
+    let one_line = area.width() >= DIFF_PAD + MIN_NAME + counts_w + GAP + wide;
     let line = Rect::from_min_size(area.min, vec2(area.width(), HEAD_H));
-    let bottom = if one_line || options.is_empty() { line.max.y } else { line.max.y + OPTIONS_H };
+    // Below: as many lines as they need.
+    let room = area.width() - LIST_PAD;
+    let mut lines: Vec<Vec<Opt>> = vec![vec![]];
+    let mut taken = 0.0;
+    for (option, width) in options {
+        if !one_line && taken > 0.0 && taken + width - GAP > room {
+            lines.push(vec![]);
+            taken = 0.0;
+        }
+        taken += width;
+        lines.last_mut().expect("at least one line").push(option);
+    }
+    let bottom = if one_line { line.max.y } else { line.max.y + lines.len() as f32 * OPTIONS_H };
     ui.painter().hline(area.x_range(), bottom - 0.5, Stroke::new(1.0, theme::LINE));
 
-    let mut right = if one_line && !options.is_empty() { line.max.x - wide } else { line.max.x - GAP };
+    let mut right = if one_line { line.max.x - wide - GAP } else { line.max.x - GAP };
     for (text, color) in counts.iter().flatten().rev() {
         let galley = widgets::line(ui, text, strong.clone(), *color, f32::INFINITY);
         right -= galley.size().x;
@@ -752,25 +796,68 @@ fn head_ui(ui: &mut Ui, head: Option<&Head>, options: &[(&str, &str, bool)]) -> 
         }
     }
 
-    let mut clicked = None;
-    let row = if one_line { Rect::from_min_max(pos2(line.max.x - wide, line.min.y), line.max) } else { Rect::from_min_max(pos2(line.min.x + LIST_PAD, line.max.y - 6.0), pos2(line.max.x, bottom)) };
-    let mut part = ui.new_child(UiBuilder::new().id_salt("diff-options").max_rect(row).layout(Layout::left_to_right(Align::Center)));
-    part.spacing_mut().item_spacing.x = GAP;
-    for (k, (text, hint, on)) in options.iter().enumerate() {
-        if widgets::segment(&mut part, *on, true, text).on_hover_text(*hint).clicked() {
-            clicked = Some(k);
+    let mut follow_clicked = false;
+    for (n, options) in lines.into_iter().enumerate() {
+        let top = line.max.y - 6.0 + n as f32 * OPTIONS_H;
+        let row = if one_line { line.with_min_x(line.max.x - wide) } else { Rect::from_min_max(pos2(line.min.x + LIST_PAD, top), pos2(line.max.x, top + OPTIONS_H + 6.0)) };
+        let mut part = ui.new_child(UiBuilder::new().id_salt(("diff-options", n)).max_rect(row).layout(Layout::left_to_right(Align::Center)));
+        part.spacing_mut().item_spacing.x = GAP;
+        for option in options {
+            match option {
+                Opt::Sides => events.extend(sides_switch_ui(&mut part, look).map(Event::SideBySideDiff)),
+                Opt::Wrap => {
+                    if widgets::segment(&mut part, look.view.wrap, true, t().wrap).on_hover_text(t().wrap_hint).clicked() {
+                        events.push(Event::WrapDiff(!look.view.wrap));
+                    }
+                }
+                Opt::Follow(on) => follow_clicked = widgets::segment(&mut part, on, true, t().follow).on_hover_text(t().follow_hint).clicked(),
+            }
         }
     }
     let rest = Rect::from_min_max(pos2(area.min.x, bottom), area.max);
     let mut below = ui.new_child(UiBuilder::new().id_salt("diff-body").max_rect(rest).layout(Layout::top_down(Align::Min)));
     below.shrink_clip_rect(rest);
     *ui = below;
+    follow_clicked
+}
+
+/// An option above the diff.
+enum Opt {
+    Sides,
+    Wrap,
+    Follow(bool),
+}
+
+/// Around the two buttons of the switch, its line included.
+const SWITCH_PAD: f32 = 3.0;
+
+fn sides_switch_width(ui: &Ui) -> f32 {
+    widgets::segment_width(ui, t().unified) + widgets::segment_width(ui, t().side_by_side) + 2.0 * SWITCH_PAD
+}
+
+/// One column or two. Without room for two, it shows the one in use, and says why on hover and to
+/// assistive tools. Returns the one clicked: whether both sides show.
+fn sides_switch_ui(ui: &mut Ui, look: Look) -> Option<bool> {
+    let (_, rect) = ui.allocate_space(vec2(sides_switch_width(ui), widgets::SEGMENT_H + 2.0 * SWITCH_PAD));
+    ui.painter().rect_stroke(rect, CornerRadius::same(theme::RADIUS_CARD), Stroke::new(1.0, theme::LINE), StrokeKind::Inside);
+    let mut part = ui.new_child(UiBuilder::new().id_salt("diff-sides").max_rect(rect.shrink(SWITCH_PAD)).layout(Layout::left_to_right(Align::Center)));
+    part.spacing_mut().item_spacing.x = 0.0;
+    let mut clicked = None;
+    for (sides, text, hint) in [(false, t().unified, t().unified_hint), (true, t().side_by_side, t().side_by_side_hint)] {
+        let resp = widgets::segment(&mut part, look.view.sides == sides, look.room, text).on_hover_text(hint).on_disabled_hover_text(t().side_by_side_narrow);
+        if !look.room {
+            part.ctx().accesskit_node_builder(resp.id, |node| node.set_description(t().side_by_side_narrow));
+        }
+        if resp.clicked() && look.view.sides != sides {
+            clicked = Some(sides);
+        }
+    }
     clicked
 }
 
 /// The line between the list and the diff, at `x` in `area`. Returns the list's new width when it is
 /// dragged or double-clicked (back to the default).
-fn split_ui(ui: &Ui, area: Rect, x: f32) -> Option<Option<f32>> {
+fn split_ui(ui: &Ui, area: Rect, x: f32, min_diff: f32) -> Option<Option<f32>> {
     let rect = Rect::from_min_max(pos2(x - 1.0, area.min.y), pos2(x - 1.0 + SPLIT_W, area.max.y));
     let resp = ui.interact(rect, Id::unique("changes-split"), Sense::click_and_drag());
     if resp.hovered() || resp.dragged() {
@@ -782,11 +869,11 @@ fn split_ui(ui: &Ui, area: Rect, x: f32) -> Option<Option<f32>> {
         return Some(None);
     }
     // Too narrow to choose anything: the width set in a wider window is kept.
-    if area.width() <= MIN_LIST + MIN_DIFF {
+    if area.width() <= MIN_LIST + min_diff {
         return None;
     }
     let pointer = resp.interact_pointer_pos().filter(|_| resp.dragged() && resp.drag_delta().x != 0.0)?;
-    Some(Some(list_width(area.width(), Some(pointer.x - SPLIT_W / 2.0 + 1.0 - area.min.x))))
+    Some(Some(list_width_beside(min_diff, area.width(), Some(pointer.x - SPLIT_W / 2.0 + 1.0 - area.min.x))))
 }
 
 #[cfg(test)]
@@ -1066,6 +1153,21 @@ mod tests {
         assert_eq!(list_width(600.0, Some(550.0)), 600.0 - MIN_DIFF, "the window got narrower");
         assert_eq!(list_width(300.0, Some(250.0)), 150.0, "too narrow for both: half each");
         assert_eq!(list_width(-5.0, None), 0.0);
+    }
+
+    /// From 700 points on, the diff gets two columns; the list gives way until both fit.
+    #[test]
+    fn side_by_side_needs_700_points_and_takes_from_the_list() {
+        let mut w = World::default();
+        w.diff_side_by_side = true;
+        assert_eq!(Look::of(&w, 699.0), Look { view: rows::View::default(), room: false }, "unified");
+        let sides = Look::of(&w, 700.0);
+        assert!(sides.view.sides && sides.room);
+        let list = |width: f32, set| list_width_beside(Look::of(&w, width).min_diff(), width, set);
+        assert_eq!((list(699.0, None), list(700.0, None), list(760.0, None), list(900.0, None)), (344.0, 220.0, 280.0, 344.0));
+        assert_eq!((list(700.0, Some(210.0)), list(700.0, Some(400.0))), (210.0, 220.0), "set by hand");
+        w.diff_side_by_side = false;
+        assert_eq!(Look::of(&w, 700.0).min_diff(), MIN_DIFF, "one column: the list keeps its width");
     }
 
     #[test]

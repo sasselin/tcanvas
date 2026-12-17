@@ -316,6 +316,10 @@ cargo build --release --target x86_64-pc-windows-gnu -p tcanvas   # Windows cros
   only goes through the rows in view (`changes/rows.rs`, `Page`). What changes under the reader (a new
   answer, the wrap, the width) keeps the first line in view. Only the text of a line is selected and
   copied, never its numbers nor its sign; invisible characters are written out (`<U+202E>`).
+- Side by side (`diff::pairs`, `rows::View`), a row on screen holds up to two lines: the reader's place
+  (`Place`) is a line of the diff, never a row on screen, so it survives the switch. A selection
+  stays in the zone it started in (`Zone`). Under 700 points of drawer (`MIN_SIDES`) diffs show in one
+  column without touching the saved choice; from there, the list gives way until both sides fit.
 - The text of a commit starts with the header `changes::COMMIT_FORMAT` gives it; a line added there
   must be one an older app can show as it is, and one the app can do without.
 - A field outside any window calls `widgets::borrow_keyboard`: the terminal loses the keyboard while

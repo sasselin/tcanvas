@@ -265,7 +265,7 @@ pub fn segment(ui: &mut Ui, on: bool, enabled: bool, text: &str) -> Response {
 }
 
 /// Height of a `segment`.
-const SEGMENT_H: f32 = 28.0;
+pub const SEGMENT_H: f32 = 28.0;
 
 pub fn segment_width(ui: &Ui, text: &str) -> f32 {
     text_width(ui, text, &FontId::new(13.0, fonts::strong())) + 20.0

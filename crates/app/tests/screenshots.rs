@@ -479,6 +479,19 @@ fn changes() {
     h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Diff { key: "p-shop-api".into(), file: "src/routes/auth.rs".into(), text: diff.into(), truncated: false, problem: None })]);
     save(&mut h, "changes");
 
+    // The same file, the old text next to the new one.
+    for option in ["Side by side", "Wrap"] {
+        h.get_by_label(option).click();
+        steps(&mut h, 3);
+    }
+    assert!(h.query_by_label("line 12 before").is_some() && h.query_by_label("line 12 after").is_some());
+    h.event(egui::Event::PointerGone);
+    save(&mut h, "side-by-side");
+    for option in ["Unified", "Wrap"] {
+        h.get_by_label(option).click();
+        steps(&mut h, 3);
+    }
+
     // A commit, unfolded on its message and its files.
     h.get_by_label("Commit db: index sessions by user").click();
     steps(&mut h, 3);
@@ -1477,8 +1490,8 @@ fn mockup_canvas(name: &str) -> Harness<'static, App> {
 }
 
 /// The mockups' content in the app as it is now, to compare with them (not in the README, nor in
-/// git): the workspace, the same with the rail collapsed, the header's menus, then its changes and
-/// its tasks.
+/// git): the workspace, the same with the rail collapsed, the header's menus, then its changes (a
+/// file, a commit, both sides of a file) and its tasks.
 #[test]
 #[ignore = "renders the app next to its mockups; run ./scripts/screenshots.sh mockup"]
 fn mockup() {
@@ -1527,6 +1540,13 @@ fn mockup() {
     steps(&mut h, 45);
     h.event(egui::Event::PointerGone);
     save(&mut h, "mockup-commit");
+
+    for option in ["File of the commit src/sessions/store.rs", "Side by side", "Wrap"] {
+        h.get_by_label(option).click();
+        steps(&mut h, 3);
+    }
+    h.event(egui::Event::PointerGone);
+    save(&mut h, "mockup-side-by-side");
 
     h.get_by_label("Tasks 3").click();
     steps(&mut h, 3);

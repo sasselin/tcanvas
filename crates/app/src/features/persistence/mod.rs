@@ -43,6 +43,8 @@ pub struct LayoutFile {
     pub changes_list_width: Option<f32>,
     #[serde(default)]
     pub changes_wrap: bool,
+    #[serde(default)]
+    pub diff_side_by_side: bool,
 }
 
 /// `%APPDATA%\tcanvas\config` on Windows, `~/.config/tcanvas` on Linux.
@@ -101,6 +103,7 @@ impl Persistence {
                 world.drawer_height = file.drawer_height;
                 world.changes_list_width = file.changes_list_width;
                 world.changes_wrap = file.changes_wrap;
+                world.diff_side_by_side = file.diff_side_by_side;
                 for mut card in file.cards {
                     // Version 1: a card belonged to the frame containing its center.
                     if file.version < 2 {
@@ -150,6 +153,7 @@ impl Persistence {
             drawer_height: world.drawer_height,
             changes_list_width: world.changes_list_width,
             changes_wrap: world.changes_wrap,
+            diff_side_by_side: world.diff_side_by_side,
         };
         match write_atomic(&self.path, &serde_json::to_vec_pretty(&file).expect("layout serializes")) {
             Ok(()) => {
@@ -249,6 +253,7 @@ mod tests {
         w.drawer_height = Some(412.5);
         w.changes_list_width = Some(260.0);
         w.changes_wrap = true;
+        w.diff_side_by_side = true;
         w
     }
 
@@ -276,6 +281,7 @@ mod tests {
         assert_eq!((a.project.as_deref(), loaded.cards[1].project.as_deref()), (Some("p1"), Some("p2")));
         assert!(loaded.tasks_open && !loaded.changes_open);
         assert_eq!((loaded.drawer_height, loaded.changes_list_width, loaded.changes_wrap), (Some(412.5), Some(260.0), true));
+        assert!(loaded.diff_side_by_side);
         assert!(!dir.join("layout.json.tmp").exists());
         fs::remove_dir_all(dir).unwrap();
     }
@@ -391,6 +397,7 @@ mod tests {
         assert!(w.projects[0].messages.is_empty());
         assert_eq!(w.projects[0].worktree_location, None, "worktrees go to the default location");
         assert_eq!((w.drawer_height, w.changes_list_width, w.changes_wrap), (None, None, false), "the drawer has its default sizes");
+        assert!(!w.diff_side_by_side, "diffs stay in one column");
         p.save_now(&w);
         let saved = fs::read_to_string(dir.join("layout.json")).unwrap();
         assert!(!saved.contains("templates") && !saved.contains("messages") && !saved.contains("worktree_location"), "{saved}");
@@ -481,7 +488,7 @@ mod tests {
         p.save_now(&sample_world());
         let mut json: serde_json::Value = serde_json::from_slice(&fs::read(p.path()).unwrap()).unwrap();
         let file = json.as_object_mut().unwrap();
-        for new in ["drawer_height", "changes_list_width", "changes_open", "tasks_open"] {
+        for new in ["drawer_height", "changes_list_width", "changes_open", "tasks_open", "diff_side_by_side"] {
             file.remove(new);
         }
         let old: serde_json::Value = serde_json::from_str(fields).unwrap();

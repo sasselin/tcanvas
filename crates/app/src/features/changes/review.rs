@@ -18,7 +18,7 @@ use egui::{CollapsingHeader, CornerRadius, Frame, Id, Margin, RichText, Stroke, 
 use protocol::{AgentCmd, AgentEvent, BaseKind, ChangeKind, ChangeSet, CommitInfo, FileChange, MergeOutcome, Problem, ReviewFiles, ReviewScope, ReviewState, ReviewSummary, WorktreeList};
 
 use super::list::{inset, message_ui, note, title_row};
-use super::{Answer, Changes, DEL, Head, answer_ui, commit_head, diff, file_lines, head_ui, merge, rows, say};
+use super::{Answer, Changes, DEL, Head, Look, answer_ui, commit_head, diff, file_lines, head_ui, merge, rows, say};
 use crate::shell::event::Event;
 use crate::shell::fonts;
 use crate::shell::i18n::t;
@@ -597,8 +597,8 @@ impl Changes {
         let frame =
             Frame::new().stroke(Stroke::new(1.0, theme::LINE)).corner_radius(CornerRadius::same(theme::RADIUS_CARD)).inner_margin(Margin::same(2)).outer_margin(Margin { bottom: 4, ..Margin::ZERO });
         frame.show(ui, |ui| {
-            // On two lines in a narrow list.
-            ui.horizontal_wrapped(|ui| {
+            let fits = widgets::segment_width(ui, t().review_mode_working) + widgets::segment_width(ui, t().review_mode_review) <= ui.available_width();
+            let buttons = |ui: &mut Ui| {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                 if widgets::segment(ui, !reviewing, true, t().review_mode_working).on_hover_text(t().review_mode_working_hint).clicked() && reviewing {
                     clicked = Some(false);
@@ -608,7 +608,9 @@ impl Changes {
                 if review.clicked() && !reviewing {
                     clicked = Some(true);
                 }
-            });
+            };
+            // On two lines in a narrow list.
+            if fits { ui.horizontal(buttons) } else { ui.vertical(buttons) }
         });
         match clicked {
             Some(true) => self.switch_to_review(project, events),
@@ -656,11 +658,9 @@ impl Changes {
     }
 
     /// The diff of what is selected in the review.
-    pub(super) fn review_diff_ui(&mut self, ui: &mut Ui, project: &str, wrap: bool, events: &mut Vec<Event>) {
-        if let Some(r) = self.reviews.get_mut(project)
-            && diff_ui(ui, project, r, wrap)
-        {
-            events.push(Event::WrapDiff(!wrap));
+    pub(super) fn review_diff_ui(&mut self, ui: &mut Ui, project: &str, look: Look, events: &mut Vec<Event>) {
+        if let Some(r) = self.reviews.get_mut(project) {
+            diff_ui(ui, project, r, look, events);
         }
     }
 
@@ -900,8 +900,7 @@ fn uncommitted_ui(changes: &Changes, ui: &mut Ui, r: &Review, s: &ReviewSummary,
     }
 }
 
-/// Returns `true` when the wrap of long lines is switched.
-fn diff_ui(ui: &mut Ui, project: &str, r: &mut Review, wrap: bool) -> bool {
+fn diff_ui(ui: &mut Ui, project: &str, r: &mut Review, look: Look, events: &mut Vec<Event>) {
     let head = r.diff.as_ref().map(|d| match &d.ask.scope {
         ReviewScope::Commit { sha } => {
             let info = r.summary.as_ref().and_then(|s| s.commits.iter().find(|c| &c.sha == sha));
@@ -918,7 +917,7 @@ fn diff_ui(ui: &mut Ui, project: &str, r: &mut Review, wrap: bool) -> bool {
             Head { path: d.ask.path.is_some().then(|| name.clone()), hint: name.clone(), name, detail, lines }
         }
     });
-    let switched = head_ui(ui, head.as_ref(), &[(t().wrap, t().wrap_hint, wrap)]).is_some();
+    head_ui(ui, head.as_ref(), look, None, events);
     let ahead = r.state() == Some(ReviewState::Ahead);
     match r.diff.as_mut() {
         Some(d) => {
@@ -928,12 +927,11 @@ fn diff_ui(ui: &mut Ui, project: &str, r: &mut Review, wrap: bool) -> bool {
                 _ => "branch",
             };
             let id = Id::unique(("review-diff", project, &r.worktree, scope, d.path()));
-            answer_ui(ui, d.answer.as_ref(), d.problem.as_ref(), &mut d.page, id, wrap);
+            answer_ui(ui, d.answer.as_ref(), d.problem.as_ref(), &mut d.page, id, look.view);
         }
         None if ahead => say(ui, t().pick_a_file),
         None => {}
     }
-    switched
 }
 
 #[cfg(test)]
