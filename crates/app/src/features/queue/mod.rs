@@ -288,8 +288,12 @@ impl Queue {
                     events.push(Event::ToggleQueue);
                 }
                 ui.add_space(PAD);
-                if !world.queue.is_empty() && header_button(ui, t().queue_next, t().key_queue_next, Shortcut::QueueNext, theme::TEXT).clicked() {
-                    events.extend(self.next(world));
+                if !world.queue.is_empty() {
+                    let next = header_button(ui, t().queue_next, t().key_queue_next, Shortcut::QueueNext, theme::TEXT);
+                    if next.clicked() {
+                        next.surrender_focus();
+                        events.extend(self.next(world));
+                    }
                 }
                 if n == 0 {
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
@@ -342,7 +346,9 @@ impl Queue {
         }
         let number = rail::line(ui, &n.to_string(), FontId::new(16.0, fonts::strong()), theme::ON_ACCENT, rail::SQUARE);
         ui.painter().galley(rect.center() - number.size() / 2.0 - vec2(0.0, 1.0), number, theme::ON_ACCENT);
-        if resp.on_hover_text(format!("{} · {}", t().key_queue_next, combo_of(Shortcut::QueueNext).format())).clicked() {
+        let resp = resp.on_hover_text(format!("{} · {}", t().key_queue_next, combo_of(Shortcut::QueueNext).format()));
+        if resp.clicked() {
+            resp.surrender_focus();
             events.extend(self.next(world));
         }
     }
@@ -359,9 +365,16 @@ fn header_button(ui: &mut Ui, text: &str, name: &str, shortcut: Shortcut, color:
 }
 
 /// A click that chooses a row. Not the second one of a double-click: the first one may have moved
-/// the rows (an alert leaves once looked at), another one may be under the pointer by then.
+/// the rows (an alert leaves once looked at), another one may be under the pointer by then. Reached
+/// with Tab and Enter, it lets go of the keyboard: what it goes to takes it.
 fn chosen(ui: &Ui, resp: &Response) -> bool {
-    resp.clicked() && !ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary))
+    use egui::PointerButton::Primary;
+    let again = ui.input(|i| i.pointer.button_double_clicked(Primary) || i.pointer.button_triple_clicked(Primary));
+    let chosen = resp.clicked() && !again;
+    if chosen {
+        resp.surrender_focus();
+    }
+    chosen
 }
 
 /// Draws a line of text of a row, as `rail::text_at`, a point lower: these rows are taller.
