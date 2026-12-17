@@ -25,18 +25,15 @@ const CODING_AGENTS: [&str; 10] = ["claude", "codex", "gemini", "agy", "opencode
 pub struct Observation<'a> {
     pub now: u64,
     pub dead: bool,
-    /// Full-screen app (vim, htop…): never "stalled".
+    /// Full-screen app (vim, htop…): its last line is never a question.
     pub alternate: bool,
     /// A process other than the shell is in the foreground.
     pub fg_running: bool,
     pub activity: u64,
-    /// CPU ticks used by the foreground since the last observation.
-    pub cpu_delta: Option<u64>,
     pub last_line: Option<&'a str>,
     /// Exit code of the last finished command, from the shell hooks (see `timing`); `None`
     /// while a new one runs or before any.
     pub last_exit: Option<i32>,
-    pub stall_secs: u64,
     /// State published by the hooks of the coding agent in the foreground (already checked
     /// to belong to that process).
     pub agent: Option<AgentState>,
@@ -68,9 +65,6 @@ pub fn classify(o: &Observation) -> TermStatus {
         }
         if quiet >= PROMPT_QUIET_SECS && o.last_line.is_some_and(looks_like_question) {
             return TermStatus::WaitingInput;
-        }
-        if quiet >= o.stall_secs && o.cpu_delta == Some(0) {
-            return TermStatus::Stalled;
         }
         return TermStatus::Running;
     }
@@ -117,7 +111,6 @@ pub fn parent_of(pid: u32) -> Option<u32> {
 /// Foreground process of the terminal whose shell is `shell_pid`.
 pub struct Foreground {
     pub pid: u32,
-    pub cpu_ticks: u64,
     pub cmdline: String,
 }
 
@@ -128,11 +121,9 @@ pub fn foreground(shell_pid: u32) -> Option<Foreground> {
         return None;
     }
     let pid = tpgid as u32;
-    let f = stat_fields(pid)?;
-    let cpu_ticks = f.get(11)?.parse::<u64>().ok()? + f.get(12)?.parse::<u64>().ok()?;
     let raw = fs::read(format!("/proc/{pid}/cmdline")).ok()?;
     let cmdline = raw.split(|b| *b == 0).filter(|a| !a.is_empty()).map(|a| String::from_utf8_lossy(a).into_owned()).collect::<Vec<_>>().join(" ");
-    Some(Foreground { pid, cpu_ticks, cmdline })
+    Some(Foreground { pid, cmdline })
 }
 
 /// Fields of /proc/<pid>/stat from `state` on (the parenthesized name is stripped).
@@ -147,30 +138,23 @@ mod tests {
     use super::*;
 
     fn running(now: u64, activity: u64) -> Observation<'static> {
-        Observation { now, activity, fg_running: true, cpu_delta: Some(0), stall_secs: 60, ..Default::default() }
+        Observation { now, activity, fg_running: true, ..Default::default() }
     }
 
     #[test]
     fn idle_at_prompt() {
-        let o = Observation { stall_secs: 60, ..Default::default() };
-        assert_eq!(classify(&o), TermStatus::Idle);
+        assert_eq!(classify(&Observation::default()), TermStatus::Idle);
     }
 
     #[test]
-    fn running_then_stalled() {
-        assert_eq!(classify(&running(1059, 1000)), TermStatus::Running);
-        assert_eq!(classify(&running(1060, 1000)), TermStatus::Stalled);
-    }
-
-    #[test]
-    fn busy_cpu_is_not_stalled() {
-        let o = Observation { cpu_delta: Some(40), ..running(2000, 1000) };
+    fn a_silent_command_keeps_running() {
+        let o = Observation { last_line: Some("Listening on http://localhost:3000"), ..running(90_000, 1000) };
         assert_eq!(classify(&o), TermStatus::Running);
     }
 
     #[test]
-    fn fullscreen_apps_never_stall() {
-        let o = Observation { alternate: true, ..running(5000, 1000) };
+    fn fullscreen_apps_never_ask() {
+        let o = Observation { alternate: true, last_line: Some("Continue? [Y/n]"), ..running(5000, 1000) };
         assert_eq!(classify(&o), TermStatus::Running);
     }
 
@@ -189,7 +173,7 @@ mod tests {
     #[test]
     fn at_the_prompt_a_failed_last_command_shows() {
         // Which command is the last one, across polls, is `timing`'s job.
-        let o = Observation { last_exit: Some(1), stall_secs: 60, ..Default::default() };
+        let o = Observation { last_exit: Some(1), ..Default::default() };
         assert_eq!(classify(&o), TermStatus::Exited(1));
         let o = Observation { last_exit: None, ..o };
         assert_eq!(classify(&o), TermStatus::Idle);
@@ -201,17 +185,17 @@ mod tests {
     fn agent_hooks_decide_while_the_agent_runs() {
         let waiting = Observation { agent: Some(AgentState::Waiting), alternate: true, ..running(1000, 1000) };
         assert_eq!(classify(&waiting), TermStatus::WaitingInput, "right away, even on the alternate screen");
-        // A long silent tool run is not stalled while the hooks say "working".
+        // A long silent tool run stays "running" while the hooks say "working".
         let working = Observation { agent: Some(AgentState::Working), ..running(5000, 1000) };
         assert_eq!(classify(&working), TermStatus::Running);
         // Back at the shell prompt, a leftover mark means nothing.
-        let shell = Observation { agent: Some(AgentState::Waiting), stall_secs: 60, ..Default::default() };
+        let shell = Observation { agent: Some(AgentState::Waiting), ..Default::default() };
         assert_eq!(classify(&shell), TermStatus::Idle);
     }
 
     #[test]
     fn coding_agents_without_hooks_wait_once_the_screen_is_quiet() {
-        let agent = |now| Observation { coding_agent: true, alternate: true, cpu_delta: Some(3), ..running(now, 1000) };
+        let agent = |now| Observation { coding_agent: true, alternate: true, ..running(now, 1000) };
         assert_eq!(classify(&agent(1004)), TermStatus::Running);
         assert_eq!(classify(&agent(1005)), TermStatus::WaitingInput);
         // Other full-screen apps stay "running".

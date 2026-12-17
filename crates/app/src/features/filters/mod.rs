@@ -16,7 +16,6 @@ use crate::shell::world::{Camera, Card, ProjectId, World};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum StatusKind {
-    Stalled,
     WaitingInput,
     Failed,
     Running,
@@ -25,13 +24,12 @@ pub enum StatusKind {
 }
 
 impl StatusKind {
-    pub const ALL: [StatusKind; 6] = [StatusKind::Stalled, StatusKind::WaitingInput, StatusKind::Failed, StatusKind::Running, StatusKind::Idle, StatusKind::Dead];
+    pub const ALL: [StatusKind; 5] = [StatusKind::WaitingInput, StatusKind::Failed, StatusKind::Running, StatusKind::Idle, StatusKind::Dead];
 
     pub fn of(s: Option<TermStatus>) -> Option<Self> {
         Some(match s? {
             TermStatus::Idle => StatusKind::Idle,
             TermStatus::Running => StatusKind::Running,
-            TermStatus::Stalled => StatusKind::Stalled,
             TermStatus::WaitingInput => StatusKind::WaitingInput,
             TermStatus::Exited(_) => StatusKind::Failed,
             TermStatus::Dead => StatusKind::Dead,
@@ -40,7 +38,6 @@ impl StatusKind {
 
     fn sample(self) -> TermStatus {
         match self {
-            StatusKind::Stalled => TermStatus::Stalled,
             StatusKind::WaitingInput => TermStatus::WaitingInput,
             StatusKind::Failed => TermStatus::Exited(1),
             StatusKind::Running => TermStatus::Running,
@@ -61,8 +58,8 @@ pub struct Filters {
 }
 
 /// Number of terminals of the open space in each status (order of `StatusKind::ALL`).
-pub fn counts(world: &World) -> [usize; 6] {
-    let mut n = [0; 6];
+pub fn counts(world: &World) -> [usize; 5] {
+    let mut n = [0; 5];
     for c in world.cards.iter().filter(|c| world.shows_card(c)) {
         if let Some(k) = StatusKind::of(c.status()) {
             n[StatusKind::ALL.iter().position(|x| *x == k).expect("known status")] += 1;
@@ -148,7 +145,7 @@ impl Filters {
             events.push(Event::NewCard { at: None, project: None, command: None, setup: None, cwd: None });
         }
         if ui.button(t().new_project_button).clicked() {
-            events.push(Event::NewProject { at: None });
+            events.push(Event::NewProject);
         }
     }
 
@@ -197,7 +194,7 @@ impl Filters {
             }
             let attention: Vec<&Card> = world.cards.iter().filter(|c| c.attention).collect();
             if !attention.is_empty() {
-                let label = RichText::new(format!("🔔 {}", attention.len())).color(theme::status_color(Some(TermStatus::Stalled)));
+                let label = RichText::new(format!("🔔 {}", attention.len())).color(theme::WARNING);
                 if ui.button(label).on_hover_text(t().attention_hint).clicked() {
                     events.push(Event::FlyTo(attention[0].id.clone()));
                 }
@@ -236,7 +233,7 @@ mod tests {
         let mut a = Card::new(Rect::from_min_size(pos2(10.0, 10.0), Vec2::splat(100.0)), Some("/srv/api".into()));
         a.info = Some(SessionInfo {
             session: a.session(),
-            status: TermStatus::Stalled,
+            status: TermStatus::WaitingInput,
             command: Some("cargo watch -x run".into()),
             cwd: Some("/srv/api".into()),
             last_exit: None,
@@ -252,7 +249,9 @@ mod tests {
         });
         a.name = Some("server".into());
         a.project = Some("api".into());
-        let b = Card::new(Rect::from_min_size(pos2(5000.0, 10.0), Vec2::splat(100.0)), Some("/home/me/blog".into()));
+        let mut b = Card::new(Rect::from_min_size(pos2(5000.0, 10.0), Vec2::splat(100.0)), Some("/home/me/blog".into()));
+        b.project = Some("api".into());
+        w.space = Some("api".into());
         w.add_card(a);
         w.add_card(b);
         w
@@ -267,7 +266,7 @@ mod tests {
         let mut w = world();
         let mut f = Filters::default();
         assert!(!f.dims(&w, &w.cards[1]), "no filter, nothing dimmed");
-        f.statuses.insert(StatusKind::WaitingInput);
+        f.statuses.insert(StatusKind::Failed);
         assert!(f.dims(&w, &w.cards[1]));
         w.focused = Some(w.cards[1].id.clone());
         assert!(!f.dims(&w, &w.cards[1]));
@@ -285,7 +284,7 @@ mod tests {
     #[test]
     fn text_matches_title_cwd_command_and_project_words() {
         let w = world();
-        for (q, expected) in [("server", vec![0]), ("CARGO watch", vec![0]), ("backend", vec![0]), ("blog", vec![1]), ("api blog", vec![]), ("  ", vec![0, 1])] {
+        for (q, expected) in [("server", vec![0]), ("CARGO watch", vec![0]), ("backend", vec![0, 1]), ("blog", vec![1]), ("cargo blog", vec![]), ("  ", vec![0, 1])] {
             let f = Filters { text: q.into(), ..Default::default() };
             assert_eq!(matching(&f, &w), expected, "query {q:?}");
         }
@@ -295,10 +294,10 @@ mod tests {
     fn text_and_status_filters_combine() {
         let w = world();
         let mut f = Filters { text: "backend".into(), ..Default::default() };
-        assert_eq!(matching(&f, &w), vec![0]);
+        assert_eq!(matching(&f, &w), vec![0, 1]);
         f.statuses.insert(StatusKind::Running);
         assert_eq!(matching(&f, &w), Vec::<usize>::new());
-        f.statuses.insert(StatusKind::Stalled);
+        f.statuses.insert(StatusKind::WaitingInput);
         assert_eq!(matching(&f, &w), vec![0]);
     }
 
@@ -322,8 +321,9 @@ mod tests {
     #[test]
     fn fit_target_stays_in_the_open_space() {
         let mut w = world();
-        w.space = Some("api".into());
-        assert_eq!(Filters::default().fit_target(&w), Some(w.projects[0].rect), "the terminal outside any project is ignored");
+        let other = w.new_project("other".into());
+        w.cards[1].project = Some(other);
+        assert_eq!(Filters::default().fit_target(&w), Some(w.projects[0].rect), "the other project's terminal is ignored");
         let f = Filters { text: "blog".into(), ..Default::default() };
         assert_eq!(f.fit_target(&w), Some(w.projects[0].rect), "no visible match: the whole space");
     }
@@ -331,7 +331,7 @@ mod tests {
     #[test]
     fn a_click_keeps_only_that_status_and_ctrl_combines() {
         let mut f = Filters::default();
-        f.click_status(StatusKind::Stalled, false);
+        f.click_status(StatusKind::WaitingInput, false);
         f.click_status(StatusKind::Running, false);
         assert_eq!(f.statuses, BTreeSet::from([StatusKind::Running]), "a click replaces");
         f.click_status(StatusKind::Idle, true);
@@ -344,8 +344,8 @@ mod tests {
     #[test]
     fn counts_only_what_the_open_space_shows() {
         let mut w = world();
-        let stalled = StatusKind::ALL.iter().position(|k| *k == StatusKind::Stalled).unwrap();
-        assert_eq!(counts(&w)[stalled], 1);
+        let waiting = StatusKind::ALL.iter().position(|k| *k == StatusKind::WaitingInput).unwrap();
+        assert_eq!(counts(&w)[waiting], 1);
         w.projects.push(Project {
             id: "other".into(),
             name: "other".into(),
@@ -359,7 +359,7 @@ mod tests {
             merge_strategy: None,
         });
         w.space = Some("other".into());
-        assert_eq!(counts(&w), [0; 6], "the stalled terminal is in another space");
+        assert_eq!(counts(&w), [0; 5], "the waiting terminal is in another space");
     }
 
     #[test]
@@ -369,7 +369,7 @@ mod tests {
         w.camera = before;
         let mut f = Filters::default();
         let mut ev = vec![];
-        f.click_status(StatusKind::Stalled, false);
+        f.click_status(StatusKind::WaitingInput, false);
         f.after_change(false, true, &w, &mut ev);
         assert!(matches!(ev.as_slice(), [Event::FitRect(r)] if *r == w.cards[0].rect), "{ev:?}");
         // The view moved during the filter; removing it restores the earlier one.
@@ -388,13 +388,13 @@ mod tests {
     fn the_saved_view_is_not_restored_in_another_space() {
         let mut w = world();
         let mut f = Filters::default();
-        f.click_status(StatusKind::Stalled, false);
+        f.click_status(StatusKind::WaitingInput, false);
         f.after_change(false, true, &w, &mut vec![]);
-        w.space = Some("api".into());
+        w.space = Some("other".into());
         f.clear();
         let mut ev = vec![];
         f.after_change(true, false, &w, &mut ev);
-        assert!(ev.is_empty(), "the remembered view belonged to 'All'");
+        assert!(ev.is_empty(), "the remembered view belonged to the other space");
     }
 
     #[test]

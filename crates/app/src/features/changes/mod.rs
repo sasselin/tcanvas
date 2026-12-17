@@ -1,7 +1,9 @@
 //! Changes: modified files in the folder linked to the open group, and their diffs, live.
 //! The agent does the work (git in WSL); this slice keeps the list of watched folders
-//! up to date, shows the side panel and requests diffs. The panel has a second mode, the review
-//! of a worktree's whole branch against its base (`review`).
+//! up to date, shows the side panel and requests diffs. A worktree of the group's repository
+//! picked in the worktrees strip (`World::viewed_worktrees`) is watched too, under its own key
+//! (`view_key`), and the panel shows it instead of the group's folder. The panel has a second mode, the
+//! review of a worktree's whole branch against its base (`review`).
 
 pub mod merge;
 pub mod review;
@@ -23,6 +25,33 @@ const ADD: Color32 = Color32::from_rgb(90, 200, 120);
 const DEL: Color32 = Color32::from_rgb(235, 95, 95);
 const HUNK: Color32 = Color32::from_rgb(110, 160, 255);
 const MODIFIED: Color32 = Color32::from_rgb(230, 180, 80);
+
+/// Share of the panel's height the list takes at most, until the split is set by hand.
+const DEFAULT_SPLIT: f32 = 0.42;
+/// Heights the list and the diff (with its title) always keep.
+const MIN_LIST: f32 = 64.0;
+const MIN_DIFF: f32 = 100.0;
+/// Height of the line between them, where it can be dragged.
+const SPLIT_H: f32 = 11.0;
+
+/// Height of the list (at most, when `split` is not set) out of the `avail` shared with the diff.
+/// Neither one disappears; in a panel too short for both, each gets half.
+pub fn list_height(avail: f32, split: Option<f32>) -> f32 {
+    if avail <= MIN_LIST + MIN_DIFF {
+        return avail.max(0.0) / 2.0;
+    }
+    let wanted = split.map_or((avail * DEFAULT_SPLIT).max(100.0), |s| avail * s);
+    wanted.clamp(MIN_LIST, avail - MIN_DIFF)
+}
+
+/// Lines to draw between `top` and `bottom`, given where each line starts (and, last, where the
+/// last one ends).
+pub fn visible_lines(tops: &[f32], top: f32, bottom: f32) -> std::ops::Range<usize> {
+    let lines = tops.len().saturating_sub(1);
+    let first = tops.partition_point(|&y| y <= top).saturating_sub(1).min(lines);
+    let end = tops.partition_point(|&y| y < bottom).min(lines);
+    first..end.max(first)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LineKind {
@@ -104,21 +133,42 @@ fn exists(set: &ChangeSet, t: &Target) -> bool {
     }
 }
 
-/// Commands to send so the agent watches exactly the linked folders.
-pub fn reconcile(watched: &mut BTreeMap<ProjectId, String>, projects: &[Project]) -> Vec<AgentCmd> {
-    let wanted: BTreeMap<&str, &str> = projects.iter().filter_map(|p| p.cwd.as_deref().map(|c| (p.id.as_str(), c))).collect();
+/// Separates the group from the worktree folder in a view key (never in a project id).
+const VIEW_SEP: char = '\u{1f}';
+
+/// Watch key of a worktree shown in place of the group's folder.
+pub fn view_key(project: &str, path: &str) -> String {
+    format!("{project}{VIEW_SEP}{path}")
+}
+
+/// Group a watch key belongs to: the key itself, or the group of a view key.
+pub fn project_of(key: &str) -> &str {
+    key.split_once(VIEW_SEP).map_or(key, |(p, _)| p)
+}
+
+/// Commands to send so the agent watches exactly the linked folders, and the worktree each
+/// group shows instead (`viewed`, key: project id).
+pub fn reconcile(watched: &mut BTreeMap<ProjectId, String>, projects: &[Project], viewed: &BTreeMap<ProjectId, String>) -> Vec<AgentCmd> {
+    let mut wanted: BTreeMap<String, &str> = BTreeMap::new();
+    for p in projects {
+        let Some(cwd) = p.cwd.as_deref() else { continue };
+        wanted.insert(p.id.clone(), cwd);
+        if let Some(path) = viewed.get(&p.id) {
+            wanted.insert(view_key(&p.id, path), path);
+        }
+    }
     let mut cmds = Vec::new();
     watched.retain(|key, _| {
-        let keep = wanted.contains_key(key.as_str());
+        let keep = wanted.contains_key(key);
         if !keep {
             cmds.push(AgentCmd::Unwatch { key: key.clone() });
         }
         keep
     });
     for (key, path) in wanted {
-        if watched.get(key).map(String::as_str) != Some(path) {
-            watched.insert(key.to_string(), path.to_string());
-            cmds.push(AgentCmd::Watch { key: key.to_string(), path: path.to_string() });
+        if watched.get(&key).map(String::as_str) != Some(path) {
+            watched.insert(key.clone(), path.to_string());
+            cmds.push(AgentCmd::Watch { key, path: path.to_string() });
         }
     }
     cmds
@@ -141,6 +191,20 @@ struct DiffView {
     /// Reason given by the agent when there is no diff.
     problem: Option<Problem>,
     fingerprint: Option<Fingerprint>,
+    wrapped: Option<Wrapped>,
+    /// First line in view at the last frame, and whether lines were wrapped: turning the wrap on
+    /// or off keeps it in view.
+    top_line: usize,
+    was_wrapped: bool,
+}
+
+/// Where each wrapped line of a diff starts, for a given layout: measured once, a diff can have
+/// thousands of lines.
+struct Wrapped {
+    width: f32,
+    pixels_per_point: f32,
+    /// One more than the lines: the last one is the total height.
+    tops: Vec<f32>,
 }
 
 pub struct Changes {
@@ -152,8 +216,6 @@ pub struct Changes {
     diff: Option<DiffView>,
     /// Automatically select the latest modified file (or the latest commit).
     pub follow: bool,
-    /// Group shown in the "All" view: that of the last focused terminal, or of the clicked Δ badge.
-    shown: Option<ProjectId>,
     /// Panel group in the previous frame: switching group re-requests its diff.
     last_panel: Option<ProjectId>,
     /// Groups whose panel shows their review (for this session only).
@@ -182,7 +244,6 @@ impl Default for Changes {
             selected: HashMap::new(),
             diff: None,
             follow: true,
-            shown: None,
             last_panel: None,
             reviewing: HashSet::new(),
             reviews: HashMap::new(),
@@ -223,21 +284,29 @@ impl Changes {
         self.diff.as_ref().and_then(|d| d.lines.clone())
     }
 
-    /// Group whose changes the panel shows: the open group, otherwise ("All" view)
-    /// that of the last focused terminal or clicked Δ badge. It must have a linked folder.
+    /// Group whose changes the panel shows: the open group, when it has a linked folder.
     pub fn panel_project<'a>(&self, world: &'a World) -> Option<&'a Project> {
-        world.space.as_deref().or(self.shown.as_deref()).and_then(|id| world.project(id)).filter(|p| p.cwd.is_some())
+        world.open_group().filter(|p| p.cwd.is_some())
+    }
+
+    /// Watch key of what the panel shows: the worktree picked for the group, or its folder.
+    pub fn panel_key(&self, world: &World) -> Option<String> {
+        let p = self.panel_project(world)?;
+        Some(match world.viewed_worktrees.get(&p.id) {
+            Some(path) => view_key(&p.id, path),
+            None => p.id.clone(),
+        })
     }
 
     /// Every frame: syncs the agent's watches with the linked folders, and re-requests the
-    /// diff when the panel switches to another group.
+    /// diff when the panel switches to another group or worktree.
     pub fn poll(&mut self, world: &World, events: &mut Vec<Event>) {
-        events.extend(reconcile(&mut self.watched, &world.projects).into_iter().map(Event::ToAgent));
+        events.extend(reconcile(&mut self.watched, &world.projects, &world.viewed_worktrees).into_iter().map(Event::ToAgent));
         // After the watches: the agent answers a review only for a folder it watches.
         if std::mem::take(&mut self.resend_reviews) {
             self.resend_reviews(events);
         }
-        let panel = self.panel_project(world).map(|p| p.id.clone());
+        let panel = self.panel_key(world);
         if panel != self.last_panel {
             self.last_panel = panel.clone();
             if let Some(id) = panel
@@ -249,6 +318,28 @@ impl Changes {
         }
     }
 
+    /// Shows `path` (a worktree folder) in place of the group's folder, or the folder again
+    /// (`None`). What was known about the previous worktree is dropped: its watch goes too.
+    fn view(&mut self, project: &str, path: Option<String>, world: &mut World) {
+        if world.viewed_worktrees.get(project) == path.as_ref() {
+            return;
+        }
+        // The review mode follows: it reviews the folder shown.
+        self.reviews.remove(project);
+        self.reviewing.remove(project);
+        if let Some(old) = world.viewed_worktrees.remove(project) {
+            let key = view_key(project, &old);
+            self.sets.remove(&key);
+            self.selected.remove(&key);
+            if self.diff.as_ref().is_some_and(|d| d.key == key) {
+                self.diff = None;
+            }
+        }
+        if let Some(path) = path {
+            world.viewed_worktrees.insert(project.to_string(), path);
+        }
+    }
+
     fn select(&mut self, key: &str, target: Target, out: &mut Vec<Event>) {
         let fp = self.sets.get(key).and_then(|s| target_fingerprint(s, &target));
         let cmd = match &target {
@@ -256,17 +347,20 @@ impl Changes {
             Target::Commit(sha) => AgentCmd::ShowCommit { key: key.to_string(), sha: sha.clone() },
         };
         self.selected.insert(key.to_string(), target.clone());
-        self.diff = Some(DiffView { key: key.to_string(), target, lines: None, truncated: false, problem: None, fingerprint: fp });
+        self.diff = Some(DiffView { key: key.to_string(), target, lines: None, truncated: false, problem: None, fingerprint: fp, wrapped: None, top_line: 0, was_wrapped: false });
         out.push(Event::ToAgent(cmd));
     }
 
     /// New state of a folder: follow the last touched file (or commit), refresh the displayed diff.
     fn on_changes(&mut self, set: ChangeSet, world: &mut World, out: &mut Vec<Event>) {
         let key = set.key.clone();
-        if let Some(t) = set.files.iter().map(|f| f.mtime).max() {
-            world.file_activity.insert(key.clone(), t);
+        // The group's activity and Δ badge are those of its own folder, not of a viewed worktree.
+        if project_of(&key) == key {
+            if let Some(t) = set.files.iter().map(|f| f.mtime).max() {
+                world.file_activity.insert(key.clone(), t);
+            }
+            world.change_counts.insert(key.clone(), set.files.len());
         }
-        world.change_counts.insert(key.clone(), set.files.len());
         let newest = newest(&set);
         self.sets.insert(key.clone(), set);
         let set = &self.sets[&key];
@@ -286,7 +380,7 @@ impl Changes {
         let fp = target_fingerprint(set, &target);
         let shown = self.diff.as_ref().is_some_and(|d| d.key == key && d.target == target && d.fingerprint == fp);
         // Only the panel's group shows a diff: no need to request it for the others.
-        if !shown && self.panel_project(world).is_some_and(|p| p.id == key) {
+        if !shown && self.panel_key(world).is_some_and(|k| k == key) {
             self.select(&key, target, out);
         } else {
             self.selected.insert(key, target);
@@ -314,11 +408,9 @@ impl Changes {
                         world.changes_open = true;
                         world.touch();
                     }
-                    // The panel shows the open group, else the one chosen in the "All" view.
-                    match &world.space {
-                        Some(open) if open != project => out.push(Event::EnterSpace(Some(project.clone()))),
-                        Some(_) => {}
-                        None => self.shown = Some(project.clone()),
+                    // The panel shows the open group.
+                    if world.space.as_ref() != Some(project) {
+                        out.push(Event::EnterSpace(project.clone()));
                     }
                 }
             }
@@ -343,21 +435,35 @@ impl Changes {
                 world.changes_open = !world.changes_open;
                 world.touch();
             }
-            Event::ShowChanges(id) => {
-                self.shown = Some(id.clone());
+            Event::SetChangesSplit(split) => {
+                world.changes_split = *split;
+                world.touch();
+            }
+            Event::WrapDiff(on) => {
+                world.changes_wrap = *on;
+                world.touch();
+            }
+            Event::ShowChanges => {
                 if !world.changes_open {
                     world.changes_open = true;
                     world.touch();
                 }
             }
-            // In the "All" view, the panel follows the group of the terminal being worked in.
-            Event::FocusCard(id) => {
-                if let Some(p) = world.card(id).and_then(|c| c.project.clone()) {
-                    self.shown = Some(p);
+            Event::ViewWorktree(id, path) => {
+                if world.project(id).is_some_and(|p| p.cwd.is_some()) {
+                    self.view(id, path.clone(), world);
+                    // Its working changes are asked for, even on the worktree under review.
+                    self.reviewing.remove(id);
+                    if !world.changes_open {
+                        world.changes_open = true;
+                        world.touch();
+                    }
                 }
             }
             Event::Agent(AgentEvent::Changes(set)) => {
-                if world.project(&set.key).is_some_and(|p| p.cwd.is_some()) {
+                let key = project_of(&set.key);
+                let viewed = key == set.key || world.viewed_worktrees.get(key).is_some_and(|path| view_key(key, path) == set.key);
+                if viewed && world.project(key).is_some_and(|p| p.cwd.is_some()) {
                     self.on_changes(set.clone(), world, out);
                 }
             }
@@ -365,10 +471,12 @@ impl Changes {
                 if let Some(d) = self.diff.as_mut().filter(|d| &d.key == key && d.target.reply_key() == file) {
                     d.lines = Some(text.lines().map(|l| (classify(l), l.to_string())).collect());
                     d.truncated = *truncated;
+                    d.wrapped = None;
                     d.problem = problem.clone();
                 }
             }
             Event::SetProjectCwd(id, _) | Event::RemoveProject(id) => {
+                self.view(id, None, world);
                 self.forget_review(id);
                 self.sets.remove(id);
                 self.selected.remove(id);
@@ -384,8 +492,8 @@ impl Changes {
 
     /// Top bar button: opens or closes the panel.
     pub fn toolbar_ui(&mut self, ui: &mut Ui, world: &World, events: &mut Vec<Event>) {
-        let Some(p) = self.panel_project(world) else { return };
-        let n = self.sets.get(&p.id).map(|s| s.files.len()).unwrap_or(0);
+        let Some(key) = self.panel_key(world) else { return };
+        let n = self.sets.get(&key).map(|s| s.files.len()).unwrap_or(0);
         let on = world.changes_open;
         let text = RichText::new((t().changes_button)(n)).color(if on { theme::CARD_BG } else { theme::TEXT });
         let button = Button::selectable(on, text).fill(if on { theme::TEXT } else { Color32::TRANSPARENT });
@@ -400,6 +508,8 @@ impl Changes {
             return;
         }
         let Some(project) = self.panel_project(world).cloned() else { return };
+        let Some(key) = self.panel_key(world) else { return };
+        let folder = world.viewed_worktrees.get(&key).cloned().or_else(|| project.cwd.clone()).unwrap_or_default();
         Panel::right("changes").resizable(true).default_size(440.0).min_size(260.0).show(ui, |ui| {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
@@ -414,9 +524,9 @@ impl Changes {
                     let follow = ui.checkbox(&mut self.follow, t().follow).on_hover_text(t().follow_hint);
                     if follow.changed()
                         && self.follow
-                        && let Some(n) = self.sets.get(&project.id).and_then(newest)
+                        && let Some(n) = self.sets.get(&key).and_then(newest)
                     {
-                        self.select(&project.id, n, events);
+                        self.select(&key, n, events);
                     }
                 });
             });
@@ -430,16 +540,19 @@ impl Changes {
                 self.review_ui(ui, world, &project.id, events);
                 return;
             }
-            let Some(set) = self.sets.get(&project.id).cloned() else {
-                ui.label(RichText::new(format!("📁 {}", project.cwd.as_deref().unwrap_or_default())).color(theme::TEXT_DIM));
+            let Some(set) = self.sets.get(&key).cloned() else {
+                ui.label(RichText::new(format!("📁 {folder}")).color(theme::TEXT_DIM));
                 ui.label(RichText::new(t().waiting_for_agent).color(theme::TEXT_DIM));
                 return;
             };
-            self.header(ui, &project, &set);
+            self.header(ui, &folder, &set);
             ui.separator();
             let now = unix_now();
-            let list_h = (ui.available_height() * 0.42).max(100.0);
-            ScrollArea::vertical().id_salt("changes-list").max_height(list_h).auto_shrink([false, true]).show(ui, |ui| {
+            let (top, avail) = (ui.cursor().min.y, (ui.available_height() - SPLIT_H).max(1.0));
+            let list_h = list_height(avail, world.changes_split);
+            // Set by hand, the split stays there even when the list is short.
+            let shrink = world.changes_split.is_none();
+            ScrollArea::vertical().id_salt("changes-list").max_height(list_h).min_scrolled_height(0.0).auto_shrink([false, shrink]).show(ui, |ui| {
                 if set.git {
                     ui.label(RichText::new((t().uncommitted)(set.files.len())).small().strong().color(theme::TEXT_DIM));
                 }
@@ -447,10 +560,10 @@ impl Changes {
                     ui.label(RichText::new(if set.git { t().all_committed } else { t().nothing_modified }).color(theme::TEXT_DIM));
                 }
                 for f in &set.files {
-                    let on = self.selected(&project.id) == Some(f.path.as_str());
+                    let on = self.selected(&key) == Some(f.path.as_str());
                     if self.file_row(ui, f, now, on) {
                         self.follow = false;
-                        self.select(&project.id, Target::File(f.path.clone()), events);
+                        self.select(&key, Target::File(f.path.clone()), events);
                     }
                 }
                 if set.truncated {
@@ -460,10 +573,10 @@ impl Changes {
                     ui.add_space(6.0);
                     ui.label(RichText::new(t().recent_commits).small().strong().color(theme::TEXT_DIM));
                     for c in &set.commits {
-                        let on = self.selected_target(&project.id) == Some(&Target::Commit(c.sha.clone()));
+                        let on = self.selected_target(&key) == Some(&Target::Commit(c.sha.clone()));
                         if self.commit_row(ui, c, now, on) {
                             self.follow = false;
-                            self.select(&project.id, Target::Commit(c.sha.clone()), events);
+                            self.select(&key, Target::Commit(c.sha.clone()), events);
                         }
                     }
                 }
@@ -473,13 +586,15 @@ impl Changes {
             } else {
                 ui.ctx().request_repaint_after(std::time::Duration::from_secs(5));
             }
-            ui.separator();
-            self.diff_ui(ui, &project.id, set.git);
+            if let Some(split) = split_ui(ui, top, avail) {
+                events.push(Event::SetChangesSplit(split));
+            }
+            self.diff_ui(ui, &key, set.git, world.changes_wrap, events);
         });
     }
 
-    fn header(&self, ui: &mut Ui, project: &Project, set: &ChangeSet) {
-        let root = set.root.as_deref().or(project.cwd.as_deref()).unwrap_or_default();
+    fn header(&self, ui: &mut Ui, folder: &str, set: &ChangeSet) {
+        let root = set.root.as_deref().unwrap_or(folder);
         ui.label(RichText::new(format!("📁 {root}")).color(theme::TEXT_DIM)).on_hover_text(root);
         if let Some(err) = &set.error {
             ui.label(RichText::new(format!("⚠ {}", t().problem(err))).color(DEL));
@@ -580,8 +695,8 @@ impl Changes {
         resp.clicked()
     }
 
-    fn diff_ui(&self, ui: &mut Ui, key: &str, git: bool) {
-        let Some(d) = self.diff.as_ref().filter(|d| d.key == key) else {
+    fn diff_ui(&mut self, ui: &mut Ui, key: &str, git: bool, wrap: bool, events: &mut Vec<Event>) {
+        let Some(d) = self.diff.as_mut().filter(|d| d.key == key) else {
             if git {
                 ui.label(RichText::new(t().pick_a_file).color(theme::TEXT_DIM));
             }
@@ -591,7 +706,15 @@ impl Changes {
             Target::File(f) => f.clone(),
             Target::Commit(sha) => format!("commit {}", &sha[..sha.len().min(7)]),
         };
-        ui.label(RichText::new(title).strong().color(theme::TEXT));
+        ui.horizontal_top(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                let mut on = wrap;
+                if ui.checkbox(&mut on, t().wrap).on_hover_text(t().wrap_hint).changed() {
+                    events.push(Event::WrapDiff(on));
+                }
+                ui.with_layout(Layout::top_down(Align::Min), |ui| ui.add(egui::Label::new(RichText::new(title).strong().color(theme::TEXT)).wrap()));
+            });
+        });
         let Some(lines) = &d.lines else {
             ui.label(RichText::new(t().loading_diff).color(theme::TEXT_DIM));
             return;
@@ -600,28 +723,113 @@ impl Changes {
             ui.label(RichText::new(t().problem(p)).color(theme::TEXT_DIM));
             return;
         }
-        diff_body(ui, lines, d.truncated, "changes-diff");
+        let truncated = d.truncated.then(|| RichText::new(t().diff_truncated).color(theme::TEXT_DIM));
+        let count = lines.len() + usize::from(d.truncated);
+        let text = |i: usize| lines.get(i).map(|(kind, text)| diff_text(*kind, text)).or_else(|| truncated.clone()).unwrap_or_default();
+        let back_to = (std::mem::replace(&mut d.was_wrapped, wrap) != wrap && d.top_line > 0).then_some(d.top_line);
+        if !wrap {
+            let row_h = ui.fonts_mut(|f| f.row_height(&FontId::monospace(DIFF_FONT)));
+            let mut area = ScrollArea::both().id_salt("changes-diff").auto_shrink([false, false]);
+            let step = row_h + ui.spacing().item_spacing.y;
+            if let Some(line) = back_to {
+                area = area.vertical_scroll_offset(line as f32 * step);
+            }
+            let out = area.show_rows(ui, row_h, count, |ui, range| {
+                for i in range {
+                    ui.add(egui::Label::new(text(i)).extend());
+                }
+            });
+            d.top_line = (out.state.clamped_offset().y / step).round() as usize;
+            return;
+        }
+        // Same scroll state as without wrapping, brought back to the left edge.
+        ScrollArea::vertical().id_salt("changes-diff").horizontal_scroll_offset(0.0).auto_shrink([false, false]).show_viewport(ui, |ui, viewport| {
+            let (width, pixels_per_point) = (ui.available_width(), ui.ctx().pixels_per_point());
+            if d.wrapped.as_ref().is_none_or(|w| w.width != width || w.pixels_per_point != pixels_per_point) {
+                d.wrapped = Some(Wrapped { width, pixels_per_point, tops: line_tops(ui, width, lines, truncated.as_ref()) });
+            }
+            let tops = &d.wrapped.as_ref().expect("just measured").tops;
+            ui.set_height(tops[count]);
+            let range = visible_lines(tops, viewport.min.y, viewport.max.y);
+            let area = ui.max_rect();
+            if let Some(line) = back_to {
+                let top = egui::pos2(area.left(), area.top() + tops[line.min(count)]);
+                ui.scroll_to_rect_animation(egui::Rect::from_min_size(top, vec2(1.0, 1.0)), Some(Align::Min), egui::style::ScrollAnimation::none());
+            } else {
+                d.top_line = range.start;
+            }
+            let rect = egui::Rect::from_x_y_ranges(area.x_range(), area.top() + tops[range.start]..=area.top() + tops[range.end]);
+            ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                ui.skip_ahead_auto_ids(range.start);
+                for i in range {
+                    ui.add(egui::Label::new(text(i)).wrap());
+                }
+            });
+        });
     }
+}
+
+const DIFF_FONT: f32 = 12.0;
+
+fn diff_text(kind: LineKind, text: &str) -> RichText {
+    let (color, bg) = match kind {
+        LineKind::Add => (ADD, ADD.gamma_multiply(0.10)),
+        LineKind::Del => (DEL, DEL.gamma_multiply(0.10)),
+        LineKind::Hunk => (HUNK, Color32::TRANSPARENT),
+        LineKind::Meta => (theme::TEXT_DIM, Color32::TRANSPARENT),
+        LineKind::Context => (theme::TEXT, Color32::TRANSPARENT),
+    };
+    RichText::new(text.replace('\t', "    ")).font(FontId::monospace(DIFF_FONT)).color(color).background_color(bg)
+}
+
+/// Where each line starts once wrapped at `width`, then where the last one ends. Only the lines
+/// that may not fit are laid out.
+fn line_tops(ui: &Ui, width: f32, lines: &[(LineKind, String)], truncated: Option<&RichText>) -> Vec<f32> {
+    let mono = FontId::monospace(DIFF_FONT);
+    let (row_h, glyph) = ui.fonts_mut(|f| (f.row_height(&mono), f.glyph_width(&mono, 'm')));
+    let measure = |text: RichText| egui::WidgetText::from(text).into_galley(ui, Some(egui::TextWrapMode::Wrap), width, egui::FontSelection::Default).size().y;
+    let heights = lines.iter().map(|(kind, text)| {
+        let cols = text.len() + 3 * text.matches('\t').count();
+        // One more column: rounding must never hide a second row.
+        if text.is_ascii() && (cols + 1) as f32 * glyph <= width { row_h } else { measure(diff_text(*kind, text)) }
+    });
+    let gap = ui.spacing().item_spacing.y;
+    let mut y = 0.0;
+    let mut tops = vec![0.0];
+    for h in heights.chain(truncated.map(|text| measure(text.clone()))) {
+        y += h + gap;
+        tops.push(y);
+    }
+    tops
+}
+
+/// The line between the list, which starts at `top`, and the diff: `avail` is the height they
+/// share. Returns the new split when it is dragged or double-clicked (back to the default).
+fn split_ui(ui: &mut Ui, top: f32, avail: f32) -> Option<Option<f32>> {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), SPLIT_H), Sense::click_and_drag());
+    let active = resp.hovered() || resp.dragged();
+    let stroke = if active { ui.visuals().widgets.hovered.fg_stroke } else { ui.visuals().widgets.noninteractive.bg_stroke };
+    ui.painter().hline(rect.x_range(), rect.center().y, stroke);
+    let resp = resp.on_hover_and_drag_cursor(egui::CursorIcon::ResizeVertical).on_hover_text(t().changes_split_hint);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Splitter, true, t().changes_split_hint));
+    if resp.double_clicked() {
+        return Some(None);
+    }
+    // Too short to choose anything: the split set in a taller window is kept.
+    if avail <= MIN_LIST + MIN_DIFF {
+        return None;
+    }
+    let pointer = resp.interact_pointer_pos().filter(|_| resp.dragged() && resp.drag_delta().y != 0.0)?;
+    let height = pointer.y - SPLIT_H / 2.0 - top;
+    Some(Some(list_height(avail, Some(height / avail)) / avail))
 }
 
 /// The lines of a diff, colored, then the truncation notice when it was cut.
 fn diff_body(ui: &mut Ui, lines: &[(LineKind, String)], truncated: bool, salt: &str) {
-    let mono = FontId::monospace(12.0);
-    let row_h = ui.fonts_mut(|f| f.row_height(&mono));
+    let row_h = ui.fonts_mut(|f| f.row_height(&FontId::monospace(DIFF_FONT)));
     ScrollArea::both().id_salt(salt).auto_shrink([false, false]).show_rows(ui, row_h, lines.len() + usize::from(truncated), |ui, range| {
         for i in range {
-            let Some((kind, text)) = lines.get(i) else {
-                ui.label(RichText::new(t().diff_truncated).color(theme::TEXT_DIM));
-                continue;
-            };
-            let (color, bg) = match kind {
-                LineKind::Add => (ADD, ADD.gamma_multiply(0.10)),
-                LineKind::Del => (DEL, DEL.gamma_multiply(0.10)),
-                LineKind::Hunk => (HUNK, Color32::TRANSPARENT),
-                LineKind::Meta => (theme::TEXT_DIM, Color32::TRANSPARENT),
-                LineKind::Context => (theme::TEXT, Color32::TRANSPARENT),
-            };
-            let text = RichText::new(text.replace('\t', "    ")).font(mono.clone()).color(color).background_color(bg);
+            let text = lines.get(i).map_or_else(|| RichText::new(t().diff_truncated).color(theme::TEXT_DIM), |(kind, text)| diff_text(*kind, text));
             ui.add(egui::Label::new(text).extend());
         }
     });
@@ -682,15 +890,76 @@ mod tests {
     fn reconcile_watches_linked_folders_only_once() {
         let mut watched = BTreeMap::new();
         let mut projects = vec![project("a", Some("~/a")), project("b", None)];
-        assert_eq!(reconcile(&mut watched, &projects), vec![AgentCmd::Watch { key: "a".into(), path: "~/a".into() }]);
-        assert!(reconcile(&mut watched, &projects).is_empty(), "already watched");
+        assert_eq!(reconcile(&mut watched, &projects, &BTreeMap::new()), vec![AgentCmd::Watch { key: "a".into(), path: "~/a".into() }]);
+        assert!(reconcile(&mut watched, &projects, &BTreeMap::new()).is_empty(), "already watched");
         projects[0].cwd = Some("~/a2".into());
         projects[1].cwd = Some("~/b".into());
-        let mut cmds = reconcile(&mut watched, &projects);
+        let mut cmds = reconcile(&mut watched, &projects, &BTreeMap::new());
         cmds.sort_by_key(|c| format!("{c:?}"));
         assert_eq!(cmds, vec![AgentCmd::Watch { key: "a".into(), path: "~/a2".into() }, AgentCmd::Watch { key: "b".into(), path: "~/b".into() }]);
         projects.remove(0);
-        assert_eq!(reconcile(&mut watched, &projects), vec![AgentCmd::Unwatch { key: "a".into() }]);
+        assert_eq!(reconcile(&mut watched, &projects, &BTreeMap::new()), vec![AgentCmd::Unwatch { key: "a".into() }]);
+    }
+
+    #[test]
+    fn view_keys_name_their_group() {
+        let key = view_key("api", "/home/me/api-taxes");
+        assert_ne!(key, "api");
+        assert_eq!(project_of(&key), "api");
+        assert_eq!(project_of("api"), "api");
+    }
+
+    #[test]
+    fn reconcile_watches_the_viewed_worktree_too() {
+        let mut watched = BTreeMap::new();
+        let projects = vec![project("a", Some("~/a")), project("b", None)];
+        let mut viewed = BTreeMap::from([("a".to_string(), "/w/a-x".to_string()), ("b".to_string(), "/w/b-x".to_string())]);
+        let cmds = reconcile(&mut watched, &projects, &viewed);
+        // A group without a folder watches nothing, not even a worktree.
+        assert_eq!(cmds, vec![AgentCmd::Watch { key: "a".into(), path: "~/a".into() }, AgentCmd::Watch { key: view_key("a", "/w/a-x"), path: "/w/a-x".into() }]);
+        viewed.clear();
+        assert_eq!(reconcile(&mut watched, &projects, &viewed), vec![AgentCmd::Unwatch { key: view_key("a", "/w/a-x") }]);
+    }
+
+    #[test]
+    fn a_viewed_worktree_replaces_the_group_folder_in_the_panel() {
+        let mut c = Changes::default();
+        let mut w = world();
+        c.poll(&w, &mut vec![]);
+        c.handle(&Event::Agent(AgentEvent::Changes(set("api", vec![file("a.rs", 10, 1)]))), &mut w, &mut vec![]);
+        assert_eq!(c.panel_key(&w).as_deref(), Some("api"));
+        c.handle(&Event::ViewWorktree("api".into(), Some("/w/api-x".into())), &mut w, &mut vec![]);
+        assert!(w.changes_open, "clicking a worktree opens the panel");
+        let key = view_key("api", "/w/api-x");
+        assert_eq!(c.panel_key(&w), Some(key.clone()));
+        let mut out = vec![];
+        c.poll(&w, &mut out);
+        assert!(matches!(out.as_slice(), [Event::ToAgent(AgentCmd::Watch { key: k, path })] if *k == key && path == "/w/api-x"));
+        // Its changes: their diff is requested, the group's Δ badge keeps counting its own folder.
+        let mut out = vec![];
+        c.handle(&Event::Agent(AgentEvent::Changes(set(&key, vec![file("x.rs", 50, 1), file("y.rs", 40, 1)]))), &mut w, &mut out);
+        assert!(matches!(out.as_slice(), [Event::ToAgent(AgentCmd::Diff { key: k, file })] if *k == key && file == "x.rs"));
+        assert_eq!(w.change_counts.get("api"), Some(&1));
+        assert_eq!(w.file_activity.get("api"), Some(&10));
+        // Back to the group's folder: the worktree's state and watch go.
+        c.handle(&Event::ViewWorktree("api".into(), None), &mut w, &mut vec![]);
+        assert_eq!(c.panel_key(&w).as_deref(), Some("api"));
+        assert!(c.set(&key).is_none());
+        let mut out = vec![];
+        c.poll(&w, &mut out);
+        assert!(out.iter().any(|e| matches!(e, Event::ToAgent(AgentCmd::Unwatch { key: k }) if *k == key)));
+        // A late answer for the worktree no longer shown is ignored.
+        c.handle(&Event::Agent(AgentEvent::Changes(set(&key, vec![file("x.rs", 60, 1)]))), &mut w, &mut vec![]);
+        assert!(c.set(&key).is_none());
+    }
+
+    #[test]
+    fn relinking_the_group_folder_drops_the_viewed_worktree() {
+        let mut c = Changes::default();
+        let mut w = world();
+        c.handle(&Event::ViewWorktree("api".into(), Some("/w/api-x".into())), &mut w, &mut vec![]);
+        c.handle(&Event::SetProjectCwd("api".into(), Some("~/other".into())), &mut w, &mut vec![]);
+        assert!(w.viewed_worktrees.is_empty());
     }
 
     #[test]
@@ -795,36 +1064,53 @@ mod tests {
     }
 
     #[test]
-    fn in_the_overview_the_panel_follows_the_focused_terminal_or_the_clicked_badge() {
+    fn the_panel_follows_the_open_group() {
         let mut c = Changes::default();
         let mut w = world();
         w.projects.push(project("web", Some("~/web")));
-        w.space = None;
-        assert!(c.panel_project(&w).is_none(), "'All' view, nothing chosen");
+        w.projects.push(project("draft", None));
+        w.space = Some("draft".into());
+        assert!(c.panel_project(&w).is_none(), "no linked folder");
         // Both groups have changes; no diff is requested while none is shown.
         let mut out = vec![];
         c.handle(&Event::Agent(AgentEvent::Changes(set("api", vec![file("a.rs", 10, 1)]))), &mut w, &mut out);
         c.handle(&Event::Agent(AgentEvent::Changes(set("web", vec![file("w.rs", 10, 1)]))), &mut w, &mut out);
         assert!(requests(&out).is_empty());
 
-        let mut card = crate::shell::world::Card::new(egui::Rect::from_min_size(Pos2::ZERO, Vec2::splat(10.0)), None);
-        card.project = Some("web".into());
-        let id = card.id.clone();
-        w.add_card(card);
-        c.handle(&Event::FocusCard(id), &mut w, &mut vec![]);
-        assert_eq!(c.panel_project(&w).map(|p| p.id.as_str()), Some("web"));
+        w.space = Some("web".into());
         let mut out = vec![];
         c.poll(&w, &mut out);
         assert_eq!(diff_requests(&out), vec!["w.rs"], "the shown group's diff is requested");
-
-        c.handle(&Event::ShowChanges("api".into()), &mut w, &mut vec![]);
+        c.handle(&Event::ShowChanges, &mut w, &mut vec![]);
         assert!(w.changes_open, "the badge opens the panel");
         let mut out = vec![];
         c.poll(&w, &mut out);
-        assert_eq!(diff_requests(&out), vec!["a.rs"]);
-        let mut out = vec![];
-        c.poll(&w, &mut out);
         assert!(diff_requests(&out).is_empty(), "only once");
+    }
+
+    #[test]
+    fn the_split_never_hides_the_list_nor_the_diff() {
+        assert_eq!(list_height(1000.0, None), 420.0, "default share");
+        assert_eq!(list_height(200.0, None), 100.0, "the default list keeps a usable height");
+        assert_eq!(list_height(1000.0, Some(0.7)), 700.0);
+        assert_eq!(list_height(1000.0, Some(0.0)), MIN_LIST, "dragged to the top");
+        assert_eq!(list_height(1000.0, Some(-3.0)), MIN_LIST);
+        assert_eq!(list_height(1000.0, Some(2.0)), 1000.0 - MIN_DIFF, "dragged to the bottom");
+        assert_eq!(list_height(300.0, Some(0.9)), 300.0 - MIN_DIFF, "the window got shorter");
+        assert_eq!(list_height(100.0, Some(0.9)), 50.0, "too short for both: half each");
+        assert_eq!(list_height(-5.0, None), 0.0);
+    }
+
+    #[test]
+    fn the_visible_lines_follow_their_heights() {
+        // Three lines: 10, 50 then 20 high.
+        let tops = [0.0, 10.0, 60.0, 80.0];
+        assert_eq!(visible_lines(&tops, 0.0, 80.0), 0..3);
+        assert_eq!(visible_lines(&tops, 0.0, 10.0), 0..1);
+        assert_eq!(visible_lines(&tops, 30.0, 40.0), 1..2, "inside the tall one");
+        assert_eq!(visible_lines(&tops, 10.0, 61.0), 1..3);
+        assert_eq!(visible_lines(&tops, 500.0, 600.0), 3..3, "past the end");
+        assert_eq!(visible_lines(&[0.0], 0.0, 100.0), 0..0, "no line");
     }
 
     #[test]
@@ -919,6 +1205,7 @@ mod tests {
             branch_deletable: false,
             reflog_commits: false,
             status_mark: mark,
+            new_branch: false,
         }
     }
 
@@ -1178,11 +1465,7 @@ mod tests {
         w.projects.push(project("web", Some("~/web")));
         let mut out = vec![];
         c.handle(&Event::ReviewWorktree { project: "web".into(), path: "/home/me/web".into() }, &mut w, &mut out);
-        assert!(out.iter().any(|e| matches!(e, Event::EnterSpace(Some(p)) if p == "web")));
-        // In the "All" view, the panel shows that group.
-        w.space = None;
-        c.handle(&Event::ReviewWorktree { project: "web".into(), path: "/home/me/web".into() }, &mut w, &mut vec![]);
-        assert_eq!(c.panel_project(&w).map(|p| p.id.as_str()), Some("web"));
+        assert!(out.iter().any(|e| matches!(e, Event::EnterSpace(p) if p == "web")));
         // A group without a folder: nothing.
         w.projects.push(project("bare", None));
         c.handle(&Event::ReviewWorktree { project: "bare".into(), path: "/x".into() }, &mut w, &mut vec![]);
