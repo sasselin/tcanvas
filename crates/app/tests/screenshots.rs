@@ -20,9 +20,6 @@ use tcanvas::{App, Config};
 /// Window size (points) and scale: 2100 pixels wide images.
 const SIZE: Vec2 = vec2(1400.0, 860.0);
 const PIXELS_PER_POINT: f32 = 1.5;
-/// The overview needs more room so the whole canvas stays above the preview zoom level.
-const OVERVIEW_SIZE: Vec2 = vec2(1750.0, 1075.0);
-const OVERVIEW_PIXELS_PER_POINT: f32 = 1.2;
 
 // --- ANSI helpers ----------------------------------------------------------------------------
 
@@ -293,8 +290,7 @@ fn steps(h: &mut Harness<'_, App>, n: usize) {
     }
 }
 
-/// A group whose frame starts at `at` (it then fits its members). Frames must not start
-/// overlapping: the app would push their terminals apart.
+/// A group whose area starts at `at` (it then fits its members).
 fn add_project(h: &mut Harness<'_, App>, name: &str, color: [u8; 3], at: Pos2) -> String {
     let id = format!("p-{name}");
     let rect = Rect::from_min_size(at, Vec2::splat(100.0));
@@ -374,7 +370,7 @@ fn api_changes() -> ChangeSet {
 
 /// The demo canvas: several unrelated projects, each a group linked to its folder, most with a
 /// Claude Code session. The shop's API is wired to its front end and to the infra; a new group
-/// has no folder yet; one terminal lives outside any group.
+/// has no folder yet.
 fn demo_canvas(h: &mut Harness<'_, App>) {
     let api = add_project(h, "shop-api", [94, 129, 244], pos2(0.0, 0.0));
     let web = add_project(h, "shop-web", [72, 187, 120], pos2(1420.0, 0.0));
@@ -395,7 +391,7 @@ fn demo_canvas(h: &mut Harness<'_, App>) {
         Term { name: "gpu", project: Some(&ml), at: pos2(2060.0, 780.0), size: vec2(560.0, 200.0), command: None, status: TermStatus::Idle, output: gpu_stats() },
         Term { name: "claude", project: Some(&infra), at: pos2(0.0, 1360.0), size: vec2(640.0, 420.0), command: Some("claude"), status: TermStatus::Idle, output: claude_infra() },
         Term { name: "plan", project: Some(&infra), at: pos2(680.0, 1360.0), size: vec2(540.0, 260.0), command: None, status: TermStatus::Idle, output: terraform_plan() },
-        Term { name: "deploy", project: None, at: pos2(2100.0, 1400.0), size: vec2(520.0, 250.0), command: Some("./deploy.sh staging"), status: TermStatus::Stalled, output: deploy_log() },
+        Term { name: "deploy", project: Some(&infra), at: pos2(680.0, 1650.0), size: vec2(540.0, 250.0), command: Some("./deploy.sh staging"), status: TermStatus::Running, output: deploy_log() },
     ];
     for (i, t) in terms.into_iter().enumerate() {
         // Ids must be unique: the Claude sessions share a name.
@@ -435,15 +431,6 @@ fn ctrl_shift(h: &Harness<'_, App>, key: Key) {
 }
 
 // --- Scenes ----------------------------------------------------------------------------------
-
-#[test]
-#[ignore = "renders README screenshots; run ./scripts/screenshots.sh"]
-fn overview() {
-    let mut h = harness_sized("overview", OVERVIEW_SIZE, OVERVIEW_PIXELS_PER_POINT);
-    demo_canvas(&mut h);
-    ctrl_shift(&h, Key::Num0);
-    save(&mut h, "overview");
-}
 
 #[test]
 #[ignore = "renders README screenshots; run ./scripts/screenshots.sh"]
@@ -573,6 +560,7 @@ fn task_start() {
         last_commit: Some(unix_now() - 3_600),
         branch_deletable: false,
         reflog_commits: false,
+        new_branch: false,
     };
     let list =
         protocol::WorktreeList { key: "p-shop-api".into(), repo: Some("/home/me/code/shop-api".into()), default_branch: Some("origin/main".into()), worktrees: vec![main], merged_branches: vec![] };
@@ -672,7 +660,7 @@ fn update() {
 fn folder() {
     let mut h = harness("folder");
     demo_canvas(&mut h);
-    ctrl_shift(&h, Key::Num0);
+    ctrl_shift(&h, Key::Num6);
     steps(&mut h, 45);
     h.get_by_label("Folder of group mobile-app").click();
     steps(&mut h, 2);
@@ -808,6 +796,7 @@ fn worktrees_canvas(h: &mut Harness<'_, App>, cleanup: bool) {
         last_commit: Some(now - age),
         branch_deletable: true,
         reflog_commits: false,
+        new_branch: false,
     };
     let mut list = protocol::WorktreeList {
         key: "p-shop-api".into(),
@@ -966,10 +955,10 @@ fn demo() {
     let mut rec = Recorder::new();
     let cargo = || -> DemoFile { ("Cargo.toml", ChangeKind::Modified, 1, 0, 300) };
     rec.set_files(&mut h, &[cargo()]);
-    ctrl_shift(&h, Key::Num0);
+    ctrl_shift(&h, Key::Num2);
     steps(&mut h, 45);
 
-    // The overview, then a flight into the shop's API.
+    // The shop's front end, then its API.
     rec.play(&mut h, 1.5);
     ctrl_shift(&h, Key::Num1);
     rec.play(&mut h, 1.2);

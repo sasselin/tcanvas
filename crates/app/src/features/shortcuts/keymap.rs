@@ -12,7 +12,7 @@ pub enum Shortcut {
     NewCard,
     Search,
     FitAll,
-    /// Project #1 to #9 (creation order).
+    /// Project #1 to #9 (order of the top bar).
     Project(usize),
     CloseCard,
     /// The "Keyboard shortcuts" window.
@@ -186,11 +186,28 @@ pub fn sections() -> Vec<Section> {
                 row(vec![Combo::plain(Input::DoubleClick)], tx.key_fly_to),
                 row(vec![Combo::plain(Input::RightClick)], tx.key_card_menu),
                 row(vec![Combo::plain(Input::Drag)], tx.key_resize),
-                row(vec![Combo::plain(Input::Drag)], tx.key_move_group),
-                row(vec![Combo::alt(Input::Drag)], tx.key_link_groups),
+            ],
+        },
+        Section {
+            title: tx.keys_projects,
+            rows: vec![
                 row(vec![Combo::plain(Input::DoubleClick)], tx.key_rename_group),
-                row(vec![Combo::plain(Input::RightClick)], tx.key_delete_wire),
+                row(vec![Combo::plain(Input::RightClick)], tx.key_group_menu),
+                row(vec![Combo::plain(Input::Click)], tx.key_link),
+                row(vec![Combo::plain(Input::Click)], tx.key_open_linked),
+                row(vec![Combo::plain(Input::RightClick)], tx.key_unlink),
+                row(vec![Combo::plain(Input::Click)], tx.key_open_chip),
                 row(vec![Combo::plain(Input::Drag)], tx.key_reorder_chips),
+                row(vec![Combo::plain(Input::RightClick)], tx.key_sort_chips),
+            ],
+        },
+        Section {
+            title: tx.keys_panels,
+            rows: vec![
+                row(vec![Combo::plain(Input::Drag)], tx.key_changes_split),
+                row(vec![Combo::plain(Input::DoubleClick)], tx.key_changes_split_reset),
+                row(vec![Combo::plain(Input::RightClick)], tx.key_task_menu),
+                row(vec![Combo::ctrl(Input::Click)], tx.key_filter_combine),
             ],
         },
     ]
@@ -204,6 +221,29 @@ mod tests {
 
     fn key(key: Key, modifiers: Modifiers) -> egui::Event {
         egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }
+    }
+
+    /// A gesture added to the app (or removed) goes with its row here.
+    #[test]
+    fn the_list_covers_the_gestures_on_groups_and_panels() {
+        i18n::set(Lang::En);
+        let rows: Vec<(String, &str)> = sections().iter().flat_map(|s| s.rows.iter()).map(|r| (r.combos.iter().map(|c| c.format()).collect::<Vec<_>>().join(" / "), r.action)).collect();
+        for (combo, action) in [
+            ("Ctrl+Shift+0", "Frame the whole project (or the filter's matches)"),
+            ("click", "⇄ +: link the project to another one"),
+            ("click", "Linked project (⇄): open it"),
+            ("right-click", "Linked project (⇄): menu, to remove a direct link"),
+            ("double-click", "Project label: rename"),
+            ("right-click", "Project label: project menu"),
+            ("click", "Project in the top bar: open it"),
+            ("right-click", "Project in the top bar: sort them by name"),
+            ("drag", "Changes panel, line between the list and the diff: resize them"),
+            ("double-click", "Changes panel, line between the list and the diff: default size"),
+            ("right-click", "Task: its menu"),
+            ("Ctrl+click", "Status in the top bar: add it to the filter"),
+        ] {
+            assert!(rows.iter().any(|(c, a)| c == combo && *a == action), "{combo}: {action}");
+        }
     }
 
     #[test]

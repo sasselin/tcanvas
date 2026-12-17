@@ -234,7 +234,7 @@ fn a_task_started_from_the_panel() {
         worktree_location: None,
         task_settings: Default::default(),
     });
-    h.state_mut().dispatch(vec![Event::EnterSpace(Some("shop".into())), Event::ToggleTasks]);
+    h.state_mut().dispatch(vec![Event::EnterSpace("shop".into()), Event::ToggleTasks]);
     wait(&mut h, "the agent, the repository and the task list", 30, |h| {
         matches!(h.state().agent_state(), LinkState::Connected { .. }) && h.state().worktrees.list("shop").is_some() && h.query_by_label("Start").is_some_and(|n| !n.accesskit_node().is_disabled())
     });

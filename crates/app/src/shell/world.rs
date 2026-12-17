@@ -4,8 +4,10 @@
 use std::collections::BTreeMap;
 
 use egui::{Pos2, Rect, Vec2};
-use protocol::{DEFAULT_STALL_SECS, SESSION_PREFIX, SessionInfo, TermStatus};
+use protocol::{SESSION_PREFIX, SessionInfo, TermStatus};
 use serde::{Deserialize, Serialize};
+
+use super::i18n::t;
 
 pub type CardId = String;
 pub type ProjectId = String;
@@ -40,8 +42,8 @@ pub struct Card {
     pub rect: Rect,
     /// Starting folder (updated from the agent for restoring).
     pub cwd: Option<String>,
-    pub stall_secs: u64,
-    /// Group (project) the terminal belongs to. The group's frame fits its members.
+    /// Group (project) the terminal belongs to: always set once in the `World`, missing only from
+    /// older layouts (see `World::recover_cards`).
     #[serde(default)]
     pub project: Option<ProjectId>,
     #[serde(skip)]
@@ -62,7 +64,7 @@ impl Card {
     }
 
     pub fn with_id(id: CardId, rect: Rect, cwd: Option<String>) -> Self {
-        Self { id, name: None, rect, cwd, stall_secs: DEFAULT_STALL_SECS, project: None, info: None, attention: false, pty_dead: false, z: 0 }
+        Self { id, name: None, rect, cwd, project: None, info: None, attention: false, pty_dead: false, z: 0 }
     }
 
     pub fn session(&self) -> String {
@@ -114,7 +116,7 @@ pub struct Project {
     pub id: ProjectId,
     pub name: String,
     pub color: [u8; 3],
-    /// Frame: computed from the members (`World::refit_projects`); positions the group when empty.
+    /// Area of the canvas its terminals cover (`World::refit_projects`), what the view frames.
     pub rect: Rect,
     /// Linked folder: the project's new terminals open there, and its changes are tracked.
     pub cwd: Option<String>,
@@ -184,9 +186,12 @@ impl Default for QuickMessage {
     }
 }
 
+/// Id of the group holding the terminals found without one.
+pub const RECOVERED_PROJECT: &str = "recovered";
+
 pub const PROJECT_COLORS: [[u8; 3]; 8] = [[94, 129, 244], [46, 170, 140], [230, 150, 60], [200, 90, 160], [130, 110, 220], [220, 80, 80], [70, 160, 200], [160, 170, 70]];
 
-/// A link between two groups (projects), drawn from frame to frame.
+/// A link between two groups (projects).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Wire {
     pub from: ProjectId,
@@ -230,25 +235,27 @@ pub struct World {
     pub projects: Vec<Project>,
     pub wires: Vec<Wire>,
     pub camera: Camera,
-    /// Displayed space: a single project, or all of them (`None`). The others are hidden.
+    /// The open project, the only one displayed. `None` only without any project (and until the
+    /// first frame, see `Spaces::keep_open`).
     pub space: Option<ProjectId>,
-    /// Camera remembered per space (key: project id, `""` for "All").
-    pub space_cameras: BTreeMap<String, Camera>,
     /// Card that receives keyboard input.
     pub focused: Option<CardId>,
-    /// Card being dragged: its group's frame doesn't follow it until it is dropped.
-    pub dragging: Option<CardId>,
     /// "Changes" panel open (saved).
     pub changes_open: bool,
+    /// Share of the "Changes" panel's height its list takes, once set by hand (saved). `None`: what
+    /// the list needs, up to a default share.
+    pub changes_split: Option<f32>,
+    /// Long diff lines wrap inside the panel (saved).
+    pub changes_wrap: bool,
     /// "Tasks" panel open (saved).
     pub tasks_open: bool,
-    /// Option "free grid" (saved): inside a group, the group is the whole canvas (no frame,
-    /// a terminal can't be dragged out of it).
-    pub free_grid: bool,
     /// Last file modification seen in each project's linked folder (Unix seconds).
     pub file_activity: BTreeMap<ProjectId, u64>,
     /// Number of uncommitted files in each project's linked folder (Δ badge).
     pub change_counts: BTreeMap<ProjectId, usize>,
+    /// Worktree folder the "Changes" panel shows instead of the group's folder (kept by the
+    /// `changes` slice, picked in the worktrees strip).
+    pub viewed_worktrees: BTreeMap<ProjectId, String>,
     /// The git worktree each card's folder is in (kept by the `worktrees` slice).
     pub card_worktrees: BTreeMap<CardId, CardWorktree>,
     /// The task each card was started for (kept by the `tasks` slice).
@@ -317,36 +324,81 @@ impl World {
         self.cards.iter().filter(move |c| c.project.as_deref() == Some(project))
     }
 
-    /// Every group reachable from `id` through the wires (directly or through other groups),
-    /// without `id` itself, sorted by name.
-    pub fn linked_groups(&self, id: &str) -> Vec<&Project> {
-        let mut seen: Vec<&str> = vec![id];
+    /// Every group reachable from `id` through the wires, each with the neighbor of `id` the
+    /// shortest way goes through (itself when it is linked directly).
+    fn chain<'a>(&'a self, id: &'a str) -> Vec<(&'a str, &'a str)> {
+        let mut seen: Vec<(&str, &str)> = vec![(id, id)];
         let mut next = 0;
         while next < seen.len() {
-            let at = seen[next];
+            let (at, via) = seen[next];
             next += 1;
             for w in self.wires.iter().filter(|w| w.touches(at)) {
                 let other = w.other(at);
-                if !seen.contains(&other) && self.project(other).is_some() {
-                    seen.push(other);
+                if !seen.iter().any(|(s, _)| *s == other) && self.project(other).is_some() {
+                    seen.push((other, if at == id { other } else { via }));
                 }
             }
         }
-        let mut out: Vec<&Project> = seen[1..].iter().filter_map(|p| self.project(p)).collect();
+        seen.remove(0);
+        seen
+    }
+
+    /// Every group reachable from `id` through the wires (directly or through other groups),
+    /// without `id` itself, sorted by name.
+    pub fn linked_groups(&self, id: &str) -> Vec<&Project> {
+        let mut out: Vec<&Project> = self.chain(id).into_iter().filter_map(|(p, _)| self.project(p)).collect();
         out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.id.cmp(&b.id)));
         out
     }
 
-    /// The card is part of the displayed space (member of the open project, or anything in "All").
-    pub fn shows_card(&self, card: &Card) -> bool {
-        match &self.space {
-            None => true,
-            Some(id) => card.project.as_ref() == Some(id) && self.project(id).is_some(),
-        }
+    /// The group linked to `id` that leads to `other`. `None`: linked directly, or not at all.
+    pub fn linked_through(&self, id: &str, other: &str) -> Option<&Project> {
+        self.chain(id).into_iter().find(|(p, via)| *p == other && via != p).and_then(|(_, via)| self.project(via))
     }
 
-    pub fn shows_project(&self, project: &Project) -> bool {
-        self.space.as_ref().is_none_or(|id| &project.id == id)
+    /// Adds an empty group, in the next color. Returns its id.
+    pub fn new_project(&mut self, name: String) -> ProjectId {
+        self.add_project(new_id(), name)
+    }
+
+    fn add_project(&mut self, id: ProjectId, name: String) -> ProjectId {
+        self.projects.push(Project {
+            id: id.clone(),
+            name,
+            color: PROJECT_COLORS[self.projects.len() % PROJECT_COLORS.len()],
+            rect: Rect::from_center_size(Pos2::ZERO, EMPTY_PROJECT),
+            cwd: None,
+            templates: Vec::new(),
+            messages: Vec::new(),
+            worktree_location: None,
+            task_settings: TaskSettings::default(),
+        });
+        self.touch();
+        id
+    }
+
+    /// Puts the terminals without a group in the group of recovered terminals, created when there
+    /// is none: a terminal outside every group could not be reached.
+    pub fn recover_cards(&mut self) {
+        if self.cards.iter().all(|c| c.project.is_some()) {
+            return;
+        }
+        if self.project(RECOVERED_PROJECT).is_none() {
+            self.add_project(RECOVERED_PROJECT.into(), t().recovered_project.into());
+        }
+        for i in 0..self.cards.len() {
+            if self.cards[i].project.is_none() {
+                let rect = self.cards[i].rect;
+                self.cards[i].rect = self.free_spot(RECOVERED_PROJECT, rect.center(), rect.size());
+                self.cards[i].project = Some(RECOVERED_PROJECT.into());
+            }
+        }
+        self.touch();
+    }
+
+    /// The card is part of the open group.
+    pub fn shows_card(&self, card: &Card) -> bool {
+        card.project.is_some() && card.project.as_deref() == self.open_group().map(|p| p.id.as_str())
     }
 
     /// The terminal `anchor` was just placed (or resized): it keeps its spot and the other
@@ -384,29 +436,16 @@ impl World {
         moved
     }
 
-    /// A group is open with the "free grid" option: the group is the whole canvas.
-    pub fn free_grid_active(&self) -> bool {
-        self.free_grid && self.space.as_ref().is_some_and(|id| self.project(id).is_some())
+    /// The open group: it is the whole canvas. `None` only without any group.
+    pub fn open_group(&self) -> Option<&Project> {
+        self.space.as_deref().and_then(|id| self.project(id))
     }
 
-    /// Visible group whose frame contains `at` (the smallest): a card dropped there joins it.
-    /// With the free grid, the open group everywhere.
-    pub fn drop_target(&self, at: Pos2) -> Option<ProjectId> {
-        if self.free_grid_active() {
-            return self.space.clone();
-        }
-        self.projects.iter().filter(|p| self.shows_project(p) && p.rect.contains(at)).min_by(|a, b| a.rect.area().total_cmp(&b.rect.area())).map(|p| p.id.clone())
-    }
-
-    /// Fits each frame to its terminals (plus a margin). While a terminal is dragged, its
-    /// group's frame is frozen: it doesn't follow, so the terminal can be dragged out. An empty group
-    /// keeps a minimum size around its last center. With the free grid nothing is frozen: the
-    /// terminal can't leave its group, the frame just follows it.
-    /// A frame that changes size pushes away what it touches (see `separate`).
+    /// Fits each group's area to its terminals (plus a margin). An empty group keeps a minimum
+    /// size around its last center. Groups are never shown together: their areas may overlap.
     pub fn refit_projects(&mut self) {
-        let frozen = self.dragging.as_deref().and_then(|id| self.card(id)).and_then(|c| c.project.clone()).filter(|_| !self.free_grid_active());
-        let mut changed = Vec::new();
-        for p in self.projects.iter_mut().filter(|p| frozen.as_ref() != Some(&p.id)) {
+        let mut changed = false;
+        for p in &mut self.projects {
             let fit = self
                 .cards
                 .iter()
@@ -417,132 +456,11 @@ impl World {
                 .unwrap_or_else(|| Rect::from_center_size(p.rect.center(), EMPTY_PROJECT));
             if fit != p.rect {
                 p.rect = fit;
-                changed.push(p.id.clone());
+                changed = true;
             }
         }
-        if !changed.is_empty() {
+        if changed {
             self.touch();
-        }
-        for id in changed {
-            self.separate(&Body::Group(id));
-        }
-    }
-
-    /// What must never overlap: groups (frame and label, with their members)
-    /// and terminals outside any group.
-    fn bodies(&self) -> Vec<Body> {
-        let groups = self.projects.iter().map(|p| Body::Group(p.id.clone()));
-        groups.chain(self.cards.iter().filter(|c| c.project.is_none()).map(|c| Body::Card(c.id.clone()))).collect()
-    }
-
-    /// Footprint of a body on the canvas (label included for a group).
-    pub fn body_rect(&self, body: &Body) -> Option<Rect> {
-        match body {
-            // The label sticks out above the frame: it counts too.
-            Body::Group(id) => self.project(id).map(|p| Rect::from_min_max(p.rect.min - Vec2::new(0.0, GROUP_LABEL), p.rect.max)),
-            Body::Card(id) => self.card(id).map(|c| c.rect),
-        }
-    }
-
-    fn move_body(&mut self, body: &Body, delta: Vec2) {
-        match body {
-            Body::Group(id) => {
-                for c in self.cards.iter_mut().filter(|c| c.project.as_ref() == Some(id)) {
-                    c.rect = c.rect.translate(delta);
-                }
-                if let Some(p) = self.projects.iter_mut().find(|p| &p.id == id) {
-                    p.rect = p.rect.translate(delta);
-                }
-            }
-            Body::Card(id) => {
-                if let Some(c) = self.card_mut(id) {
-                    c.rect = c.rect.translate(delta);
-                }
-            }
-        }
-    }
-
-    /// `anchor` just changed (group grown, terminal placed or created): everything it overlaps
-    /// moves aside, cascading, along the shortest axis. A terminal outside any group always yields
-    /// to a group (we don't push a whole group because a terminal brushed it); between
-    /// two bodies of the same kind, the one that didn't move gives way. Returns `true` if
-    /// anything moved.
-    pub fn separate(&mut self, anchor: &Body) -> bool {
-        let bodies = self.bodies();
-        let Some(a) = bodies.iter().position(|b| b == anchor) else { return false };
-        let mut queue = std::collections::VecDeque::from([a]);
-        let mut moved = false;
-        let mut budget = 50 * bodies.len();
-        while let Some(c) = queue.pop_front() {
-            for m in 0..bodies.len() {
-                if m == c || budget == 0 {
-                    continue;
-                }
-                let mobile = match (&bodies[c], &bodies[m]) {
-                    (Body::Card(_), Body::Group(_)) => c,
-                    (Body::Group(_), Body::Card(_)) => m,
-                    _ if m == a => c,
-                    _ => m,
-                };
-                let fixed = if mobile == c { m } else { c };
-                let (Some(rf), Some(rm)) = (self.body_rect(&bodies[fixed]), self.body_rect(&bodies[mobile])) else { continue };
-                let push = separation(rf, rm, BODY_GAP);
-                if push != Vec2::ZERO {
-                    budget -= 1;
-                    // A free terminal jumps to the nearest free spot (pushing it
-                    // blindly can wedge it between two obstacles); a group is pushed.
-                    let delta = match &bodies[mobile] {
-                        Body::Card(_) => self.clear_spot(&bodies[mobile], rm).center() - rm.center(),
-                        Body::Group(_) => push,
-                    };
-                    self.move_body(&bodies[mobile], delta);
-                    moved = true;
-                    if !queue.contains(&mobile) {
-                        queue.push_back(mobile);
-                    }
-                }
-            }
-        }
-        if moved {
-            self.touch();
-        }
-        moved
-    }
-
-    /// Nearest spot to `rect` that touches no other body (gap included).
-    fn clear_spot(&self, body: &Body, rect: Rect) -> Rect {
-        let obstacles: Vec<Rect> = self.bodies().iter().filter(|b| *b != body).filter_map(|b| self.body_rect(b)).map(|r| r.expand(BODY_GAP)).collect();
-        let step = 40.0;
-        for ring in 0..400 {
-            let n = (ring * 8).max(1);
-            for i in 0..n {
-                let offset = Vec2::angled(i as f32 / n as f32 * std::f32::consts::TAU) * ring as f32 * step;
-                let r = rect.translate(offset);
-                if !obstacles.iter().any(|o| o.intersects(r)) {
-                    return r;
-                }
-            }
-        }
-        rect
-    }
-
-    /// A body that just appeared (new group) goes to the nearest free spot, without
-    /// pushing anything. Returns `true` if it moved.
-    pub fn place_clear(&mut self, body: &Body) -> bool {
-        let Some(r) = self.body_rect(body) else { return false };
-        let delta = self.clear_spot(body, r).center() - r.center();
-        if delta == Vec2::ZERO {
-            return false;
-        }
-        self.move_body(body, delta);
-        self.touch();
-        true
-    }
-
-    /// Puts everything back in order (loading an old layout where things overlap).
-    pub fn separate_all(&mut self) {
-        for body in self.bodies() {
-            self.separate(&body);
         }
     }
 
@@ -553,15 +471,15 @@ impl World {
         order
     }
 
-    /// A free spot near `near` for a card of size `size` (step-by-step spiral).
-    pub fn free_spot(&self, near: Pos2, size: Vec2) -> Rect {
+    /// A free spot near `near` for a card of size `size` in this group (step-by-step spiral).
+    pub fn free_spot(&self, project: &str, near: Pos2, size: Vec2) -> Rect {
         let step = 40.0;
         for ring in 0..60 {
             for i in 0..(ring * 8).max(1) {
                 let angle = i as f32 / (ring * 8).max(1) as f32 * std::f32::consts::TAU;
                 let offset = Vec2::angled(angle) * ring as f32 * step;
                 let r = Rect::from_center_size(near + offset, size);
-                if !self.cards.iter().any(|c| c.rect.expand(16.0).intersects(r)) {
+                if !self.members(project).any(|c| c.rect.expand(16.0).intersects(r)) {
                     return r;
                 }
             }
@@ -569,18 +487,6 @@ impl World {
         Rect::from_center_size(near, size)
     }
 }
-
-/// What must not overlap on the canvas: a whole group, or a terminal outside any group.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Body {
-    Group(ProjectId),
-    Card(CardId),
-}
-
-/// Minimum spacing between two groups, or a group and a terminal outside any group.
-pub const BODY_GAP: f32 = 60.0;
-/// Height reserved for the label above a frame (world units).
-const GROUP_LABEL: f32 = 40.0;
 
 /// Minimum spacing between two terminals of the same group.
 pub const CARD_GAP: f32 = 24.0;
@@ -602,12 +508,12 @@ pub fn separation(fixed: Rect, mobile: Rect, gap: f32) -> Vec2 {
     if dx.abs() <= dy.abs() { Vec2::new(dx, 0.0) } else { Vec2::new(0.0, dy) }
 }
 
-/// Margin between the terminals and their group's frame.
+/// Margin between the terminals and the edge of their group's area.
 pub const PROJECT_PAD: f32 = 40.0;
 /// Size of a group with no terminal.
 pub const EMPTY_PROJECT: Vec2 = Vec2::new(600.0, 400.0);
 
-/// Smallest frame containing the point (drop target, migration of old layouts).
+/// Smallest area containing the point (migration of old layouts).
 pub fn project_at(projects: &[Project], p: Pos2) -> Option<&Project> {
     projects.iter().filter(|pr| pr.rect.contains(p)).min_by(|a, b| a.rect.area().total_cmp(&b.rect.area()))
 }
@@ -649,6 +555,22 @@ mod tests {
         // A cycle does not loop or repeat a group.
         w.wires.push(wire("o", "s"));
         assert_eq!(linked_names(&w, "w"), ["outils", "shop"]);
+    }
+
+    #[test]
+    fn an_indirect_link_names_the_neighbor_it_goes_through() {
+        let mut w = World::default();
+        let ids: Vec<String> = ["a", "b", "c", "d"].map(|n| w.new_project(n.into())).to_vec();
+        let wire = |a: usize, b: usize| Wire { from: ids[a].clone(), to: ids[b].clone() };
+        w.wires = vec![wire(0, 1), wire(2, 1), wire(2, 3)];
+        let via = |w: &World, a: usize, b: usize| w.linked_through(&ids[a], &ids[b]).map(|p| p.name.clone());
+        assert_eq!(via(&w, 0, 1), None, "linked directly");
+        assert_eq!(via(&w, 0, 2).as_deref(), Some("b"));
+        assert_eq!(via(&w, 0, 3).as_deref(), Some("b"), "the neighbor, not the last step");
+        assert_eq!(via(&w, 3, 0).as_deref(), Some("c"));
+        w.wires.push(wire(3, 0));
+        assert_eq!(via(&w, 0, 3), None, "its own link now");
+        assert_eq!(via(&w, 0, 0), None);
     }
 
     #[test]
@@ -719,14 +641,14 @@ mod tests {
         w.add_card(member(150.0, 150.0, "api"));
         w.add_card(member(5100.0, 100.0, "web"));
         w.add_card(card_at(-9000.0, 0.0));
-        let shown = |w: &World| (w.cards.iter().map(|c| w.shows_card(c)).collect::<Vec<_>>(), w.projects.iter().map(|p| w.shows_project(p)).collect::<Vec<_>>());
-        assert_eq!(shown(&w), (vec![true; 3], vec![true; 2]), "'All' shows everything");
+        let shown = |w: &World| w.cards.iter().map(|c| w.shows_card(c)).collect::<Vec<_>>();
+        assert_eq!(shown(&w), vec![false; 3], "no open group: nothing");
         w.space = Some("api".into());
-        assert_eq!(shown(&w), (vec![true, false, false], vec![true, false]));
+        assert_eq!(shown(&w), vec![true, false, false]);
         w.space = Some("web".into());
-        assert_eq!(shown(&w), (vec![false, true, false], vec![false, true]));
+        assert_eq!(shown(&w), vec![false, true, false]);
         w.space = Some("gone".into());
-        assert_eq!(shown(&w).0, vec![false; 3]);
+        assert_eq!(shown(&w), vec![false; 3]);
     }
 
     #[test]
@@ -746,53 +668,36 @@ mod tests {
     }
 
     #[test]
-    fn free_grid_keeps_dragged_cards_in_the_open_group() {
-        let mut w = World {
-            projects: vec![project("api", Rect::from_center_size(pos2(50.0, 50.0), Vec2::splat(10.0))), project("web", Rect::from_min_size(pos2(5000.0, 0.0), Vec2::splat(400.0)))],
-            ..Default::default()
-        };
-        let (a, b) = (member(0.0, 0.0, "api"), member(200.0, 0.0, "api"));
-        let ib = b.id.clone();
-        w.add_card(a);
-        w.add_card(b);
+    fn an_empty_group_keeps_a_minimum_area() {
+        let mut w = World::default();
+        let id = w.new_project("api".into());
+        w.add_card(member(0.0, 0.0, &id));
         w.refit_projects();
-        let before = w.projects[0].rect;
-        let far = pos2(-3000.0, 900.0);
-        assert_eq!(w.drop_target(far), None, "option off: outside any frame");
-        w.free_grid = true;
-        assert_eq!(w.drop_target(far), None, "option on but in 'All': unchanged");
-        w.space = Some("api".into());
-        assert!(w.free_grid_active());
-        assert_eq!(w.drop_target(far).as_deref(), Some("api"), "anywhere: the open group");
-        w.dragging = Some(ib.clone());
-        w.card_mut(&ib).unwrap().rect = w.card(&ib).unwrap().rect.translate(vec2(900.0, 0.0));
+        let center = w.projects[0].rect.center();
+        w.cards.clear();
         w.refit_projects();
-        assert!(w.projects[0].rect.width() > before.width(), "the frame follows the dragged card");
-        w.free_grid = false;
-        assert!(!w.free_grid_active());
+        assert_eq!(w.projects[0].rect, Rect::from_center_size(center, EMPTY_PROJECT));
     }
 
     #[test]
-    fn refit_freezes_the_group_of_the_dragged_card_and_keeps_empty_groups_visible() {
-        let mut w = World { projects: vec![project("api", Rect::from_center_size(pos2(50.0, 50.0), Vec2::splat(10.0)))], ..Default::default() };
-        let (a, b) = (member(0.0, 0.0, "api"), member(200.0, 0.0, "api"));
-        let ib = b.id.clone();
-        w.add_card(a);
-        w.add_card(b);
-        w.refit_projects();
-        let before = w.projects[0].rect;
-        w.dragging = Some(ib.clone());
-        for _ in 0..20 {
-            w.card_mut(&ib).unwrap().rect = w.card(&ib).unwrap().rect.translate(vec2(300.0, 0.0));
-            w.refit_projects();
-        }
-        assert_eq!(w.projects[0].rect, before, "the frame doesn't follow the dragged card");
-        w.dragging = None;
-        w.refit_projects();
-        assert!(w.projects[0].rect.width() > before.width(), "dropped: the frame contains it");
-        w.cards.clear();
-        w.refit_projects();
-        assert_eq!(w.projects[0].rect.size(), EMPTY_PROJECT);
+    fn terminals_without_a_group_are_recovered_in_one_group() {
+        crate::shell::i18n::set(crate::shell::i18n::Lang::Fr);
+        let mut w = World::default();
+        w.new_project("api".into());
+        w.recover_cards();
+        assert_eq!(w.projects.len(), 1, "nothing to recover: no group");
+        // Two at the same spot: the second one moves aside.
+        w.add_card(card_at(50.0, 50.0));
+        w.add_card(card_at(50.0, 50.0));
+        w.recover_cards();
+        assert_eq!((w.projects.len(), w.projects[1].name.as_str()), (2, "Terminaux retrouvés"));
+        assert_eq!(w.members(RECOVERED_PROJECT).count(), 2);
+        assert_eq!(w.cards[0].rect, card_at(50.0, 50.0).rect, "stays where it was when there is room");
+        assert!(!w.cards[0].rect.intersects(w.cards[1].rect));
+        w.projects[1].name = "Misc".into();
+        w.add_card(card_at(0.0, 0.0));
+        w.recover_cards();
+        assert_eq!((w.projects.len(), w.members(RECOVERED_PROJECT).count()), (2, 3), "reused, even renamed");
     }
 
     #[test]
@@ -819,95 +724,6 @@ mod tests {
         let rev = w.revision;
         assert!(!w.settle(&ic), "already settled: nothing moves");
         assert_eq!(w.revision, rev);
-    }
-
-    /// No group (label included) or free terminal overlaps another.
-    fn assert_no_collision(w: &World) {
-        let bodies = w.bodies();
-        for i in 0..bodies.len() {
-            for j in i + 1..bodies.len() {
-                let (a, b) = (w.body_rect(&bodies[i]).unwrap(), w.body_rect(&bodies[j]).unwrap());
-                assert!(!a.intersects(b), "{:?} {a:?} overlaps {:?} {b:?}", bodies[i], bodies[j]);
-            }
-        }
-    }
-
-    #[test]
-    fn a_growing_group_pushes_the_other_groups_with_their_terminals() {
-        let mut w = World { projects: vec![project("api", Rect::NOTHING), project("web", Rect::NOTHING), project("db", Rect::NOTHING)], ..Default::default() };
-        w.add_card(member(0.0, 0.0, "api"));
-        let web_card = member(400.0, 0.0, "web");
-        let iw = web_card.id.clone();
-        w.add_card(web_card);
-        w.add_card(member(800.0, 0.0, "db"));
-        w.refit_projects();
-        w.separate_all();
-        assert_no_collision(&w);
-        let web_before = w.card(&iw).unwrap().rect;
-        // api gets a big terminal: its frame grows toward web, which pushes db.
-        let mut big = member(0.0, 0.0, "api");
-        big.rect = Rect::from_min_size(pos2(0.0, 0.0), Vec2::new(900.0, 200.0));
-        w.add_card(big);
-        w.refit_projects();
-        assert_no_collision(&w);
-        assert!(w.card(&iw).unwrap().rect.min.x > web_before.min.x || w.card(&iw).unwrap().rect.min.y != web_before.min.y, "web and its terminal moved aside together");
-        assert!(w.projects[1].rect.contains_rect(w.card(&iw).unwrap().rect), "the terminal stays in its frame");
-    }
-
-    #[test]
-    fn a_free_terminal_never_overlaps_a_group_or_another_free_terminal() {
-        let mut w = World { projects: vec![project("api", Rect::NOTHING)], ..Default::default() };
-        w.add_card(member(0.0, 0.0, "api"));
-        w.refit_projects();
-        let api = w.projects[0].rect;
-        // Free terminal dropped across the frame's edge: it moves aside, not the group.
-        let free = card_at(api.max.x - 30.0, 0.0);
-        let other = card_at(api.max.x + 60.0, 10.0);
-        let (ifree, iother) = (free.id.clone(), other.id.clone());
-        w.add_card(free);
-        w.add_card(other);
-        assert!(w.separate(&Body::Card(ifree.clone())));
-        assert_eq!(w.projects[0].rect, api, "the group didn't move");
-        assert_no_collision(&w);
-        assert!(w.card(&iother).is_some());
-    }
-
-    /// Pseudo-random (deterministic) scenarios: groups that receive terminals and
-    /// grow, free terminals dropped anywhere. Never any overlap at the end.
-    #[test]
-    fn nothing_ever_overlaps_under_random_growth() {
-        let mut seed: u64 = 0x5eed;
-        let mut rnd = move |max: f32| {
-            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-            ((seed >> 33) as f32 / (1u64 << 31) as f32) * max
-        };
-        for _ in 0..200 {
-            let mut w = World::default();
-            let groups = 1 + rnd(4.0) as usize;
-            for g in 0..groups {
-                w.projects.push(project(&format!("g{g}"), Rect::NOTHING));
-                w.add_card(member(rnd(3000.0), rnd(2000.0), &format!("g{g}")));
-            }
-            w.refit_projects();
-            w.separate_all();
-            for _ in 0..8 {
-                if rnd(1.0) < 0.5 {
-                    let g = format!("g{}", rnd(groups as f32) as usize % groups);
-                    let mut c = member(rnd(3000.0), rnd(2000.0), &g);
-                    c.rect = Rect::from_min_size(c.rect.min, Vec2::new(200.0 + rnd(700.0), 100.0 + rnd(400.0)));
-                    let id = c.id.clone();
-                    w.add_card(c);
-                    w.settle(&id);
-                    w.refit_projects();
-                } else {
-                    let c = card_at(rnd(3000.0), rnd(2000.0));
-                    let id = c.id.clone();
-                    w.add_card(c);
-                    w.separate(&Body::Card(id));
-                }
-                assert_no_collision(&w);
-            }
-        }
     }
 
     #[test]
@@ -944,27 +760,17 @@ mod tests {
     }
 
     #[test]
-    fn a_new_group_dropped_on_another_moves_away_without_pushing_it() {
-        let mut w = World { projects: vec![project("old", Rect::from_center_size(Pos2::ZERO, EMPTY_PROJECT))], ..Default::default() };
-        w.add_card(member(-100.0, -50.0, "old"));
-        w.refit_projects();
-        let before = w.projects[0].rect;
-        w.projects.push(project("new", Rect::from_center_size(pos2(50.0, 30.0), EMPTY_PROJECT)));
-        assert!(w.place_clear(&Body::Group("new".into())));
-        let (old, new) = (w.body_rect(&Body::Group("old".into())).unwrap(), w.body_rect(&Body::Group("new".into())).unwrap());
-        assert_eq!(w.projects[0].rect, before, "the existing one doesn't move");
-        assert!(!old.expand(BODY_GAP / 2.0 - 0.01).intersects(new.expand(BODY_GAP / 2.0 - 0.01)), "{old:?} / {new:?}");
-        assert!(!w.place_clear(&Body::Group("new".into())), "already clear: no longer moves");
-    }
-
-    #[test]
     fn free_spot_avoids_overlap() {
         let mut w = World::default();
         let size = Vec2::new(100.0, 60.0);
+        w.add_card(member(-50.0, -30.0, "web"));
+        assert_eq!(w.free_spot("api", Pos2::ZERO, size).center(), Pos2::ZERO, "another group's terminals do not count");
         for _ in 0..5 {
-            let r = w.free_spot(Pos2::ZERO, size);
-            assert!(w.cards.iter().all(|c| !c.rect.intersects(r)));
-            w.add_card(Card::new(r, None));
+            let r = w.free_spot("api", Pos2::ZERO, size);
+            assert!(w.members("api").all(|c| !c.rect.intersects(r)));
+            let mut c = Card::new(r, None);
+            c.project = Some("api".into());
+            w.add_card(c);
         }
     }
 }
