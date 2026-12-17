@@ -31,7 +31,9 @@ also keeps the **worktrees** your agents work in, a **task list** they can read 
 - **Tiles**: the open project's terminals share all the room between the header and the status bar.
   One terminal takes it all; a new one splits the focused tile along its longer side (it keeps 60 %,
   a setting), or becomes a tab in it when the split would leave a tile smaller than 80 columns by
-  20 rows (a setting too); drag the line between two tiles to share the room again.
+  20 rows (a setting too); drag the line between two tiles to share the room again, drag a title
+  bar onto another tile to move or swap terminals, or pick a layout (main + stack, columns, rows,
+  grid, main on top) from **Layout** in the header.
 - **Projects as spaces**: each project has its own tiles, opened in one click from the rail
   on the left or with `Ctrl+Shift+1`…`9`. One of them is always open; closing it goes back to the
   last one visited.
@@ -195,11 +197,13 @@ coding agent hooks), `tcanvas-agent hooks [bash|zsh]` (print the hooks without i
 | Gesture | Effect |
 |---|---|
 | **Terminal** at the right of the header · big button in the middle of an empty project | New terminal in the open project (in its linked folder): it splits the focused tile, or becomes a tab in it when that tile is too small (`Ctrl+Shift+N`; without any project, one is created for it) |
-| Arrow next to **Terminal** | **Terminal in a worktree…** (git folders), one of the project's commands, **Edit commands…** |
+| Arrow next to **Terminal** | For this terminal only: **Split the active one, right** · **down**, **New tab in the active one**, **Choose where…** (zones over the active tile: left, right, above, below, as a tab; `Esc` cancels); then **Terminal in a worktree…** (git folders), one of the project's commands, **Edit commands…** |
+| **Layout** in the header (two terminals or more) | Rearrange the project's terminals: **Main + stack**, **Columns**, **Rows**, **Grid**, **Main on top** (in their order, tabs taken apart), **Even all sizes**, **Layout settings…** |
 | **Project** at the bottom of the rail | New empty project, opened and ready to be named |
 | Click a terminal | Give it the keyboard |
 | Drag the line between two terminals · **double-click** it | Resize them (the terminals follow, kept after a restart) · the same size for both |
-| A tab in a title bar | Show that terminal, with the keyboard |
+| A tab in a title bar | Show that terminal, with the keyboard (tabs that do not fit are behind **+N**) |
+| Drag a title bar or a tab onto another terminal | Near an edge: put it on that side, half of that tile (a preview shows where) · in the middle: swap the two. `Esc`, or a release outside the other tiles, cancels |
 | Right-click the title bar → **Move to** | Send the terminal to another project |
 | Cross on the title bar | Close the terminal after confirmation: the shell and **all** its processes; its room goes back to its neighbor |
 | Right-click the title bar | Rename, move to, **send a message** (the project's quick messages), close |
@@ -254,7 +258,7 @@ A mouse selection (in tmux) is copied to the system clipboard; `Ctrl+Shift+C` ne
 **Spaces**: each project has its own tiles. Only one is visible at a time; a terminal created
 while a project is open belongs to it. A project opens with its tiles as they were; the open project
 and every project's tiles are saved. The header above the tiles is all about it. In a narrow window its parts shrink in this order: the folder, the
-branch, the linked projects (into **+N**), the text of **Terminal**, then the name. A tmux session found without a card, or a terminal an older version kept outside
+branch, the linked projects (into **+N**), the text of **Layout**, then of **Terminal**, then the name. A tmux session found without a card, or a terminal an older version kept outside
 any project, goes to a project named **Recovered terminals**.
 
 **Tiles**: a split tree per project, each split side by side or stacked, with its share of the

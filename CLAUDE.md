@@ -69,7 +69,7 @@ Cargo workspace (`Cargo.toml`, edition 2024, resolver 3):
 
 - `crates/app/src/features/<name>/` - one folder per feature (`tiles` (the split tree of a project's
   terminals, pure, `tree.rs`; where each tile goes; `view.rs`: the lines between tiles), terminal_card
-  (draws each terminal in its tile), wires, projects, changes, filters, jump, notifications,
+  (draws each terminal in its tile, its tabs and the drags between tiles), wires, projects, changes, filters, jump, notifications,
   persistence, agent_link, updates, shortcuts, `settings` (the Settings window, `World::settings`),
   `spaces` (one open project; `rail.rs`: the rail that lists them all), `worktrees` (branch
   menu, create dialog, cleanup window, recipe trust), `tasks` (list, editor, task start), `queue`
@@ -302,6 +302,14 @@ cargo build --release --target x86_64-pc-windows-gnu -p tcanvas   # Windows cros
   follows its tile (`grid_for`), so tmux resizes with it. The lines between tiles are dragged
   (`Splitter::ratio_at`, never below the smallest tile while there is room) or double-clicked (even).
   Going to a terminal (`GoToCard`) opens its project and brings its tab to the front; nothing flies.
+- Rearranging (`terminal_card/arrange.rs`, pure parts in `tiles/drop.rs`, `tiles/ask.rs`): a title bar
+  or a tab dragged onto another tile docks at the closest edge or swaps in the middle
+  (`Event::ArrangeTiles`, applied by `tiles::handle`); Escape or a release outside the other tiles
+  cancels, and a double click on a title bar is left free. With "Choose each time" (and "Choose
+  where…"), `NewCard`/`NewCardAt` keep the terminal pending until a zone is picked
+  (`Event::NewCardSpot`); a task's terminal never asks. A tab added without going to it stays behind
+  the shown one (`tiles::keep_shown`). Tabs lay out left to right (`terminal_card/tabs.rs` `strip`:
+  words, then names, then "+N"), never over the close button.
 - The smallest tile is real columns and rows: at 14 points of Hack (8.4 × 16.3 points a cell), two
   tiles of 80 columns side by side need a room about 1730 points wide. Tests that need terminals side
   by side widen the window (`tiles_scene` in `tests/ui.rs`) or use the Grid placement; `add_card`
@@ -314,7 +322,7 @@ cargo build --release --target x86_64-pc-windows-gnu -p tcanvas   # Windows cros
   Ctrl+Shift+1 to 9 must not move. Below 1000 points of window width it shows collapsed without
   touching the saved choice (`World::rail_collapsed`).
 - One header, 52 points high, holds all that is about the open project: name and menu, branch
-  button, folder, links, new terminal (`App::header_ui` sets the order, `projects/header.rs` `fit`
+  button, folder, links, Layout (`tiles/menu.rs`), new terminal (`App::header_ui` sets the order, `projects/header.rs` `fit`
   shares the room: what shrinks first, and what never goes, is decided and tested there). Nothing is
   drawn over the tiles except toasts, and an empty project shows its two centered buttons. The branch button is there for any folder in git, and its blue dot says another worktree has
   something to review or to clean up.

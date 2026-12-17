@@ -1,10 +1,12 @@
 //! Terminal cards: PTY, rendering, keyboard/mouse; each drawn in its tile (`features::tiles`).
 
+mod arrange;
 mod clipboard;
 mod input;
 mod paste_image;
 mod pty;
 mod render;
+mod tabs;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -18,12 +20,13 @@ use alacritty_terminal::vte::ansi::Rgb;
 use egui::{Align2, Color32, CornerRadius, FontId, Id, Key, Modifiers, MouseWheelUnit, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 use protocol::{AgentCmd, AgentEvent, Problem, SESSION_PREFIX, TermStatus};
 
+use crate::features::settings::Placement;
+use crate::features::tiles::{Place, Spot};
 use crate::shell::event::{Event, Notice, SendOutcome, SendRefusal};
-use crate::shell::fonts;
 use crate::shell::i18n::t;
 use crate::shell::icons::{self, Icon};
 use crate::shell::theme;
-use crate::shell::widgets::{confirm, icon_button, status_mark, text_prompt};
+use crate::shell::widgets::{confirm, icon_button, text_prompt};
 use crate::shell::world::{Card, CardId, CardWorktree, World};
 pub use clipboard::{ClipboardSource, Fixed as FixedClipboard, FixedImage as FixedImageClipboard};
 use input::{ClipAction, MouseButton};
@@ -189,6 +192,8 @@ pub struct TerminalCards {
     written: Vec<(CardId, Vec<u8>)>,
     /// Where pasted images are saved (their path is pasted into the terminal).
     paste_dir: std::path::PathBuf,
+    /// A terminal dragged to another tile, a new one waiting for its place.
+    arrange: arrange::Arrange,
 }
 
 impl TerminalCards {
@@ -222,6 +227,7 @@ impl TerminalCards {
             },
             written: Vec::new(),
             paste_dir: paste_image::default_dir(),
+            arrange: arrange::Arrange::default(),
         }
     }
 
@@ -498,7 +504,17 @@ impl TerminalCards {
     }
 
     pub fn has_dialog(&self) -> bool {
-        self.rename.is_some() || self.confirm_close.is_some()
+        self.rename.is_some() || self.confirm_close.is_some() || self.arrange.busy()
+    }
+
+    /// A new terminal waits for the user to choose where it goes (`Place::Ask`).
+    pub fn asking_place(&self) -> bool {
+        self.arrange.pending.is_some()
+    }
+
+    /// A terminal is being dragged to another tile.
+    pub fn dragging_tile(&self) -> Option<&str> {
+        self.arrange.drag.as_ref().map(|d| d.card.as_str())
     }
 
     /// Removes everything keyboard-related from `events` and sends it to the focused terminal.
@@ -784,6 +800,7 @@ impl TerminalCards {
             let scale = text_scale(&tiles, &tile.card);
             self.card_ui(ui, world, i, &tile, scale, dim, events);
         }
+        self.arrange.ui(ui, world, events);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -802,7 +819,14 @@ impl TerminalCards {
         let body = Rect::from_min_max(pos2(screen.min.x, title_rect.max.y), screen.max);
 
         let eid = Id::unique(("card", &id));
-        let title_r = ui.interact(title_rect, eid.with("title"), Sense::click());
+        // Dragged, the title bar moves the terminal to another tile (`arrange`); a double click is
+        // left free.
+        let title_r = ui.interact(title_rect, eid.with("title"), Sense::click_and_drag());
+        if title_r.drag_started()
+            && let Some(project) = world.cards[i].project.clone()
+        {
+            self.arrange.drag = Some(arrange::TileDrag { card: id.clone(), project });
+        }
         // Close button, above the title bar (registered after: it wins the click).
         let close_rect = Rect::from_min_size(pos2(title_rect.max.x - title_rect.height(), title_rect.min.y), Vec2::splat(title_rect.height()));
         let close_r = ui.interact(close_rect, eid.with("close"), Sense::click()).on_hover_text(t().close_terminal_hint);
@@ -838,49 +862,8 @@ impl TerminalCards {
 
         let card = &world.cards[i];
         let status = card.status();
-        let title_font = FontId::new(14.0, fonts::strong());
         let title_painter = painter.with_clip_rect(title_rect);
         let dot = pos2(title_rect.min.x + 14.0, title_rect.center().y);
-        // The tabs of the tile, in their order: the one shown with its status, the others named, a
-        // click away.
-        let mut label_rect = Rect::from_min_size(pos2(title_rect.min.x, dot.y), Vec2::ZERO);
-        for tab in tabs {
-            let at = if tab == &id { dot.x } else { label_rect.max.x + 18.0 };
-            let mark = pos2(at.max(dot.x), dot.y);
-            if tab != &id {
-                let Some(other) = world.card(tab) else { continue };
-                status_mark(&title_painter, mark, 8.0, other.status());
-                let name = world.told_apart(other);
-                let r = title_painter.text(pos2(mark.x + 11.0, dot.y), Align2::LEFT_CENTER, &name, FontId::proportional(13.0), theme::TEXT_DIM);
-                let hit = Rect::from_min_max(pos2(mark.x - 8.0, title_rect.min.y), pos2(r.max.x + 6.0, title_rect.max.y));
-                let resp = ui.interact(hit, eid.with(("tab", tab)), Sense::click()).on_hover_text(t().show_tab_hint);
-                let a11y = (t().tab_a11y)(&name);
-                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Tab, true, &a11y));
-                if resp.clicked() {
-                    events.push(Event::GoToCard(tab.clone()));
-                }
-                label_rect = label_rect.union(r);
-                continue;
-            }
-            status_mark(&title_painter, mark, 9.0, status);
-            let start = mark.x - 8.0;
-            label_rect = label_rect.union(title_painter.text(pos2(mark.x + 12.0, dot.y), Align2::LEFT_CENTER, card.title(), title_font.clone(), theme::TEXT));
-            if let Some(s) = status {
-                // In its color when it calls for something, dim otherwise.
-                let (color, family) = match s {
-                    TermStatus::WaitingInput => (theme::WAITING, fonts::strong()),
-                    TermStatus::Exited(_) | TermStatus::Dead => (theme::FAILED, fonts::strong()),
-                    TermStatus::Idle | TermStatus::Running => (theme::TEXT_DIM, egui::FontFamily::Proportional),
-                };
-                let at = pos2(label_rect.max.x + 9.0, dot.y);
-                label_rect = label_rect.union(title_painter.text(at, Align2::LEFT_CENTER, t().status(s), FontId::new(13.0, family), color));
-            }
-            if tabs.len() > 1 {
-                // The tab shown, underlined.
-                let line = Rect::from_min_max(pos2(start, title_rect.max.y - 2.0), pos2(label_rect.max.x + 6.0, title_rect.max.y));
-                title_painter.rect_filled(line, CornerRadius::ZERO, theme::FOCUS);
-            }
-        }
         let hot = close_r.hovered();
         if hot {
             let r = CornerRadius { sw: 0, se: 0, nw: 0, ..top_radius };
@@ -889,6 +872,15 @@ impl TerminalCards {
         let icon = Rect::from_center_size(close_rect.center(), Vec2::splat(16.0));
         icons::paint(&title_painter, icon, Icon::Close, if hot { theme::ON_ACCENT } else { theme::TEXT_DIM });
         let right = close_rect.min.x - 6.0;
+        // The tabs of the tile, left to right, before anything else on the bar.
+        let strip = tabs::tabs_ui(ui, world, &id, tabs, title_rect, right, events);
+        if let Some(card) = strip.drag
+            && let Some(project) = world.cards[i].project.clone()
+        {
+            self.arrange.drag = Some(arrange::TileDrag { card, project });
+        }
+        let label_rect = Rect::from_min_max(pos2(title_rect.min.x, dot.y), pos2(strip.end, dot.y));
+        let card = &world.cards[i];
         let prompt = header_prompt(card);
         let cwd = card.current_cwd().map(|cwd| title_painter.layout_no_wrap(cwd.to_string(), FontId::proportional(11.0), theme::TEXT_DIM));
         // Branch badge: the git worktree the card's folder is in.
@@ -1171,30 +1163,52 @@ impl TerminalCards {
     }
 
     /// A new terminal (`id`: chosen by the caller, else a new one), in `project` (else the open
-    /// space), in `cwd` (else the group's folder), running `start` once. Its tile is placed by the
-    /// placement setting (`World::add_card`).
-    fn new_card(&mut self, world: &mut World, id: Option<CardId>, project: Option<&str>, cwd: Option<String>, start: Option<Start>, out: &mut Vec<Event>) {
+    /// space), in `cwd` (else the group's folder), running `start` once. Its tile is placed as
+    /// `place` says: by the placement setting (`World::add_card`), at a spot, or, for `Place::Ask` in
+    /// a project that has tiles, once the user chose one (`Event::NewCardSpot`).
+    #[allow(clippy::too_many_arguments)]
+    fn new_card(&mut self, world: &mut World, id: Option<CardId>, project: Option<&str>, cwd: Option<String>, start: Option<Start>, place: Place, out: &mut Vec<Event>) {
         // With no project given, the terminal is born in the open space; without any project, in
         // a new one.
         let known = project.and_then(|p| world.project(p)).or_else(|| world.open_group()).or(world.projects.first()).map(|p| p.id.clone());
         let project = known.unwrap_or_else(|| world.new_project((t().default_project_name)(1)));
         let p = world.project(&project).expect("known or just created");
         let cwd = cwd.or_else(|| p.cwd.clone());
+        if place == Place::Ask && !p.tiles.is_empty() {
+            let target = world.focused_in(&project).or_else(|| p.tiles.cards().pop());
+            self.arrange.pending = Some(arrange::Pending { project, cwd, start, target });
+            return;
+        }
+        let spot = match place {
+            Place::At(spot) => Some((spot, world.focused_in(&project))),
+            Place::Setting | Place::Ask => None,
+        };
+        self.create_card(world, id, project, cwd, start, spot, out);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_card(&mut self, world: &mut World, id: Option<CardId>, project: String, cwd: Option<String>, start: Option<Start>, spot: Option<(Spot, Option<CardId>)>, out: &mut Vec<Event>) {
         let mut card = match id {
             Some(id) => Card::with_id(id, cwd),
             None => Card::new(cwd),
         };
-        card.project = Some(project);
+        card.project = Some(project.clone());
         let id = card.id.clone();
         if let Some(start) = start {
             self.commands.insert(id.clone(), CommandRun::Pending(start));
         }
-        world.add_card(card);
+        let before = world.project(&project).map(|p| crate::features::tiles::shown(&p.tiles)).unwrap_or_default();
+        match spot {
+            Some((spot, target)) => world.add_card_at(card, spot, target.as_deref()),
+            None => world.add_card(card),
+        }
         // Go to the new terminal, ready to type in. Not while a reply is being written, next to the
         // screen it answers: this terminal opened by itself (its worktree is ready), or `App::frame`
-        // would have closed the reply.
+        // would have closed the reply. Then a tab it became stays behind the one shown.
         if world.replying_to.is_none() {
             out.push(Event::GoToCard(id));
+        } else if let Some(tiles) = world.tiles_mut(&project) {
+            crate::features::tiles::keep_shown(tiles, &before);
         }
     }
 
@@ -1202,13 +1216,25 @@ impl TerminalCards {
         match ev {
             Event::NewCard { project, command, setup, cwd } => {
                 let start = Start::new(setup.as_deref(), command.as_deref());
-                self.new_card(world, None, project.as_deref(), cwd.clone(), start, out);
+                let place = if world.settings.placement == Placement::Ask { Place::Ask } else { Place::Setting };
+                self.new_card(world, None, project.as_deref(), cwd.clone(), start, place, out);
+            }
+            Event::NewCardAt(place) => self.new_card(world, None, None, None, None, *place, out),
+            Event::NewCardSpot(spot) => {
+                let Some(pending) = self.arrange.pending.take() else { return };
+                if let Some(spot) = spot
+                    && world.project(&pending.project).is_some()
+                {
+                    let target = pending.target.filter(|t| world.card(t).is_some());
+                    self.create_card(world, None, pending.project, pending.cwd, pending.start, Some((*spot, target)), out);
+                }
             }
             Event::NewTaskCard(card) => {
                 // Never a second card for the same id (an event handled twice).
                 if world.card(&card.card).is_none() {
                     let start = Start::for_task(card.setup.as_deref(), &card.command, card.task.clone());
-                    self.new_card(world, Some(card.card.clone()), Some(&card.project), Some(card.cwd.clone()), start, out);
+                    // Opened by itself: placed by the setting, never by asking.
+                    self.new_card(world, Some(card.card.clone()), Some(&card.project), Some(card.cwd.clone()), start, Place::Setting, out);
                 }
             }
             // A reply keeps the keyboard until the user leaves its field.

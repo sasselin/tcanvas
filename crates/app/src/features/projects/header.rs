@@ -8,6 +8,8 @@ use egui::text_selection::CCursorRange;
 use egui::{CornerRadius, FontId, Frame, Id, Key, Margin, Panel, Popup, Rect, RichText, Sense, Stroke, StrokeKind, TextEdit, Ui, pos2, vec2};
 
 use super::{Editing, Projects, menu_name};
+use crate::features::settings::Placement;
+use crate::features::tiles::{Place, Side, Spot};
 use crate::shell::event::Event;
 use crate::shell::fonts;
 use crate::shell::i18n::t;
@@ -61,6 +63,8 @@ pub struct Wanted {
     pub folder: f32,
     /// The text of the new terminal button.
     pub terminal: f32,
+    /// The Layout button with its word, and with its icon alone (`[0, 0]`: none).
+    pub layout: [f32; 2],
 }
 
 /// What each part gets.
@@ -76,20 +80,33 @@ pub struct Fit {
     /// Linked projects shown, before their "+N".
     pub chips: usize,
     pub terminal_text: bool,
+    pub layout_text: bool,
+    /// The Layout button is there at all.
+    pub layout: bool,
 }
 
 /// Shares `room` between the parts. In order, until it all fits: the folder shrinks, then keeps
-/// only its icon; the branch name shrinks; the linked projects go to their "+N", the last first;
+/// only its icon; the branch name shrinks; "Layout" keeps only its icon; the linked projects go to their "+N", the last first;
 /// "Terminal" keeps only its plus; "and 2 more" goes; the project's name shrinks; the branch keeps
-/// only its icon; the folder goes; the project's name shrinks to a few letters. `split(room)`: how
+/// only its icon; the folder goes; the project's name shrinks to a few letters; the Layout button goes. `split(room)`: how
 /// many linked projects show as chips in that room; `links(n)`: the width they take then.
 pub fn fit(room: f32, w: &Wanted, split: impl Fn(f32) -> usize, links: impl Fn(usize) -> f32) -> Fit {
     let chips = split(f32::INFINITY);
-    let mut f = Fit { name: w.name, alone: false, branch: w.branch.map_or(0.0, |b| b[0]), others: w.branch.is_some_and(|b| b[1] > 0.0), folder: Some(w.folder), chips, terminal_text: true };
+    let mut f = Fit {
+        name: w.name,
+        alone: false,
+        branch: w.branch.map_or(0.0, |b| b[0]),
+        others: w.branch.is_some_and(|b| b[1] > 0.0),
+        folder: Some(w.folder),
+        chips,
+        terminal_text: true,
+        layout_text: true,
+        layout: true,
+    };
     let over = |f: &Fit| {
         let branch = w.branch.map_or(0.0, |b| f.branch + if f.others { b[1] } else { 0.0 } + b[2] + GAP);
         let folder = f.folder.map_or(0.0, |text| folder_width(text) + GAP);
-        f.name + MENU_GAP + MORE_W + GAP + branch + folder + links(f.chips) + GAP + terminal_width(w.terminal, f.terminal_text, true) - room
+        f.name + MENU_GAP + MORE_W + GAP + branch + folder + links(f.chips) + GAP + layout_width(w, f.layout.then_some(f.layout_text)) + terminal_width(w.terminal, f.terminal_text, true) - room
     };
     // What a width becomes when it gives way, down to `min`.
     let give = |width: f32, over: f32, min: f32| if over > 0.0 { (width - over).max(min).min(width) } else { width };
@@ -100,6 +117,7 @@ pub fn fit(room: f32, w: &Wanted, split: impl Fn(f32) -> usize, links: impl Fn(u
         f.folder = Some(0.0);
     }
     f.branch = give(f.branch, over(&f), BRANCH_MIN);
+    f.layout_text = over(&f) <= 0.0;
     if over(&f) > 0.0 {
         f.chips = split(links(f.chips) - over(&f));
     }
@@ -113,6 +131,8 @@ pub fn fit(room: f32, w: &Wanted, split: impl Fn(f32) -> usize, links: impl Fn(u
         f.folder = None;
     }
     f.name = give(f.name, over(&f), min_name);
+    // Last, the Layout button goes (the terminals keep their layout, and their title bars move them).
+    f.layout = f.layout && over(&f) <= 0.0;
     // A part that went as a whole may leave more than was missing: the branch, then the folder, take
     // it back.
     if let Some(b) = w.branch.filter(|_| f.branch > 0.0) {
@@ -124,9 +144,19 @@ pub fn fit(room: f32, w: &Wanted, split: impl Fn(f32) -> usize, links: impl Fn(u
     }
     if w.typing && over(&f) > 0.0 {
         f.alone = true;
-        f.name = w.name.min(room - GAP - terminal_width(w.terminal, f.terminal_text, true));
+        f.name = w.name.min(room - GAP - layout_width(w, f.layout.then_some(f.layout_text)) - terminal_width(w.terminal, f.terminal_text, true));
     }
     f
+}
+
+/// The Layout button (with its word or not; `None`: gone) and the gap after it.
+fn layout_width(w: &Wanted, text: Option<bool>) -> f32 {
+    let width = match text {
+        Some(true) => w.layout[0],
+        Some(false) => w.layout[1],
+        None => 0.0,
+    };
+    if width > 0.0 { width + GAP } else { 0.0 }
 }
 
 fn folder_width(text: f32) -> f32 {
@@ -172,6 +202,7 @@ impl Projects {
             branch: None,
             folder: (widgets::text_width(ui, folder_text(p), &font()).ceil() + 1.0).min(FOLDER_MAX),
             terminal: widgets::text_width(ui, t().new_terminal_button, &terminal_font()).ceil(),
+            layout: crate::features::tiles::menu::widths(ui),
         }
     }
 
@@ -257,7 +288,8 @@ impl Projects {
     }
 
     /// The new terminal button, at the right end of `ui`, and its menu when a project is open.
-    pub fn terminal_button(&mut self, ui: &mut Ui, world: &World, show_text: bool, events: &mut Vec<Event>) {
+    /// Returns where it is.
+    pub fn terminal_button(&mut self, ui: &mut Ui, world: &World, show_text: bool, events: &mut Vec<Event>) -> Rect {
         let project = world.open_group();
         let text = widgets::text_width(ui, t().new_terminal_button, &terminal_font()).ceil();
         let size = vec2(terminal_width(text, show_text, project.is_some()), CONTROL_H);
@@ -290,17 +322,39 @@ impl Projects {
             add.surrender_focus();
             events.push(Event::NewCard { project: None, command: None, setup: None, cwd: None });
         }
-        let Some(p) = project else { return };
+        let Some(p) = project else { return rect };
         let more = widgets::named(ui.interact(arrow, Id::unique(("new-terminal-menu", &p.id)), Sense::click()), &(t().new_terminal_menu_a11y)(&p.name));
         part(ui, &more, arrow, CornerRadius { nw: 0, sw: 0, ne: r, se: r });
         widgets::icon_at(ui, arrow.center().x - MENU_ICON / 2.0, arrow.center().y, MENU_ICON, Icon::Down, theme::ON_ACCENT);
         let more = more.on_hover_text(t().new_terminal_menu_hint);
         widgets::menu(&more, TERMINAL_MENU_W, true, |ui| self.terminal_menu(ui, world, p, events));
+        rect
     }
 
     /// The other ways to open a terminal: in a new worktree when the group's folder is in a git
     /// repository, or running one of the group's command templates; then their editor.
     fn terminal_menu(&mut self, ui: &mut Ui, world: &World, p: &Project, events: &mut Vec<Event>) {
+        // A plain terminal placed as said, this time only.
+        widgets::menu_title(ui, t().new_terminal_once, 7.0, 3.0);
+        let spots = [
+            (t().split_right_menu, Place::At(Spot::Beside(Side::Right))),
+            (t().split_down_menu, Place::At(Spot::Beside(Side::Bottom))),
+            (t().new_tab_menu, Place::At(Spot::Tab)),
+            (t().choose_where_menu, Place::Ask),
+        ];
+        for (text, place) in spots {
+            if widgets::menu_row(ui, None, text).clicked() {
+                events.push(Event::NewCardAt(place));
+                ui.close();
+            }
+        }
+        let how = match world.settings.placement {
+            Placement::Split => t().placement_split_short,
+            Placement::Grid => t().placement_grid_short,
+            Placement::Ask => t().placement_ask_short,
+        };
+        widgets::menu_title(ui, &(t().placement_default)(how), 3.0, 5.0);
+        widgets::menu_rule(ui);
         if world.git_groups.contains(&p.id) && widgets::menu_row(ui, Some(Icon::Branch), t().terminal_in_worktree).on_hover_text(t().new_worktree_hint).clicked() {
             events.push(Event::NewWorktree(p.id.clone()));
             ui.close();
@@ -338,7 +392,7 @@ mod tests {
     use super::*;
 
     fn wanted() -> Wanted {
-        Wanted { name: 300.0, typing: false, branch: Some([240.0, 90.0, 62.0]), folder: 250.0, terminal: 56.0 }
+        Wanted { name: 300.0, typing: false, branch: Some([240.0, 90.0, 62.0]), folder: 250.0, terminal: 56.0, layout: [92.0, 38.0] }
     }
 
     const LINKS: [f32; 3] = [66.0, 180.0, 320.0];
@@ -354,26 +408,37 @@ mod tests {
     /// The room the parts take.
     fn used(w: &Wanted, f: &Fit) -> f32 {
         let branch = w.branch.map_or(0.0, |b| f.branch + if f.others { b[1] } else { 0.0 } + b[2] + GAP);
-        f.name + MENU_GAP + MORE_W + GAP + branch + f.folder.map_or(0.0, |t| folder_width(t) + GAP) + links(f.chips) + GAP + terminal_width(w.terminal, f.terminal_text, true)
+        f.name
+            + MENU_GAP
+            + MORE_W
+            + GAP
+            + branch
+            + f.folder.map_or(0.0, |t| folder_width(t) + GAP)
+            + links(f.chips)
+            + GAP
+            + layout_width(w, f.layout.then_some(f.layout_text))
+            + terminal_width(w.terminal, f.terminal_text, true)
     }
 
     #[test]
     fn the_parts_give_way_in_order_and_always_fit() {
         let w = wanted();
         let full = fit(5000.0, &w, split, links);
-        assert_eq!(full, Fit { name: 300.0, alone: false, branch: 240.0, others: true, folder: Some(250.0), chips: 2, terminal_text: true });
+        assert_eq!(full, Fit { name: 300.0, alone: false, branch: 240.0, others: true, folder: Some(250.0), chips: 2, terminal_text: true, layout_text: true, layout: true });
         let mut last = full.clone();
         let mut gone: Vec<&str> = Vec::new();
-        for room in (310..5000).rev() {
+        for room in (300..5000).rev() {
             let f = fit(room as f32, &w, split, links);
             assert!(used(&w, &f) <= room as f32 + 0.01, "{room}: {f:?}");
             for (what, hit) in [
                 ("folder", f.folder < last.folder && last.folder == full.folder),
                 ("branch", f.branch < last.branch && last.branch == full.branch),
                 ("links", f.chips < last.chips && last.chips == full.chips),
+                ("layout", f.layout_text != last.layout_text),
                 ("terminal", f.terminal_text != last.terminal_text),
                 ("others", f.others != last.others),
                 ("name", f.name < last.name && last.name == full.name),
+                ("layout button", !f.layout),
             ] {
                 if hit && !gone.contains(&what) {
                     gone.push(what);
@@ -381,7 +446,7 @@ mod tests {
             }
             last = f;
         }
-        assert_eq!(gone, ["folder", "branch", "links", "terminal", "others", "name"]);
+        assert_eq!(gone, ["folder", "branch", "layout", "links", "terminal", "others", "name", "layout button"]);
         assert!(last.name >= NAME_MIN && last.chips == 0, "{last:?}");
     }
 

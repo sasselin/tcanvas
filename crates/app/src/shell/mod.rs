@@ -320,7 +320,7 @@ impl App {
         self.settings.ui(&ctx, &self.world, &mut events);
         // A terminal asked for by hand gets the keyboard, even from a reply (its draft is kept); those
         // that open by themselves (a worktree or a task ready) come from `dispatch`, or as tasks.
-        if events.iter().any(|ev| matches!(ev, Event::NewCard { .. })) {
+        if events.iter().any(|ev| matches!(ev, Event::NewCard { .. } | Event::NewCardAt(_))) {
             self.queue.replies.close();
             (self.world.replying_to, self.world.reply_typing) = (None, false);
         }
@@ -429,7 +429,10 @@ impl App {
                 }
                 ui.scope(|ui| wires.header_ui(ui, world, fit.chips, events));
             });
-            projects.terminal_button(ui, world, fit.terminal_text, events);
+            let terminal = projects.terminal_button(ui, world, fit.terminal_text, events);
+            if fit.layout {
+                tiles::menu::layout_button(ui, p, terminal.min.x - header::GAP, fit.layout_text, events);
+            }
         });
     }
 
@@ -509,6 +512,7 @@ impl App {
             self.updates.handle(&ev);
             self.shortcuts_help.handle(&ev);
             self.settings.handle(&ev, w);
+            tiles::handle(&ev, w);
             queue.extend(out);
         }
         // Whatever happened, each project's tiles hold exactly its terminals.

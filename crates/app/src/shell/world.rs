@@ -414,6 +414,22 @@ impl World {
         self.touch();
     }
 
+    /// Adds a card in its project at `spot` of the tile of `target` (else the last one), as the user
+    /// said: the placement setting is not asked.
+    pub fn add_card_at(&mut self, card: Card, spot: tiles::Spot, target: Option<&str>) {
+        let (id, project, keep) = (card.id.clone(), card.project.clone(), self.settings.keep);
+        self.cards.push(card);
+        if let Some(p) = project.and_then(|project| self.projects.iter_mut().find(|p| p.id == project)) {
+            tiles::put(&mut p.tiles, &id, target, spot, keep);
+        }
+        self.touch();
+    }
+
+    /// The focused terminal, when it is in `project`: the tile a new terminal goes next to.
+    pub fn focused_in(&self, project: &str) -> Option<CardId> {
+        self.focused.clone().filter(|f| self.card(f).is_some_and(|c| c.project.as_deref() == Some(project)))
+    }
+
     /// Removes a card and its tile: its tile's room goes to its neighbor (in Grid mode, the grid
     /// is rebuilt).
     pub fn remove_card(&mut self, id: &str) {
@@ -453,7 +469,7 @@ impl World {
     /// when that one is in the same project (else the last tile). Nothing when it is already there.
     fn place_tile(&mut self, id: &str) {
         let Some(project) = self.card(id).and_then(|c| c.project.clone()) else { return };
-        let target = self.focused.clone().filter(|f| f != id && self.card(f).is_some_and(|c| c.project.as_deref() == Some(project.as_str())));
+        let target = self.focused_in(&project).filter(|f| f != id);
         let (room, rule, placement) = (self.tiles_room(), self.split_rule(), self.settings.placement);
         if let Some(p) = self.projects.iter_mut().find(|p| p.id == project) {
             tiles::place(&mut p.tiles, id, target.as_deref(), room, rule, placement);
