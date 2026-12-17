@@ -2,6 +2,8 @@
 # Regenerates the README screenshots (docs/screenshots/*.png) from crates/app/tests/screenshots.rs:
 # the real app rendered headless with wgpu, fed with canned terminal output and agent events.
 # Run it after any change that alters what the UI looks like, then commit the PNGs.
+# `./scripts/screenshots.sh mockup` renders only mockup-*.png, the app with the content of the
+# interface's mockups, to compare them side by side (ignored by git).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

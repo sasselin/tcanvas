@@ -16,8 +16,9 @@ use protocol::{
 use tcanvas::features::agent_link::AgentMode;
 use tcanvas::features::terminal_card::Launcher;
 use tcanvas::shell::event::Event;
+use tcanvas::shell::fonts;
 use tcanvas::shell::i18n::{self, Lang};
-use tcanvas::shell::world::{Card, Project, unix_now};
+use tcanvas::shell::world::{Card, PROJECT_COLORS, Project, unix_now};
 use tcanvas::{App, Config};
 
 /// Window size (points) and scale: 2100 pixels wide images.
@@ -283,7 +284,8 @@ fn harness_sized(name: &str, size: Vec2, pixels_per_point: f32) -> Harness<'stat
 fn add_windows_symbols(ctx: &egui::Context) {
     const SEGOE_SYMBOL: &str = "/mnt/c/Windows/Fonts/seguisym.ttf";
     let bytes = std::fs::read(SEGOE_SYMBOL).unwrap_or_else(|e| panic!("{SEGOE_SYMBOL}: {e} (run the screenshots from WSL)"));
-    let families = [egui::FontFamily::Monospace, egui::FontFamily::Proportional].map(|family| egui::epaint::text::InsertFontFamily { family, priority: egui::epaint::text::FontPriority::Lowest });
+    let families = [egui::FontFamily::Monospace, egui::FontFamily::Proportional, fonts::strong()]
+        .map(|family| egui::epaint::text::InsertFontFamily { family, priority: egui::epaint::text::FontPriority::Lowest });
     ctx.add_font(egui::epaint::text::FontInsert::new("segoe-ui-symbol", egui::FontData::from_owned(bytes), families.to_vec()));
 }
 
@@ -378,11 +380,11 @@ fn api_changes() -> ChangeSet {
 /// Claude Code session. The shop's API is wired to its front end and to the infra; a new group
 /// has no folder yet.
 fn demo_canvas(h: &mut Harness<'_, App>) {
-    let api = add_project(h, "shop-api", [94, 129, 244], pos2(0.0, 0.0));
-    let web = add_project(h, "shop-web", [72, 187, 120], pos2(1420.0, 0.0));
-    let blog = add_project(h, "blog", [200, 90, 160], pos2(0.0, 780.0));
-    let ml = add_project(h, "churn-model", [70, 160, 200], pos2(1420.0, 780.0));
-    let infra = add_project(h, "infra", [230, 150, 60], pos2(0.0, 1360.0));
+    let api = add_project(h, "shop-api", PROJECT_COLORS[0], pos2(0.0, 0.0));
+    let web = add_project(h, "shop-web", PROJECT_COLORS[1], pos2(1420.0, 0.0));
+    let blog = add_project(h, "blog", PROJECT_COLORS[3], pos2(0.0, 780.0));
+    let ml = add_project(h, "churn-model", PROJECT_COLORS[6], pos2(1420.0, 780.0));
+    let infra = add_project(h, "infra", PROJECT_COLORS[2], pos2(0.0, 1360.0));
     let claude = vec2(640.0, 470.0);
     let terms = [
         Term { name: "claude", project: Some(&api), at: pos2(0.0, 0.0), size: claude, command: Some("claude"), status: TermStatus::WaitingInput, output: claude_api() },
@@ -408,7 +410,7 @@ fn demo_canvas(h: &mut Harness<'_, App>) {
     h.state_mut().world.projects.push(Project {
         id: "p-mobile-app".into(),
         name: "mobile-app".into(),
-        color: [130, 110, 220],
+        color: PROJECT_COLORS[4],
         rect,
         cwd: None,
         templates: Vec::new(),
@@ -580,11 +582,9 @@ fn review() {
     save(&mut h, "review");
 }
 
-/// The shop API's task list: something to review, one in progress, a few to do (one waiting for
-/// another), ideas in the inbox, and what is already done.
-fn api_tasks() -> TaskList {
+fn task(id: &str, reference: &str, title: &str, status: TaskStatus, priority: Priority) -> Task {
     let now = unix_now();
-    let task = |id: &str, reference: &str, title: &str, status: TaskStatus, priority: Priority| Task {
+    Task {
         id: id.into(),
         reference: reference.into(),
         title: title.into(),
@@ -602,8 +602,13 @@ fn api_tasks() -> TaskList {
         branch: None,
         session: None,
         extra: Extra::new(),
-    };
-    let note = |text: &str, author| TaskNote::new(text, now - 1_800, author);
+    }
+}
+
+/// The shop API's task list: something to review, one in progress, a few to do (one waiting for
+/// another), ideas in the inbox, and what is already done.
+fn api_tasks() -> TaskList {
+    let note = |text: &str, author| TaskNote::new(text, unix_now() - 1_800, author);
     let mut limit = task("rl", "q7m", "Rate limit the login route", TaskStatus::Review, Priority::High);
     limit.notes = vec![note("10 per minute per IP, 429 with Retry-After", Author::Agent), note("check the proxy forwards the client IP", Author::User)];
     let mut refresh = task("rt", "h4c", "Refresh tokens", TaskStatus::Active, Priority::Medium);
@@ -1196,4 +1201,192 @@ fn claude_boxes_are_aligned() {
             assert_eq!(visible_len(line), CLAUDE_W, "{line:?}");
         }
     }
+}
+
+// --- The target of the new interface ---------------------------------------------------------
+
+/// The window of the mockups the interface is built after (issue #79), one pixel per point.
+const MOCKUP_SIZE: Vec2 = vec2(1440.0, 900.0);
+
+/// The projects of the mockups, in their order, with the index of their color.
+const MOCKUP_PROJECTS: [(&str, usize); 18] = [
+    ("api", 0),
+    ("web", 1),
+    ("blog", 3),
+    ("infra", 2),
+    ("mobile-app", 4),
+    ("churn-model", 6),
+    ("docs", 7),
+    ("payments", 5),
+    ("search", 1),
+    ("mailer", 3),
+    ("design-system", 6),
+    ("data-pipeline", 4),
+    ("admin", 7),
+    ("status-page", 2),
+    ("cli", 0),
+    ("load-tests", 5),
+    ("landing-page", 1),
+    ("old-site", 3),
+];
+
+const MOCKUP_DIFF: &str = r#"diff --git a/src/routes/auth.rs b/src/routes/auth.rs
+index 5b1f0c2..9ae3d47 100644
+--- a/src/routes/auth.rs
++++ b/src/routes/auth.rs
+@@ -12,7 +12,9 @@ use crate::middleware::RateLimit;
+ pub fn router(state: AppState) -> Router {
++    let limit = RateLimit::per_minute(10);
+     Router::new()
+         .route("/health", get(health))
+-        .route("/login", post(login))
++        .route("/login", post(login).layer(limit))
+         .route("/logout", post(logout))
+-        .with_state(state)
++        .with_state(state.clone())
++        .layer(TraceLayer::new_for_http())
+ }
+@@ -41,6 +45,8 @@ async fn login(State(state): State<AppState>, Json(form): Json<LoginForm>)
+     let user = state.users.by_email(&form.email).await?;
+     if !verify(&form.password, &user.hash) {
++        state.attempts.record_failure(&form.email).await;
++        tracing::warn!(email = %form.email, "failed login");
+         return Err(AuthError::BadCredentials);
+     }
+     let session = state.sessions.create(user.id).await?;
+     Ok(Json(session))
+"#;
+
+fn mockup_claude() -> String {
+    let mut v = vec![user("add rate limiting to the login route"), String::new()];
+    v.extend([say("I'll add a per-IP limiter and put it in front of /login."), String::new()]);
+    v.extend(tool("Read", "src/routes/auth.rs", "Read 84 lines"));
+    v.extend(tool("Write", "src/middleware/rate_limit.rs", "Wrote 48 lines"));
+    v.extend(tool("Update", "src/routes/auth.rs", "Updated with 2 additions and 1 removal"));
+    v.extend(["", "The limiter allows 10 requests a minute per address.", "Should failed logins count double?", "", "❯ "].map(String::from));
+    screen(v)
+}
+
+/// What the mockups show: 18 projects, the open one with three terminals (Claude Code waits in the
+/// first, focused), two linked projects and two other worktrees; terminals waiting, at work or
+/// failed in five other projects; a task to review and two ready ones.
+fn mockup_canvas(name: &str) -> Harness<'static, App> {
+    let mut h = harness_sized(name, MOCKUP_SIZE, 1.0);
+    h.state_mut().version = "0.1.10";
+    for (name, color) in MOCKUP_PROJECTS {
+        add_project(&mut h, name, PROJECT_COLORS[color], Pos2::ZERO);
+    }
+    let prompt = format!("{BLUE}~/api{RESET} {MAGENTA}main{RESET} {GREEN}${RESET} ");
+    let tests = format!(
+        "{prompt}cargo test\r\n{GREEN}   Compiling api v0.4.0{RESET}\r\n{GREEN}    Finished `test` profile in 6.12s{RESET}\r\n\r\nrunning 42 tests\r\ntest auth::login_ok ... ok\r\ntest auth::bad_password ... ok\r\ntest result: ok. 42 passed; 0 failed\r\n\r\n{prompt}"
+    );
+    let server = format!("{prompt}cargo run\r\nlistening on 0.0.0.0:8080\r\n{GREEN}200 GET /health 1ms{RESET}\r\n{GREEN}200 POST /login 12ms{RESET}\r\n");
+    let elsewhere = |name, project, status| Term { name, project: Some(project), at: Pos2::ZERO, size: vec2(600.0, 400.0), command: Some("claude"), status, output: String::new() };
+    let terms = [
+        Term { name: "claude", project: Some("p-api"), at: pos2(0.0, 0.0), size: vec2(612.0, 582.0), command: Some("claude"), status: TermStatus::WaitingInput, output: mockup_claude() },
+        Term { name: "tests", project: Some("p-api"), at: pos2(636.0, 0.0), size: vec2(460.0, 285.0), command: None, status: TermStatus::Idle, output: tests },
+        Term { name: "server", project: Some("p-api"), at: pos2(636.0, 297.0), size: vec2(460.0, 285.0), command: None, status: TermStatus::Idle, output: server },
+        elsewhere("claude", "p-infra", TermStatus::WaitingInput),
+        elsewhere("claude", "p-mobile-app", TermStatus::WaitingInput),
+        elsewhere("claude", "p-web", TermStatus::Running),
+        Term { command: None, ..elsewhere("build", "p-churn-model", TermStatus::Exited(1)) },
+    ];
+    for (i, t) in terms.into_iter().enumerate() {
+        add_card(&mut h, &format!("m{i}"), t);
+    }
+    h.state_mut().world.card_mut("m6").expect("the failed build").attention = true;
+
+    let board = |project: &str, tasks| {
+        let list = TaskList { tasks, ..TaskList::empty(&format!("/home/me/code/{project}")) };
+        Event::Agent(AgentEvent::Tasks(Box::new(TaskBoard { key: format!("p-{project}"), list: Some(list), read_only: false, problem: None, found: vec![] })))
+    };
+    let hello = AgentEvent::Hello {
+        version: "0.1.10".into(),
+        hooks: protocol::Hooks::Installed,
+        send_text: true,
+        tasks: true,
+        task_hooks: None,
+        task_links: true,
+        worktree_refresh: true,
+        review: true,
+        merge: true,
+        shell: None,
+    };
+    let inbox = |n: &str, title: &str| task(n, n, title, TaskStatus::Inbox, Priority::None);
+    let todo = |n: &str, title: &str| task(n, n, title, TaskStatus::Todo, Priority::None);
+    let root = "/home/me/code/api";
+    let main = api_worktrees().worktrees[0].clone();
+    let worktree = |name: &str, branch: &str, ahead| Worktree { path: format!("{root}/.claude/worktrees/{name}"), branch: Some(branch.into()), main: false, ahead: Some(ahead), ..main.clone() };
+    let worktrees = WorktreeList {
+        key: "p-api".into(),
+        repo: Some(root.into()),
+        default_branch: Some("main".into()),
+        worktrees: vec![Worktree { path: root.into(), dirty: Some(true), ..main.clone() }, worktree("rate-limit", "rate-limit", 2), worktree("session-expiry", "fix/session-expiry", 1)],
+        merged_branches: vec![],
+    };
+    let now = unix_now();
+    let file = |path: &str, kind: ChangeKind, added, removed, age| FileChange { path: path.into(), kind, added: Some(added), removed: Some(removed), mtime: now - age, binary: false };
+    let commit = |sha: &str, summary: &str, age| CommitInfo { sha: format!("{sha:0<40}"), summary: summary.into(), author: "Robin Lee".into(), time: now - age };
+    let changes = ChangeSet {
+        key: "p-api".into(),
+        root: Some(root.into()),
+        files: vec![
+            file("src/routes/auth.rs", ChangeKind::Modified, 6, 2, 60),
+            file("src/middleware/rate_limit.rs", ChangeKind::Untracked, 14, 0, 120),
+            file("src/middleware/mod.rs", ChangeKind::Modified, 2, 0, 180),
+            file("Cargo.toml", ChangeKind::Modified, 1, 0, 240),
+        ],
+        commits: vec![
+            commit("3f9c2a1", "Expire sessions in batches", 3_600),
+            commit("8b17d0e", "Index sessions by user", 7_200),
+            commit("51aa9c4", "Add a health check route", 86_400),
+            commit("c02e7f8", "Merge branch 'feat/tokens'", 2 * 86_400),
+            commit("9d4e211", "Refresh tokens before they expire", 2 * 86_400),
+        ],
+        ..api_changes()
+    };
+    h.state_mut().dispatch(vec![
+        Event::Agent(hello),
+        Event::AddWire("p-api".into(), "p-web".into()),
+        Event::AddWire("p-api".into(), "p-infra".into()),
+        board("api", vec![inbox("1", "Count failed logins double"), inbox("2", "Document the rate limit"), inbox("3", "Rotate the session key")]),
+        board("payments", vec![task("se", "q7m", "Session expiry", TaskStatus::Review, Priority::None), todo("r4t", "Retry failed webhooks"), todo("c8n", "Export invoices as CSV")]),
+        Event::Agent(AgentEvent::Worktrees(worktrees)),
+        Event::Agent(AgentEvent::Changes(changes)),
+        Event::EnterSpace("p-api".into()),
+        Event::FocusCard("m0".into()),
+    ]);
+    steps(&mut h, 45);
+    assert!(h.query_by_label("Your turn (5)").is_some(), "three terminals waiting, a review, a failed build");
+    h
+}
+
+/// The mockups' content in the app as it is now, to compare with them (not in the README, nor in
+/// git): the workspace, then its changes and its tasks.
+#[test]
+#[ignore = "renders the app next to its mockups; run ./scripts/screenshots.sh mockup"]
+fn mockup() {
+    let mut h = mockup_canvas("mockup");
+    h.event(egui::Event::PointerGone);
+    save(&mut h, "mockup-workspace");
+
+    h.get_by_label("Changes (4)").click();
+    steps(&mut h, 4);
+    let asked = h.state().agent_sent().iter().rev().find_map(|c| match c {
+        AgentCmd::Diff { key, file } => Some((key.clone(), file.clone())),
+        _ => None,
+    });
+    let (key, file) = asked.expect("the panel asks for the diff of the last touched file");
+    assert_eq!(file, "src/routes/auth.rs");
+    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Diff { key, file, text: MOCKUP_DIFF.into(), truncated: false, problem: None })]);
+    steps(&mut h, 45);
+    h.event(egui::Event::PointerGone);
+    save(&mut h, "mockup-changes");
+
+    h.get_by_label("Changes (4)").click();
+    h.step();
+    h.get_by_label("Tasks (3)").click();
+    steps(&mut h, 45);
+    h.event(egui::Event::PointerGone);
+    save(&mut h, "mockup-tasks");
 }

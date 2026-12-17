@@ -1,2 +1,4 @@
 target/
 .claude/worktrees/
+# The `mockup` scene of scripts/screenshots.sh: compared with the mockups, never published.
+docs/screenshots/mockup*.png
