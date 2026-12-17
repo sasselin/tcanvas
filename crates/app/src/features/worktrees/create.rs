@@ -1134,7 +1134,7 @@ mod tests {
         // The group went meanwhile: a notice names the folder.
         let (events, _) = on_created(&sent, Some(path), None, false, &World::default());
         assert!(
-            matches!(&events[..], [Event::Inform { title, body }] if title == "Worktree créé" && body == "/home/me/shop-a a été créé, mais son groupe n'existe plus : aucun terminal ouvert"),
+            matches!(&events[..], [Event::Inform { title, body }] if title == "Worktree créé" && body == "/home/me/shop-a a été créé, mais son projet n'existe plus : aucun terminal ouvert"),
             "{events:?}"
         );
     }
