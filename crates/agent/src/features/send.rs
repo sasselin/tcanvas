@@ -16,7 +16,15 @@
 //! the agent asks (an Enter there usually means "Yes") nor the shell the agent left. Both are
 //! checked before the paste and again before the Enter. First `ready_pane`: the process in the
 //! foreground is the agent that wrote the pane's mark. Then, inside the tmux command that acts:
-//! the mark still says `ready`, in that same pane, with a program of the same name in front.
+//! the mark still says `ready`, in that same pane, with a program of the same name in front, and
+//! the window does not send its input to all its panes (`synchronize-panes`). The Enter goes only
+//! to the pane and the agent that got the paste.
+//!
+//! Two cases are known and accepted, where the process in the foreground is the one the mark
+//! names although the agent no longer reads the terminal: a wrapper script that runs the agent in
+//! its own process group and goes on once it quit (the script gets the text), and a program the
+//! agent opens in its own process group, an editor say, without any hook telling (that program
+//! gets it).
 
 use std::collections::HashMap;
 use std::io::{self, Write};
@@ -150,6 +158,8 @@ const COPYISH: &str = "#{||:#{==:#{pane_mode},copy-mode},#{==:#{pane_mode},view-
 #[derive(Debug, PartialEq, Eq)]
 pub struct ReadyPane {
     pane_pid: u32,
+    /// The process in its foreground.
+    agent: u32,
     /// The foreground program as tmux names it, when that name can go in a format as is.
     program: Option<String>,
 }
@@ -158,7 +168,7 @@ impl ReadyPane {
     /// True (tmux format) while the pane still is as it was found: tmux reads the mark and the
     /// foreground program again when it runs the command.
     fn condition(&self) -> String {
-        let pane = format!("#{{&&:#{{m:ready *,#{{{}}}}},#{{==:#{{pane_pid}},{}}}}}", agent_hooks::PANE_OPTION, self.pane_pid);
+        let pane = format!("#{{&&:#{{m:ready *,#{{{}}}}},#{{&&:#{{==:#{{pane_pid}},{}}},#{{?#{{pane_synchronized}},0,1}}}}}}", agent_hooks::PANE_OPTION, self.pane_pid);
         match &self.program {
             Some(program) => format!("#{{&&:{pane},#{{==:#{{pane_current_command}},{program}}}}}"),
             None => pane,
@@ -183,11 +193,12 @@ fn ready_pane(session: &str) -> Result<ReadyPane, Problem> {
     }
     let pane_pid: u32 = fields.next().and_then(|p| p.parse().ok()).ok_or(Problem::NotReady)?;
     let mark = fields.next().and_then(agent_hooks::parse_mark);
-    if agent_hooks::waiting_for(mark.as_ref(), status::foreground(pane_pid).as_ref()) != Some(WaitingFor::Message) {
+    let fg = status::foreground(pane_pid).ok_or(Problem::NotReady)?;
+    if agent_hooks::waiting_for(mark.as_ref(), Some(&fg)) != Some(WaitingFor::Message) {
         return Err(Problem::NotReady);
     }
     let program = Some(program.trim_end_matches('\n').to_string()).filter(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)));
-    Ok(ReadyPane { pane_pid, program })
+    Ok(ReadyPane { pane_pid, agent: fg.pid, program })
 }
 
 /// One tmux command, run by the server as a whole: against the active pane of `session`, prints
@@ -256,6 +267,7 @@ pub fn send(r: &Request, delay: Duration) -> Result<(), Failure> {
     }
     let text = paste_text(&r.text);
     let pasted = !text.is_empty();
+    let mut pasted_in = None;
     if pasted {
         let buffer = buffer_name();
         load_buffer(&buffer, text.as_bytes()).map_err(not_sent)?;
@@ -263,15 +275,26 @@ pub fn send(r: &Request, delay: Duration) -> Result<(), Failure> {
             let _ = tmux(&["delete-buffer", "-b", &buffer]);
             return Err(not_sent(Problem::Expired));
         }
-        if let Err(problem) = check().and_then(|ready| run_guarded(session, &paste_command(session, &buffer, ready.as_ref()))) {
-            // Refused (by the command: buffer deleted there), or tmux failed: never left behind.
-            let _ = tmux(&["delete-buffer", "-b", &buffer]);
-            return Err(not_sent(problem));
+        match check().and_then(|ready| run_guarded(session, &paste_command(session, &buffer, ready.as_ref())).map(|()| ready)) {
+            Ok(ready) => pasted_in = ready,
+            Err(problem) => {
+                // Refused (by the command: buffer deleted there), or tmux failed: never left behind.
+                let _ = tmux(&["delete-buffer", "-b", &buffer]);
+                return Err(not_sent(problem));
+            }
         }
     }
     if r.enter {
         thread::sleep(delay);
-        check().and_then(|ready| run_guarded(session, &enter_command(session, ready.as_ref()))).map_err(|problem| Failure { problem, pasted })?;
+        // Another pane or another agent, ready too, may hold a draft of its own.
+        let same = |ready: &Option<ReadyPane>| match (&pasted_in, ready) {
+            (Some(before), Some(now)) => (before.pane_pid, before.agent) == (now.pane_pid, now.agent),
+            _ => true,
+        };
+        check()
+            .and_then(|ready| if same(&ready) { Ok(ready) } else { Err(Problem::NotReady) })
+            .and_then(|ready| run_guarded(session, &enter_command(session, ready.as_ref())))
+            .map_err(|problem| Failure { problem, pasted })?;
     }
     Ok(())
 }
@@ -353,14 +376,14 @@ mod tests {
 
     #[test]
     fn the_ready_check_is_in_the_command_that_acts() {
-        let ready = ReadyPane { pane_pid: 42, program: Some("claude".into()) };
-        let cond = "'#{&&:#{&&:#{m:ready *,#{@tc_agent}},#{==:#{pane_pid},42}},#{==:#{pane_current_command},claude}}'";
+        let ready = ReadyPane { pane_pid: 42, agent: 43, program: Some("claude".into()) };
+        let cond = "'#{&&:#{&&:#{m:ready *,#{@tc_agent}},#{&&:#{==:#{pane_pid},42},#{?#{pane_synchronized},0,1}}},#{==:#{pane_current_command},claude}}'";
         let paste = &paste_command("tc_x", "b1", Some(&ready))[6];
         assert!(paste.contains(&format!("if-shell -F -t '=tc_x:' {cond} {{ paste-buffer -p -d -b b1 -t '=tc_x:' ; display-message -p tcanvas-done }} {{ delete-buffer -b b1 ; display-message -p -t '=tc_x:' 'tcanvas-notready' }}")), "{paste}");
         let enter = &enter_command("tc_x", Some(&ready))[6];
         let at = enter.find(cond).expect("checked");
         assert!(at < enter.find("cancel").unwrap() && at < enter.find("Enter").unwrap(), "{enter}");
-        assert!(ReadyPane { pane_pid: 42, program: None }.condition().ends_with("#{==:#{pane_pid},42}}"));
+        assert!(!ReadyPane { program: None, ..ready }.condition().contains("pane_current_command"));
     }
 
     #[test]

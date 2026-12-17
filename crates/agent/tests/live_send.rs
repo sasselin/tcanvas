@@ -310,7 +310,7 @@ impl Server {
     fn bash(name: &str) -> Option<Self> {
         let shell = shell_path("bash").filter(|_| has_tmux())?;
         let server = Server::new(name, &shell);
-        std::fs::write(server.home.join("turn.json"), r#"{"session_id":"s"}"#).unwrap();
+        std::fs::write(server.home.join("turn.json"), r#"{"session_id":"s","background_tasks":[]}"#).unwrap();
         std::fs::write(server.home.join("ask.json"), r#"{"notification_type":"permission_prompt"}"#).unwrap();
         server.wait("first prompt", |s| s.prompts() >= 1);
         Some(server)
@@ -338,6 +338,21 @@ impl Server {
         }
         self.wait("the stand-in ends", |s| s.tmux(&["display-message", "-p", "-t", &format!("={session}:"), "#{pane_current_command}"]) == "bash");
         self.file(out)
+    }
+
+    /// A second pane in the window of `session`, with a shell; the first one stays active.
+    fn split(&self, session: &str) {
+        self.tmux(&["split-window", "-d", "-t", &format!("={session}:"), "-c", self.home.to_str().unwrap(), "-e", &format!("HOME={}", self.home.display())]);
+    }
+
+    fn select(&self, session: &str, pane: usize) {
+        self.tmux(&["select-pane", "-t", &format!("={session}:.{pane}")]);
+    }
+
+    /// Runs `command` in the server right after the agent looked at the pane: after its check,
+    /// before the command that acts.
+    fn after_check(&self, command: &str) {
+        self.tmux(&["set-hook", "-g", "after-display-message", command]);
     }
 
     /// Runs `command` in the server right after the next pastes, before anything else.
@@ -445,4 +460,80 @@ fn a_shell_never_gets_the_message_of_an_agent_that_quit() {
     }
     assert_eq!(server.file("ran.txt"), "end0\nend1\n");
     assert_eq!(server.tmux(&["list-buffers"]), "", "no buffer left behind");
+}
+
+/// `tc_a` with two panes, a ready stand-in in each (writing to `0.txt` and `1.txt`), the first
+/// one active.
+fn two_ready_panes(server: &Server) {
+    server.split("tc_a");
+    server.wait("the second pane's prompt", |s| s.file("prompts%4.txt").lines().count() >= 1);
+    for pane in [1, 0] {
+        server.select("tc_a", pane);
+        server.stand_in("tc_a", READY, &format!("{pane}.txt"));
+    }
+}
+
+/// Ends what both stand-ins are typing: what they got.
+fn both_got(server: &Server) -> [String; 2] {
+    [0, 1].map(|pane| {
+        server.select("tc_a", pane);
+        server.got("tc_a", &format!("{pane}.txt"))
+    })
+}
+
+#[test]
+fn synchronized_panes_get_no_message() {
+    let Some(server) = Server::bash("sync") else { return };
+    let mut agent = Agent::spawn(&server.socket);
+    two_ready_panes(&server);
+    server.tmux(&["set", "-w", "-t", "=tc_a:", "synchronize-panes", "on"]);
+    assert_eq!(agent.message(1, "tc_a", "yes"), (Some(Problem::NotReady), false));
+    // Turned on between the paste and the Enter.
+    server.tmux(&["set", "-w", "-t", "=tc_a:", "synchronize-panes", "off"]);
+    server.after_paste("set -w -t '=tc_a:' synchronize-panes on");
+    assert_eq!(agent.message(2, "tc_a", "draft"), (Some(Problem::NotReady), true));
+    server.tmux(&["set", "-w", "-t", "=tc_a:", "synchronize-panes", "off"]);
+    assert_eq!(both_got(&server), ["up\ndraft", "up\n"]);
+}
+
+#[test]
+fn the_enter_goes_only_to_the_pane_that_got_the_paste() {
+    let Some(server) = Server::bash("switch") else { return };
+    let mut agent = Agent::spawn(&server.socket);
+    two_ready_panes(&server);
+    server.tmux(&["send-keys", "-t", "=tc_a:.1", "-l", "its own draft"]);
+    server.after_paste("select-pane -t '=tc_a:.1'");
+    assert_eq!(agent.message(1, "tc_a", "go on"), (Some(Problem::NotReady), true));
+    assert_eq!(both_got(&server), ["up\ngo on", "up\nits own draft"], "nothing submitted");
+}
+
+/// The check found the first pane ready; the second one, ready too, with the same program, is
+/// active once tmux acts.
+#[test]
+fn the_command_acts_only_on_the_pane_that_was_checked() {
+    let Some(server) = Server::bash("pane") else { return };
+    let mut agent = Agent::spawn(&server.socket);
+    two_ready_panes(&server);
+    server.after_check("select-pane -t '=tc_a:.1'");
+    assert_eq!(agent.message(1, "tc_a", "yes"), (Some(Problem::NotReady), false));
+    server.tmux(&["set-hook", "-gu", "after-display-message"]);
+    assert_eq!(both_got(&server), ["up\n", "up\n"]);
+    assert_eq!(server.tmux(&["list-buffers"]), "", "no buffer left behind");
+}
+
+/// The program in front is another one once tmux acts. Here the same process runs another
+/// program (`exec`): its pid and the mark say nothing of it, only the name does.
+#[test]
+fn the_command_acts_only_on_the_program_that_was_checked() {
+    let Some(server) = Server::bash("program") else { return };
+    let mut agent = Agent::spawn(&server.socket);
+    server.type_line("tc_a", &format!("sh -c '{AGENT} hook {READY} >/dev/null; echo up > p.txt; while [ ! -e go ]; do sleep 0.02; done; exec cat >> p.txt'"));
+    server.wait_file("p.txt", "up\n");
+    let pid = server.mark("tc_a").trim_start_matches("ready ").split(',').next_back().unwrap().to_string();
+    let home = server.home.display();
+    server.after_check(&format!("run-shell 'touch {home}/go; for i in 1 2 3 4 5 6 7 8 9; do grep -q cat /proc/{pid}/comm && break; sleep 0.1; done'"));
+    assert_eq!(agent.message(1, "tc_a", "yes"), (Some(Problem::NotReady), false));
+    server.tmux(&["set-hook", "-gu", "after-display-message"]);
+    assert_eq!(std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default().trim(), "cat", "the program did change");
+    assert_eq!(server.got("tc_a", "p.txt"), "up\n");
 }
