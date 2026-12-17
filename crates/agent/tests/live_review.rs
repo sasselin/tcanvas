@@ -441,7 +441,15 @@ fn unusual_git_settings_do_not_change_the_paths() {
     }
     let tmp = TempDir::new("review-settings");
     let (shop, feat) = shop(&tmp.0);
-    for (name, value) in [("diff.noprefix", "true"), ("diff.mnemonicPrefix", "true"), ("core.quotepath", "on")] {
+    for (name, value) in [
+        ("diff.noprefix", "true"),
+        ("diff.mnemonicPrefix", "true"),
+        ("diff.srcPrefix", "old/"),
+        ("diff.dstPrefix", "new/"),
+        ("diff.submodule", "log"),
+        ("log.showSignature", "true"),
+        ("core.quotepath", "on"),
+    ] {
         git(&shop, &["config", name, value]);
     }
     let (kept, fresh) = ("\u{e9}t\u{e9} 1.txt", "caf\u{e9}.txt");

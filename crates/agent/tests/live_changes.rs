@@ -156,7 +156,15 @@ fn unusual_git_settings_do_not_change_the_paths() {
     }
     let repo = temp_dir("settings");
     git(&repo, &["init", "-q", "-b", "main"]);
-    for (name, value) in [("diff.noprefix", "true"), ("diff.mnemonicPrefix", "true"), ("core.quotepath", "on")] {
+    for (name, value) in [
+        ("diff.noprefix", "true"),
+        ("diff.mnemonicPrefix", "true"),
+        ("diff.srcPrefix", "old/"),
+        ("diff.dstPrefix", "new/"),
+        ("diff.submodule", "log"),
+        ("log.showSignature", "true"),
+        ("core.quotepath", "on"),
+    ] {
         git(&repo, &["config", name, value]);
     }
     let (old, new) = ("\u{e9}t\u{e9} 1.txt", "caf\u{e9}.txt");

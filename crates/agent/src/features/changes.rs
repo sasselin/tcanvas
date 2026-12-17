@@ -532,10 +532,26 @@ pub fn git_command(dir: &Path) -> Command {
 }
 
 /// Put before every `diff` or `show` whose text the app reads: whatever the user's settings, paths
-/// carry `a/` and `b/`, and accents are not escaped. Lists read with `-z` do not need it. A name
+/// carry `a/` and `b/`, accents are not escaped, and nothing else is mixed in (signatures, submodule
+/// logs). Lists read with `-z` do not need it. A name
 /// that is not UTF-8 then comes as raw bytes, shown with replacement characters in the diff's text
 /// only: requests and lists still name it as `name_text` does.
-pub const DIFF_CONFIG: [&str; 6] = ["-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false", "-c", "core.quotepath=off"];
+pub const DIFF_CONFIG: [&str; 14] = [
+    "-c",
+    "diff.noprefix=false",
+    "-c",
+    "diff.mnemonicPrefix=false",
+    "-c",
+    "diff.srcPrefix=a/",
+    "-c",
+    "diff.dstPrefix=b/",
+    "-c",
+    "diff.submodule=short",
+    "-c",
+    "log.showSignature=false",
+    "-c",
+    "core.quotepath=off",
+];
 
 fn git(dir: &Path, args: &[&str]) -> Option<Output> {
     // No optional lock on the index: never get in the way of the user's (or Claude's) git.
