@@ -208,13 +208,6 @@ impl Filters {
             {
                 events.push(Event::FitRect(r));
             }
-            let attention: Vec<&Card> = world.cards.iter().filter(|c| c.attention).collect();
-            if !attention.is_empty() {
-                let bell = ui.button((icons::atom(Icon::Bell, widgets::ICON, Some(theme::WARNING)), RichText::new(attention.len().to_string()).color(theme::WARNING)));
-                if widgets::named(bell, &(t().alerts_a11y)(attention.len())).on_hover_text(t().attention_hint).clicked() {
-                    events.push(Event::FlyTo(attention[0].id.clone()));
-                }
-            }
         }
     }
 }

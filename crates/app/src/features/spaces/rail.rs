@@ -1,8 +1,10 @@
 //! The rail on the left of the window: every project in its saved order (so Ctrl+Shift+1 to 9 never
 //! move), the open one with its terminals, what each has going on, and a footer. A list chip keeps
-//! only the projects with an agent at work or waiting, or with changes.
+//! only the projects with an agent at work or waiting, or with changes. Above them, the "Your turn"
+//! queue, drawn by its own slice (`App::rail_ui` sets the order).
 //!
-//! Collapsed, it keeps one square per project where something waits, plus the open one. A window
+//! Collapsed, it keeps the queue's count and one square per project where something waits, plus the
+//! open one. A window
 //! too narrow shows it collapsed whatever was chosen, without changing the choice; it can still be
 //! expanded there, until it is collapsed again or the window gets wide enough.
 
@@ -14,7 +16,7 @@ use protocol::TermStatus;
 use protocol::coding_agent::is_coding_agent;
 
 use super::{drop_index, is_sorted_by_name};
-use crate::shell::event::Event;
+use crate::shell::event::{Event, alert};
 use crate::shell::fonts;
 use crate::shell::i18n::t;
 use crate::shell::icons::{self, Icon};
@@ -32,15 +34,15 @@ const NARROW_WINDOW: f32 = 1000.0;
 const ROW_H: f32 = 27.0;
 const CARD_ROW_H: f32 = 25.0;
 /// Around the rows, then inside one.
-const SIDE: f32 = 10.0;
-const PAD: f32 = 8.0;
+pub const SIDE: f32 = 10.0;
+pub const ROW_PAD: f32 = 8.0;
 const FOOTER_H: f32 = 44.0;
 /// Side of an icon of the rail, of a mark in a project's row, of a terminal's status.
 pub const ICON: f32 = 16.0;
 const MARK: f32 = 9.0;
 const CARD_MARK: f32 = 8.0;
-/// Side of a project's square in the collapsed rail.
-const SQUARE: f32 = 38.0;
+/// Side of a square in the collapsed rail.
+pub const SQUARE: f32 = 38.0;
 /// Gap between the items of the collapsed rail.
 const GAP: f32 = 8.0;
 /// How far the waiting dot of a square sticks out of it.
@@ -76,7 +78,7 @@ impl RailList {
 }
 
 /// A coding agent works or waits in this terminal.
-fn agent_active(card: &Card) -> bool {
+pub fn agent_active(card: &Card) -> bool {
     let Some(info) = card.info.as_ref() else { return false };
     let agent = info.agent_session_id.is_some() || info.command.as_deref().is_some_and(is_coding_agent);
     agent && matches!(card.status(), Some(TermStatus::WaitingInput | TermStatus::Running))
@@ -112,8 +114,8 @@ pub struct Marks {
     /// A terminal waits for an answer.
     waiting: bool,
     running: bool,
-    /// A terminal of another project has an alert not looked at yet (a long command finished, one
-    /// failed...) that the waiting mark does not already tell.
+    /// A terminal of another project has an alert not looked at yet that the "Your turn" queue does
+    /// not list: a long command finished.
     calling: bool,
     /// Files just modified in another project's folder.
     writing: bool,
@@ -131,9 +133,10 @@ pub fn marks(world: &World, p: &Project, now: u64) -> Marks {
     m
 }
 
-/// The terminal has an alert not looked at yet that its status mark does not tell.
+/// The terminal has an alert not looked at yet that the "Your turn" queue does not list (it lists
+/// those of a status that calls for the user: a question, a failure, an end).
 fn rings(card: &Card) -> bool {
-    card.attention && card.status() != Some(TermStatus::WaitingInput)
+    card.attention && card.status().and_then(alert).is_none()
 }
 
 impl Marks {
@@ -162,7 +165,7 @@ fn row_hint(name: &str, marks: Marks, n: usize, drag: bool) -> String {
 }
 
 /// One line of text, cut with an ellipsis past `width`.
-fn line(ui: &Ui, text: &str, font: FontId, color: Color32, width: f32) -> Arc<Galley> {
+pub fn line(ui: &Ui, text: &str, font: FontId, color: Color32, width: f32) -> Arc<Galley> {
     let mut job = LayoutJob::simple_singleline(text.to_owned(), font, color);
     job.wrap = TextWrapping::truncate_at_width(width.max(0.0));
     ui.painter().layout_job(job)
@@ -170,13 +173,13 @@ fn line(ui: &Ui, text: &str, font: FontId, color: Color32, width: f32) -> Arc<Ga
 
 /// Draws a line of text of a row, its left end at `x`, centered on `y`: the font's line is a little
 /// low, the row's middle is the middle of its letters.
-fn text_at(ui: &Ui, x: f32, y: f32, galley: Arc<Galley>) {
+pub fn text_at(ui: &Ui, x: f32, y: f32, galley: Arc<Galley>) {
     let at = pos2(x, y - 1.0 - galley.size().y / 2.0);
     ui.painter().galley(at, galley, theme::TEXT);
 }
 
 /// The background of a row: selected or hovered, with a ring when reached with the keyboard.
-fn row_background(ui: &Ui, resp: &Response, rect: Rect, on: bool) {
+pub fn row_background(ui: &Ui, resp: &Response, rect: Rect, on: bool) {
     let corners = CornerRadius::same(theme::RADIUS);
     if on || resp.hovered() || resp.context_menu_opened() {
         ui.painter().rect_filled(rect, corners, theme::SURFACE_HI);
@@ -225,7 +228,7 @@ fn toggle(ui: &mut Ui, label: &str, events: &mut Vec<Event>) {
 
 /// Last row of the rail: "+ Project", then what `rest` adds from the right.
 pub fn footer(ui: &mut Ui, rest: impl FnOnce(&mut Ui), events: &mut Vec<Event>) {
-    let frame = Frame::new().fill(theme::SURFACE).inner_margin(Margin::symmetric(PAD as i8, 0));
+    let frame = Frame::new().fill(theme::SURFACE).inner_margin(Margin::symmetric(ROW_PAD as i8, 0));
     Panel::bottom("rail-footer").resizable(false).exact_size(FOOTER_H).frame(frame).show(ui, |ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         ui.horizontal_centered(|ui| {
@@ -267,6 +270,8 @@ pub struct Rail {
     narrow: bool,
     /// Expanded by hand in a narrow window (never saved).
     expanded_narrow: bool,
+    /// It shows collapsed (last frame).
+    shows_collapsed: bool,
     /// The open project and the list when that project was last scrolled into view.
     revealed: Option<(Option<ProjectId>, RailList)>,
 }
@@ -276,7 +281,21 @@ impl Rail {
     pub fn collapsed(&mut self, world: &World, window_width: f32) -> bool {
         self.narrow = window_width < NARROW_WINDOW;
         self.expanded_narrow &= self.narrow;
-        shown_collapsed(world.rail_collapsed, window_width) && !self.expanded_narrow
+        self.shows_collapsed = shown_collapsed(world.rail_collapsed, window_width) && !self.expanded_narrow;
+        self.shows_collapsed
+    }
+
+    /// Shows or hides the list of the "Your turn" queue (saved). From the collapsed rail, where no
+    /// list shows, always shows it.
+    pub fn toggle_queue(&mut self, world: &mut World) {
+        let hidden = !self.shows_collapsed && !world.queue_hidden;
+        if self.shows_collapsed {
+            self.toggle(world);
+        }
+        if world.queue_hidden != hidden {
+            world.queue_hidden = hidden;
+            world.touch();
+        }
     }
 
     /// Collapses or expands the rail. The choice is saved, except in a narrow window: there, it only
@@ -288,6 +307,8 @@ impl Rail {
             world.rail_collapsed = !world.rail_collapsed;
             world.touch();
         }
+        // Until the next frame: two toggles before it undo each other.
+        self.shows_collapsed = !self.shows_collapsed;
     }
 
     /// The list chips, then the projects, in the room left.
@@ -329,7 +350,7 @@ impl Rail {
                     let mut block = resp.rect;
                     if open {
                         for c in world.members(&p.id) {
-                            block = block.union(card_row(ui, c, events));
+                            block = block.union(card_row(ui, c, &world.told_apart(c), events));
                         }
                         if reveal {
                             // Its terminals too, when they all fit.
@@ -350,7 +371,7 @@ impl Rail {
     fn lists_ui(&mut self, ui: &mut Ui, world: &World) {
         Frame::new().inner_margin(Margin { left: SIDE as i8, right: SIDE as i8, top: 8, bottom: 4 }).show(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
-            ui.spacing_mut().button_padding = vec2(PAD, 0.0);
+            ui.spacing_mut().button_padding = vec2(ROW_PAD, 0.0);
             ui.horizontal(|ui| {
                 for list in RailList::ALL {
                     let (label, hint) = match list {
@@ -371,20 +392,19 @@ impl Rail {
 
     /// A dimmed line in place of the rows.
     fn note(&self, ui: &mut Ui, text: &str) {
-        Frame::new().inner_margin(Margin::symmetric((SIDE + PAD) as i8, 4)).show(ui, |ui| ui.label(RichText::new(text).size(13.0).color(theme::TEXT_DIM)));
+        Frame::new().inner_margin(Margin::symmetric((SIDE + ROW_PAD) as i8, 4)).show(ui, |ui| ui.label(RichText::new(text).size(13.0).color(theme::TEXT_DIM)));
     }
 
-    /// The collapsed rail: expand, the palette (`go_to`), then the squares and how many projects
-    /// they leave out.
-    pub fn collapsed_ui(&mut self, ui: &mut Ui, world: &World, go_to: impl FnOnce(&mut Ui), menu: GroupMenu<'_>, events: &mut Vec<Event>) {
+    /// The collapsed rail: expand, the palette and the queue's count (`top`), then the squares and
+    /// how many projects they leave out.
+    pub fn collapsed_ui(&mut self, ui: &mut Ui, world: &World, top: impl FnOnce(&mut Ui, &mut Vec<Event>), menu: GroupMenu<'_>, events: &mut Vec<Event>) {
         // Expanded again: the open project comes into view.
         self.revealed = None;
         ui.spacing_mut().item_spacing.y = GAP;
         ui.vertical_centered(|ui| {
             ui.add_space(SIDE);
             toggle(ui, t().expand_rail, events);
-            go_to(ui);
-            // The "Your turn" count goes here.
+            top(ui, events);
             let shown = collapsed_groups(world);
             if world.projects.is_empty() {
                 return;
@@ -430,9 +450,9 @@ fn project_row(ui: &mut Ui, p: &Project, n: usize, open: bool, marks: Marks) -> 
     if ui.is_rect_visible(rect) {
         row_background(ui, &resp, rect, open);
         let y = rect.center().y;
-        widgets::project_mark(ui.painter(), pos2(rect.min.x + PAD + 5.0, y), theme::rgb(p.color));
+        widgets::project_mark(ui.painter(), pos2(rect.min.x + ROW_PAD + 5.0, y), theme::rgb(p.color));
         // From the right: the digit, the status disc, the bell, the pencil.
-        let mut right = rect.max.x - PAD - MARK;
+        let mut right = rect.max.x - ROW_PAD - MARK;
         if n < 9 {
             text_at(ui, right, y, line(ui, &(n + 1).to_string(), FontId::proportional(12.0), theme::TEXT_DIM, 2.0 * MARK));
         }
@@ -442,7 +462,7 @@ fn project_row(ui: &mut Ui, p: &Project, n: usize, open: bool, marks: Marks) -> 
         }
         for (on, icon, color) in [(marks.calling, Icon::Bell, theme::WARNING), (marks.writing, Icon::Edit, theme::TEXT_DIM)] {
             if on {
-                right -= PAD + widgets::ICON;
+                right -= ROW_PAD + widgets::ICON;
                 icons::paint(ui.painter(), Rect::from_center_size(pos2(right + widgets::ICON / 2.0, y), Vec2::splat(widgets::ICON)), icon, color);
             }
         }
@@ -453,30 +473,29 @@ fn project_row(ui: &mut Ui, p: &Project, n: usize, open: bool, marks: Marks) -> 
     if resp.dragged() { resp } else { resp.on_hover_text(row_hint(&p.name, marks, n, true)) }
 }
 
-/// A terminal of the open project: its status and its title; a click flies to it. Returns its
+/// A terminal of the open project: its status and its `title`; a click flies to it. Returns its
 /// rect.
-fn card_row(ui: &mut Ui, c: &Card, events: &mut Vec<Event>) -> Rect {
+fn card_row(ui: &mut Ui, c: &Card, title: &str, events: &mut Vec<Event>) -> Rect {
     let (_, rect) = ui.allocate_space(vec2(ui.available_width(), CARD_ROW_H));
     let resp = ui.interact(rect, Id::unique(("rail-card", &c.id)), Sense::click());
-    let title = c.title();
     let words: Vec<&str> = c.status().map(|s| t().status(s)).into_iter().chain(rings(c).then_some(t().project_calling)).collect();
-    let name = std::iter::once((t().rail_terminal_a11y)(&title)).chain(words.iter().map(|w| w.to_string())).collect::<Vec<_>>().join(", ");
+    let name = std::iter::once((t().rail_terminal_a11y)(title)).chain(words.iter().map(|w| w.to_string())).collect::<Vec<_>>().join(", ");
     let resp = widgets::named(resp, &name);
     if ui.is_rect_visible(rect) {
         row_background(ui, &resp, rect, false);
         let y = rect.center().y;
-        let mut right = rect.max.x - PAD;
+        let mut right = rect.max.x - ROW_PAD;
         if rings(c) {
             right -= widgets::ICON;
             icons::paint(ui.painter(), Rect::from_center_size(pos2(right + widgets::ICON / 2.0, y), Vec2::splat(widgets::ICON)), Icon::Bell, theme::WARNING);
-            right -= PAD;
+            right -= ROW_PAD;
         }
         // Half a point down: the edges of the mark fall between pixels.
         widgets::status_mark(ui.painter(), pos2(rect.min.x + 28.0 + CARD_MARK / 2.0, y + 0.5), CARD_MARK, c.status());
         let x = rect.min.x + 28.0 + CARD_MARK + 9.0;
-        text_at(ui, x, y, line(ui, &title, FontId::proportional(14.0), theme::TEXT_DIM, right - x));
+        text_at(ui, x, y, line(ui, title, FontId::proportional(14.0), theme::TEXT_DIM, right - x));
     }
-    let hint = std::iter::once(title.as_str()).chain(words).collect::<Vec<_>>().join(" · ");
+    let hint = std::iter::once(title).chain(words).collect::<Vec<_>>().join(" · ");
     if resp.on_hover_text(format!("{hint}\n{}", t().go_to_terminal)).clicked() {
         events.push(Event::FlyTo(c.id.clone()));
     }
@@ -668,6 +687,41 @@ mod tests {
         // A question is told by the waiting disc alone.
         w.cards[1].info.as_mut().unwrap().status = TermStatus::WaitingInput;
         assert_eq!(marks_of(&w, 1), Marks { waiting: true, ..Marks::default() });
+    }
+
+    #[test]
+    fn the_bell_leaves_out_what_the_queue_lists() {
+        let mut w = world(&["open", "other"]);
+        card(&mut w, "other", None, TermStatus::Idle);
+        w.cards[0].attention = true;
+        for (status, bell) in [(TermStatus::Idle, true), (TermStatus::Running, true), (TermStatus::Exited(1), false), (TermStatus::Dead, false), (TermStatus::WaitingInput, false)] {
+            w.cards[0].info.as_mut().unwrap().status = status;
+            assert_eq!(marks_of(&w, 1).calling, bell, "{status:?}");
+            let listed = !crate::features::queue::logic::build(&w, &mut Default::default(), 0).is_empty();
+            assert_ne!(listed, bell, "{status:?}: told once, in the queue or by the bell");
+        }
+    }
+
+    #[test]
+    fn the_queue_shortcut_expands_a_collapsed_rail_and_shows_the_list() {
+        let (mut rail, mut w) = (Rail::default(), World::default());
+        rail.collapsed(&w, 1400.0);
+        rail.toggle_queue(&mut w);
+        assert!(w.queue_hidden && w.revision > 0, "a choice, saved");
+        rail.toggle_queue(&mut w);
+        assert!(!w.queue_hidden);
+        for hidden in [false, true] {
+            (w.rail_collapsed, w.queue_hidden) = (true, hidden);
+            rail.collapsed(&w, 1400.0);
+            rail.toggle_queue(&mut w);
+            assert!(!w.rail_collapsed && !w.queue_hidden, "hidden before: {hidden}");
+        }
+        // In a narrow window: expanded for now, the saved choice of the rail untouched.
+        rail.collapsed(&w, 900.0);
+        rail.toggle_queue(&mut w);
+        assert!(!rail.collapsed(&w, 900.0) && !w.rail_collapsed && !w.queue_hidden);
+        rail.toggle_queue(&mut w);
+        assert!(w.queue_hidden && !rail.collapsed(&w, 900.0), "then it hides the list");
     }
 
     #[test]

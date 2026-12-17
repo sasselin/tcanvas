@@ -21,7 +21,7 @@ pub enum Shortcut {
     Tasks,
     /// The "Your turn" list.
     Queue,
-    /// The next row of the "Your turn" list, without opening it.
+    /// The next row of the "Your turn" list.
     QueueNext,
 }
 
@@ -215,6 +215,8 @@ pub fn sections() -> Vec<Section> {
                 row(vec![Combo::plain(Input::Click)], tx.key_link),
                 row(vec![Combo::plain(Input::Click)], tx.key_open_linked),
                 row(vec![Combo::plain(Input::RightClick)], tx.key_unlink),
+                row(vec![Combo::plain(Input::Click)], tx.key_queue_row),
+                row(vec![Combo::plain(Input::RightClick)], tx.key_queue_menu),
                 row(vec![Combo::plain(Input::Click)], tx.key_open_row),
                 row(vec![Combo::plain(Input::Drag)], tx.key_move_row),
                 row(vec![Combo::plain(Input::RightClick)], tx.key_row_menu),
@@ -255,6 +257,10 @@ mod tests {
             ("right-click", "Linked project: menu, to remove a direct link"),
             ("double-click", "Project label: rename"),
             ("right-click", "Project label: project menu"),
+            ("Ctrl+Shift+Q", "Show or hide the Your turn list, in the left rail"),
+            ("Ctrl+Shift+J", "Go to the next item of the Your turn list"),
+            ("click", "Your turn list: go to the terminal or the task"),
+            ("right-click", "Your turn list, task to review: menu (its terminal, its review)"),
             ("click", "Project in the left rail: open it, again to frame it"),
             ("drag", "Project in the left rail: move it"),
             ("right-click", "Project in the left rail: its menu, or sort them all by name"),

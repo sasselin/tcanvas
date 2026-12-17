@@ -25,8 +25,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use protocol::{Task, TaskStatus, blocked_by};
+use protocol::{Task, TaskStatus, TermStatus, blocked_by};
 
+use crate::features::spaces::rail::agent_active;
 use crate::shell::event::{Notice, alert};
 use crate::shell::widgets::visible_text;
 use crate::shell::world::{Card, QueueEntry, QueueKey, QueueKind, QueueTask, World};
@@ -42,6 +43,15 @@ enum Cause {
 /// When each card row's cause was first seen in this run (Unix seconds), kept while it stays.
 #[derive(Default)]
 pub struct Since(HashMap<(String, Cause), u64>);
+
+impl Since {
+    /// See `Queue::backdate`.
+    pub fn backdate(&mut self, card: &str, secs: u64) {
+        for (_, since) in self.0.iter_mut().filter(|((id, _), _)| id == card) {
+            *since = since.saturating_sub(secs);
+        }
+    }
+}
 
 /// The card's row kind, if it needs the user: waiting while it asks, the other alerts until looked
 /// at.
@@ -161,6 +171,12 @@ pub fn build(world: &World, since: &mut Since, now: u64) -> Vec<QueueEntry> {
     rows.into_iter().map(|(e, _)| e).collect()
 }
 
+/// The terminals whose coding agent is at work, in the order of the rail (nothing to do about them
+/// yet).
+pub fn working(world: &World) -> impl Iterator<Item = &Card> {
+    world.projects.iter().flat_map(|p| world.members(&p.id)).filter(|c| c.status() == Some(TermStatus::Running) && agent_active(c))
+}
+
 /// What the queue is built from, as one number: it is built again only when this changes (a
 /// card's status, attention, group or last lines, the groups and their order, a task list).
 pub fn inputs(world: &World) -> u64 {
@@ -188,7 +204,7 @@ mod tests {
     use super::*;
     use crate::shell::world::Project;
     use egui::{Rect, pos2, vec2};
-    use protocol::{Extra, Priority, SessionInfo, TaskList, TermStatus};
+    use protocol::{Extra, Priority, SessionInfo, TaskList};
 
     fn project(id: &str, cwd: Option<&str>) -> Project {
         Project {
@@ -322,6 +338,38 @@ mod tests {
         w.cards[0].attention = true;
         let rows = build(&w, &mut Since::default(), 0);
         assert_eq!((keys(&rows), rows[0].status), (vec!["asks".to_string()], Some(Dead)), "its terminal stopped");
+    }
+
+    #[test]
+    fn a_permission_answered_leaves_at_once() {
+        use TermStatus::*;
+        let mut w = world(&[("asks", Some("api"), WaitingInput, true), ("other", Some("web"), WaitingInput, false)]);
+        let mut since = Since::default();
+        let before = inputs(&w);
+        assert_eq!(keys(&build(&w, &mut since, 0)), ["asks", "other"]);
+        // Answered: the agent is back at work, its alert not even looked at.
+        w.cards[0].info.as_mut().unwrap().status = Running;
+        assert_ne!(inputs(&w), before, "the rows are built again");
+        assert_eq!(keys(&build(&w, &mut since, 1)), ["other"]);
+    }
+
+    #[test]
+    fn an_interrupted_command_is_not_an_alert() {
+        use TermStatus::*;
+        let w = world(&[("ctrl-c", Some("api"), Exited(crate::shell::event::SIGINT_EXIT), true), ("failed", Some("api"), Exited(1), true)]);
+        assert_eq!(keys(&build(&w, &mut Since::default(), 0)), ["failed"]);
+    }
+
+    #[test]
+    fn agents_at_work_are_listed_apart_in_the_order_of_the_rail() {
+        use TermStatus::*;
+        let mut w = world(&[("web-1", Some("web"), Running, false), ("api-1", Some("api"), Running, false), ("asks", Some("api"), WaitingInput, false), ("server", Some("api"), Running, false)]);
+        for c in &mut w.cards[..3] {
+            c.info.as_mut().unwrap().command = Some("claude".into());
+        }
+        w.cards[3].info.as_mut().unwrap().command = Some("npm run dev".into());
+        assert_eq!(working(&w).map(|c| c.id.as_str()).collect::<Vec<_>>(), ["api-1", "web-1"], "neither the one that asks nor a plain command");
+        assert_eq!(keys(&build(&w, &mut Since::default(), 0)), ["asks"], "not in the queue");
     }
 
     #[test]

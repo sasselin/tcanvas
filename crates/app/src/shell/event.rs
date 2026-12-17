@@ -300,6 +300,8 @@ pub enum Event {
     Agent(AgentEvent),
     /// Collapses or expands the rail on the left.
     ToggleRail,
+    /// Shows or hides the list of the "Your turn" queue, in the rail (expanded if it was not).
+    ToggleQueue,
     /// Opens or closes the "Changes" panel.
     ToggleChanges,
     /// Sets the share of the "Changes" panel's height its list takes (`None`: the default).

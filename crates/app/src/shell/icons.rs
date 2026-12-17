@@ -27,10 +27,11 @@ pub enum Icon {
     Edit,
     Home,
     Up,
+    Fold,
 }
 
 impl Icon {
-    pub const ALL: [Icon; 21] = [
+    pub const ALL: [Icon; 22] = [
         Icon::Plus,
         Icon::Search,
         Icon::Changes,
@@ -52,6 +53,7 @@ impl Icon {
         Icon::Edit,
         Icon::Home,
         Icon::Up,
+        Icon::Fold,
     ];
 }
 
@@ -163,6 +165,7 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             pen.line(&[(5.0, 10.0), (11.0, 10.0)]);
         }
         Icon::Down => pen.line(&[(4.0, 6.0), (8.0, 10.0), (12.0, 6.0)]),
+        Icon::Fold => pen.line(&[(4.0, 10.0), (8.0, 6.0), (12.0, 10.0)]),
         Icon::More => {
             for x in [3.5, 8.0, 12.5] {
                 pen.dot(x, 8.0, 1.2);
