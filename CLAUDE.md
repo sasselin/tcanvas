@@ -67,8 +67,8 @@ Cargo workspace (`Cargo.toml`, edition 2024, resolver 3):
 
 - `crates/app/src/features/<name>/` - one folder per feature (canvas, terminal_card, wires,
   projects, changes, filters, jump, notifications, persistence, agent_link, updates, shortcuts,
-  `spaces` (one open project; `rail.rs`: the rail that lists them all), `worktrees` (strip,
-  create dialog, cleanup window, recipe trust), `tasks` (panel, editor, task start), `queue`
+  `spaces` (one open project; `rail.rs`: the rail that lists them all), `worktrees` (branch
+  menu, create dialog, cleanup window, recipe trust), `tasks` (panel, editor, task start), `queue`
   ("Your turn", drawn in the rail), ...). Review and merge live in `changes` (`review.rs`, `merge.rs`); command
   templates and quick messages in `projects`.
   A slice owns its state, UI, logic and its unit tests.
@@ -86,14 +86,15 @@ Cargo workspace (`Cargo.toml`, edition 2024, resolver 3):
   the newer slices:
   - `NewWorktree` (projects menus -> worktrees dialog); `RemoveWorktree` (merge follow-up ->
     cleanup window, with its own checks).
-  - `ReviewWorktree` (strip, tasks, queue -> changes in review mode).
+  - `ReviewWorktree` (branch menu, tasks, queue -> changes in review mode).
   - `PlanTaskWorktree`/`TaskWorktreePlanned`, `CreateTaskWorktree`/`TaskWorktreeCreated`/
     `TaskWorktreeFailed` (tasks <-> worktrees to start a task), then `NewTaskCard`
     (-> terminal_card).
   - `SetTaskStatus` (merge "move to done" -> tasks); `ShowTask` (queue, jump, spaces -> tasks).
   - `SendText`/`TextSendOutcome`: the only way to type into a terminal.
   - `World`: `card_worktrees` and `git_groups` (by worktrees), `card_tasks` and `task_lists` (by
-    tasks), `queue` (by queue, read by jump), `review_unsupported` (by changes).
+    tasks), `queue` (by queue, read by jump), `review_unsupported` and
+    `reviewed_worktrees` (by changes, read by the branch menu).
 
 ## Look
 
@@ -272,8 +273,8 @@ cargo build --release --target x86_64-pc-windows-gnu -p tcanvas   # Windows cros
 - **Alt+right-click** goes to tmux (its menu), and Alt+click to the terminal;
   Shift+click belongs to the hand tool (pans the view), not the terminal.
 - One project is always open; no view shows several. Wires link **groups**, not terminals, from
-  inside the open one: the link button under its label adds a link, right-click on a chip
-  removes it. A terminal always belongs to a group (`World::recover_cards`).
+  inside the open one: in the header, the **+** after its linked projects adds a link, right-click
+  on one removes it (two are shown, the others are in the menu of "+N"). A terminal always belongs to a group (`World::recover_cards`).
 - **The "Keyboard shortcuts" window (`shortcuts/keymap.rs`, `sections()`) and the README tables
   list every shortcut and mouse gesture**: any change that adds, removes or alters one updates
   both in the same PR, including the wording of the rows around it.
@@ -281,6 +282,15 @@ cargo build --release --target x86_64-pc-windows-gnu -p tcanvas   # Windows cros
   (`App::rail_ui` sets its order). It lists projects in their saved order, never by activity:
   Ctrl+Shift+1 to 9 must not move. Below 1000 points of window width it shows collapsed without
   touching the saved choice (`World::rail_collapsed`).
+- One header, 52 points high, holds all that is about the open project: name and menu, branch
+  button, folder, links, new terminal (`App::header_ui` sets the order, `projects/header.rs` `fit`
+  shares the room: what shrinks first, and what never goes, is decided and tested there). Nothing is
+  drawn over the canvas except cards, the minimap, toasts and the two centered buttons of an empty
+  one. The branch button is there for any folder in git, and its blue dot says another worktree has
+  something to review or to clean up.
+- The header's menus are popups whose ids hold the project's: they close when another one opens. Any
+  open popup keeps the keyboard from the terminals (`App::typing_elsewhere`), and a global shortcut
+  closes it.
 - "Your turn" (`queue`) sits at the top of the rail, above the projects, and takes at most 40 % of
   its height. Its rows never take the keyboard from a terminal: no arrow keys, Ctrl+Shift+J walks
   the list. What it lists is told there only: a project's bell rings for the rest (a long command
