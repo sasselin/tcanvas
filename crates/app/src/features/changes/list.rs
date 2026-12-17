@@ -4,6 +4,7 @@
 use egui::{Align2, Color32, CornerRadius, FontId, Frame, Margin, Rect, RichText, ScrollArea, Sense, Ui, WidgetInfo, pos2, vec2};
 use protocol::{ChangeKind, CommitInfo, FileChange};
 
+use super::rows::shown;
 use super::{ADD, Changes, DEL, HUNK, LIST_PAD, Target, diff, split_path};
 use crate::shell::event::Event;
 use crate::shell::fonts;
@@ -154,11 +155,11 @@ impl Changes {
         let rect = rect.with_min_x(rect.min.x + indent);
         let resp = ui.interact(rect, ui.scope_id().with(("file", name)), Sense::click());
         let path = match &f.kind {
-            ChangeKind::Renamed(from) => format!("{from} → {}", f.path),
-            _ => f.path.clone(),
+            ChangeKind::Renamed(from) => format!("{} → {}", shown(from), shown(&f.path)),
+            _ => shown(&f.path),
         };
         let resp = resp.on_hover_text(if f.mtime > 0 { format!("{path}\n{}", age_label(now, f.mtime)) } else { path });
-        resp.widget_info(|| WidgetInfo::selected(egui::Role::Button, true, selected, name));
+        resp.widget_info(|| WidgetInfo::selected(egui::Role::Button, true, selected, shown(name)));
         // A commit can have thousands of files.
         if !ui.is_rect_visible(rect) {
             return resp.clicked();
@@ -191,7 +192,8 @@ impl Changes {
             f.removed.into_iter().for_each(|r| put(format!("−{r}"), DEL));
             f.added.into_iter().for_each(|a| put(format!("+{a}"), ADD));
         }
-        let (dir, name) = split_path(&f.path);
+        let path = shown(&f.path);
+        let (dir, name) = split_path(&path);
         let x = rect.min.x + NAME_X;
         let name = widgets::line(ui, name, FontId::proportional(14.0), theme::TEXT, right - x);
         let after = x + name.size().x + 8.0;
@@ -207,8 +209,9 @@ impl Changes {
 
     pub(super) fn commit_row(&self, ui: &mut Ui, c: &CommitInfo, now: u64, selected: bool) -> CommitRow {
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), COMMIT_H), Sense::click());
-        let resp = resp.on_hover_text(format!("{}\n{} · {} · {}", c.summary, c.author, &c.sha[..c.sha.len().min(12)], age_label(now, c.time)));
-        resp.widget_info(|| WidgetInfo::selected(egui::Role::Button, true, selected, (t().commit_a11y)(&c.summary)));
+        let summary = shown(&c.summary);
+        let resp = resp.on_hover_text(format!("{summary}\n{} · {} · {}", shown(&c.author), &c.sha[..c.sha.len().min(12)], age_label(now, c.time)));
+        resp.widget_info(|| WidgetInfo::selected(egui::Role::Button, true, selected, (t().commit_a11y)(&summary)));
         let age = now.saturating_sub(c.time);
         if !selected && age < RECENT_SECS {
             ui.painter().rect_filled(rect, CornerRadius::same(theme::RADIUS), HUNK.gamma_multiply(0.25 * (1.0 - age as f32 / RECENT_SECS as f32)));
@@ -220,7 +223,7 @@ impl Changes {
         let w = painter.text(pos2(rect.max.x - LIST_PAD, y), Align2::RIGHT_CENTER, (t().waited)(age), FontId::proportional(12.0), theme::TEXT_DIM).width();
         let x = sha.max.x + 9.0;
         let font = if selected { FontId::new(14.0, fonts::strong()) } else { FontId::proportional(14.0) };
-        let summary = widgets::line(ui, &c.summary, font, theme::TEXT, rect.max.x - LIST_PAD - w - 9.0 - x);
+        let summary = widgets::line(ui, &summary, font, theme::TEXT, rect.max.x - LIST_PAD - w - 9.0 - x);
         let cut = summary.elided;
         widgets::text_at(ui, x, y, summary);
         CommitRow { clicked: resp.clicked(), cut }

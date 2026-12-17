@@ -126,6 +126,50 @@ pub enum Pair {
     Both { left: Option<usize>, right: Option<usize> },
 }
 
+/// Notes about the line endings of a file, which no line shows.
+pub const TO_LF: &str = "line endings: CRLF to LF";
+pub const TO_CRLF: &str = "line endings: LF to CRLF";
+
+/// For each file of `text`, the note its line endings call for: what was removed had others than
+/// what was added.
+fn endings(text: &str) -> Vec<Option<&'static str>> {
+    /// Removed and added lines that end with CRLF, then with LF alone.
+    #[derive(Default)]
+    struct Seen {
+        in_hunk: bool,
+        crlf: [bool; 2],
+        lf: [bool; 2],
+    }
+    let mut files: Vec<Seen> = Vec::new();
+    for line in text.split_inclusive('\n') {
+        if file_start(line).is_some() {
+            files.push(Seen::default());
+            continue;
+        }
+        let Some(file) = files.last_mut() else { continue };
+        let side = match line.as_bytes().first() {
+            Some(b'@') => {
+                // Not those of a merge, compared with several files at once.
+                file.in_hunk = line.starts_with("@@ ");
+                continue;
+            }
+            Some(b'-') => 0,
+            Some(b'+') => 1,
+            _ => continue,
+        };
+        if file.in_hunk {
+            file.crlf[side] |= line.ends_with("\r\n");
+            file.lf[side] |= line.ends_with('\n') && !line.ends_with("\r\n");
+        }
+    }
+    let note = |f: Seen| match (f.crlf, f.lf) {
+        ([true, false], [_, true]) => Some(TO_LF),
+        ([false, true], [true, _]) => Some(TO_CRLF),
+        _ => None,
+    };
+    files.into_iter().map(note).collect()
+}
+
 pub fn parse(text: &str) -> Patch {
     let mut patch = Patch::default();
     let mut lines = text.lines().peekable();
@@ -147,6 +191,10 @@ pub fn parse(text: &str) -> Patch {
             read_merged_hunk(file, line, &mut lines);
         } else if line.starts_with('\\') || line.starts_with("old mode ") || line.starts_with("new mode ") {
             file.lines.push(Line::Note(note_text(line)));
+        } else if let Some((old, new)) = line.strip_prefix("mode ").and_then(|modes| modes.split_once("..")) {
+            // A merge: one mode for each parent, then the result's.
+            let old = old.split(',').find(|&m| m != new).unwrap_or(new);
+            file.lines.extend([Line::Note(format!("old mode {old}")), Line::Note(format!("new mode {new}"))]);
         } else if line.starts_with("new file mode ") {
             file.status = FileStatus::Added;
         } else if line.starts_with("deleted file mode ") {
@@ -159,6 +207,11 @@ pub fn parse(text: &str) -> Patch {
             file.binary = true;
         }
         // `index`, `similarity index`, `---` and `+++` add nothing: the path is already known.
+    }
+    for (file, note) in patch.files.iter_mut().zip(endings(text)) {
+        if let Some(note) = note {
+            file.lines.insert(0, Line::Note(note.into()));
+        }
     }
     patch
 }

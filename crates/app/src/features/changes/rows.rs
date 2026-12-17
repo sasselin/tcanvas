@@ -15,7 +15,7 @@ use egui::text::{LayoutJob, TextFormat};
 use egui::text_selection::LabelSelectionState;
 use egui::{Align2, Color32, CornerRadius, CursorIcon, FontId, Galley, Id, Pos2, Rangef, Rect, Response, ScrollArea, Sense, Stroke, Ui, UiBuilder, WidgetInfo, pos2, vec2};
 
-use super::diff::{FileDiff, FileStatus, Line, Pair, Part, pairs};
+use super::diff::{self, FileDiff, FileStatus, Line, Pair, Part, pairs};
 use crate::shell::i18n::t;
 use crate::shell::theme;
 use crate::shell::widgets;
@@ -152,7 +152,7 @@ impl Row {
         }
         match (self.old, self.new) {
             (Some(old), Some(new)) => Some((t().diff_kept_line)(old, new)),
-            (None, Some(new)) if self.kind == Kind::Context => Some((t().diff_kept_line)(new, new)),
+            (None, Some(new)) if self.kind == Kind::Context => Some((t().diff_line)(new)),
             (None, Some(new)) => Some((t().diff_added_line)(new)),
             (Some(old), None) => Some((t().diff_removed_line)(old)),
             (None, None) => None,
@@ -222,6 +222,8 @@ pub fn rows(files: &[&FileDiff], cut: bool) -> Vec<Row> {
         let mut old_mode = None;
         for (k, line) in file.lines.iter().enumerate() {
             match line {
+                Line::Note(text) if text == diff::TO_LF => out.push(Row::about((t().diff_endings)("CRLF", "LF"))),
+                Line::Note(text) if text == diff::TO_CRLF => out.push(Row::about((t().diff_endings)("LF", "CRLF"))),
                 Line::Note(text) if text.starts_with("old mode ") => old_mode = text.strip_prefix("old mode "),
                 Line::Note(text) if text.starts_with("new mode ") => out.push(Row::about((t().diff_mode)(old_mode.take().unwrap_or("?"), &text["new mode ".len()..]))),
                 // Nothing left in the new file: numbered from the old one.
@@ -345,7 +347,9 @@ impl Page {
             self.top = Place::default();
         }
         if self.top != Place::default() {
-            self.go = Some(Place { row: same_place(&self.rows, &rows, self.top.row), into: self.top.into });
+            // Not drawn before the next change, it would be looked for again from here.
+            self.top.row = same_place(&self.rows, &rows, self.top.row);
+            self.go = Some(self.top);
         }
         self.set(rows);
     }
@@ -778,6 +782,23 @@ mod tests {
     }
 
     #[test]
+    fn a_diff_changed_several_times_while_hidden_keeps_its_place() {
+        let text = |above: u32| {
+            let added: String = (0..above).map(|i| format!("+new {i}\n")).collect();
+            let kept: String = (1..=300).map(|i| format!(" line {i}\n")).collect();
+            rows(&[&parse(&format!("diff --git a/x b/x\n@@ -1,300 +1,{} @@\n{added}{kept}", 300 + above)).files[0]], false)
+        };
+        let mut page = Page::new(text(0));
+        page.top = Place { row: 262, into: 3.0 };
+        let read = page.rows[262].text.clone();
+        for above in [40, 80, 120] {
+            page.refresh(text(above));
+            let place = page.go.unwrap();
+            assert_eq!((page.rows[place.row].text.as_str(), place.into), (read.as_str(), 3.0));
+        }
+    }
+
+    #[test]
     fn every_state_of_a_file_is_said() {
         let head = "diff --git a/x b/x\n";
         assert_eq!(
@@ -790,6 +811,8 @@ mod tests {
         assert_eq!(texts(&format!("{head}rename from old/x\nrename to x\n"), false), ["Renamed from old/x, nothing else changed."]);
         assert_eq!(texts(&format!("{head}rename from old/x\nrename to x\n@@ -1 +1 @@\n-a\n+b\n"), false), ["Renamed from old/x.", "Line 1", "-a", "+b"]);
         assert_eq!(texts(&format!("{head}old mode 100644\nnew mode 100755\n"), false), ["Permissions changed from 100644 to 100755."]);
+        assert_eq!(texts(&format!("{head}@@ -1 +1 @@\n-a\r\n+a\n"), false), ["Line endings changed from CRLF to LF.", "Line 1", "-a", "+a"]);
+        assert_eq!(texts("diff --cc x\nindex 1,2..3\nmode 100644,100644..100755\n", false), ["Permissions changed from 100644 to 100755."]);
         assert_eq!(texts(&format!("{head}Binary files a/x and b/x differ\n"), false), ["Binary file: its content is not shown."]);
         assert_eq!(texts(&format!("{head}new file mode 100644\nBinary files /dev/null and b/x differ\n"), false), ["New file.", "Binary file: its content is not shown."]);
         let merged = texts("diff --cc x\n@@@ -1,1 -1,1 +1,1 @@@\n- M\n -S\n++R\n", false);

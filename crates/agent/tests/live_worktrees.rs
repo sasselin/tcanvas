@@ -173,7 +173,10 @@ fn lists_worktrees_with_their_state_and_follows_changes_on_disk() {
     assert!(list.worktrees.iter().all(|w| w.last_commit.is_some_and(|t| t > 1_600_000_000) && w.head.is_some() && !w.locked && !w.prunable && !w.bare));
 
     // Watched from inside a linked worktree: the same repository, the same list.
-    let from_wip = agent.wait_worktrees("wip", "same list from the linked worktree", |l| l.repo == list.repo && l.worktrees == list.worktrees);
+    // (Its state, not all of it: the passes fill the rest in, `list` may be an earlier one.)
+    let from_wip = agent.wait_worktrees("wip", "same list from the linked worktree", |l| l.repo == list.repo && complete(l));
+    let paths = |l: &WorktreeList| l.worktrees.iter().map(|w| (w.path.clone(), w.head.clone())).collect::<Vec<_>>();
+    assert_eq!(paths(&from_wip), paths(&list));
     assert_eq!(from_wip.default_branch, list.default_branch);
 
     // Added outside the app, detached and locked: the list follows on its own. A scan may land

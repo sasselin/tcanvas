@@ -130,7 +130,12 @@ pub fn local_base(base: &str) -> &str {
 
 /// The same file's diff in the same kind of scope: a refresh of what is shown.
 fn same_file(a: &DiffAsk, b: &DiffAsk) -> bool {
-    a.path == b.path && std::mem::discriminant(&a.scope) == std::mem::discriminant(&b.scope)
+    let same_scope = match (&a.scope, &b.scope) {
+        // Two commits may both touch a file, or neither have one chosen yet.
+        (ReviewScope::Commit { sha: a }, ReviewScope::Commit { sha: b }) => a == b,
+        (a, b) => std::mem::discriminant(a) == std::mem::discriminant(b),
+    };
+    a.path == b.path && same_scope
 }
 
 /// The worktree the mode switch reviews for a group: the one holding its folder, when it is on
@@ -908,7 +913,8 @@ fn diff_ui(ui: &mut Ui, project: &str, r: &mut Review, look: Look, events: &mut 
             let name = d.ask.path.clone().unwrap_or_default();
             let detail = if *scope == ReviewScope::Uncommitted { t().uncommitted.to_string() } else { String::new() };
             let lines = r.shown_file().filter(|f| f.path == name).and_then(file_lines);
-            Head { path: d.ask.path.clone(), hint: name.clone(), name, detail, lines }
+            let name = rows::shown(&name);
+            Head { path: d.ask.path.is_some().then(|| name.clone()), hint: name.clone(), name, detail, lines }
         }
     });
     head_ui(ui, head.as_ref(), look, None, events);
@@ -1065,6 +1071,15 @@ mod tests {
         s.commits.retain(|c| c.sha.starts_with('2'));
         r.answered(Some(s), vec![], None);
         assert_eq!((r.selection.clone(), r.file.clone()), (Selection::All, None));
+    }
+
+    #[test]
+    fn the_lines_kept_while_asking_are_of_the_same_file_and_commit() {
+        let commit = |sha: &str, path: Option<&str>| DiffAsk { scope: ReviewScope::Commit { sha: sha.into() }, path: path.map(String::from), old_path: None };
+        let branch = |head: &str| DiffAsk { scope: ReviewScope::Branch { merge_base: "m".into(), head: head.into() }, path: Some("a.rs".into()), old_path: None };
+        assert!(same_file(&commit("1", Some("a.rs")), &commit("1", Some("a.rs"))) && same_file(&branch("1"), &branch("2")), "new commits of the branch");
+        assert!(!same_file(&commit("1", None), &commit("2", None)) && !same_file(&commit("1", Some("a.rs")), &commit("2", Some("a.rs"))));
+        assert!(!same_file(&commit("1", Some("a.rs")), &branch("1")));
     }
 
     #[test]
