@@ -298,9 +298,15 @@ impl Changes {
         self.reviewing.contains(project) && self.reviews.contains_key(project)
     }
 
-    /// What the mode switch would review for the group (its own folder's worktree).
+    /// Changes of the folder the panel shows for the group: its own, or the worktree picked.
+    fn shown_set(&self, project: &str) -> Option<&ChangeSet> {
+        let key = self.last_panel.as_deref().filter(|k| super::project_of(k) == project).unwrap_or(project);
+        self.sets.get(key)
+    }
+
+    /// What the mode switch would review for the group (the worktree of the folder shown).
     pub fn folder_review_target(&self, project: &str) -> Option<String> {
-        let set = self.sets.get(project)?;
+        let set = self.shown_set(project)?;
         folder_target(set, self.lists.get(project).and_then(|l| l.default_branch.as_deref()))
     }
 
@@ -537,7 +543,7 @@ impl Changes {
             if ui.selectable_label(!reviewing, t().review_mode_working).on_hover_text(t().review_mode_working_hint).clicked() && reviewing {
                 clicked = Some(false);
             }
-            let why = unavailable(self.sets.get(project), self.lists.get(project), self.review_unsupported);
+            let why = unavailable(self.shown_set(project), self.lists.get(project), self.review_unsupported);
             let review = ui.add_enabled(can, Button::selectable(reviewing, t().review_mode_review)).on_hover_text(t().review_mode_review_hint).on_disabled_hover_text(why);
             if review.clicked() && !reviewing {
                 clicked = Some(true);
@@ -818,6 +824,7 @@ mod tests {
             branch_deletable: false,
             reflog_commits: false,
             status_mark: None,
+            new_branch: false,
         }
     }
 

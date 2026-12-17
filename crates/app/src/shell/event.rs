@@ -90,15 +90,14 @@ pub struct TaskWorktreeOrder {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Notice {
-    Stalled,
     WaitingInput,
     Failed(i32),
     Finished {
         secs: u64,
     },
     Stopped,
-    /// The terminal was moved to this group (`None`: outside any group). Information only.
-    Moved(Option<String>),
+    /// The terminal was moved to this group. Information only.
+    Moved(String),
     /// Text copied to the clipboard from this terminal (tmux selection).
     Copied,
     /// Text sent to this terminal by the app did not arrive, for this reason (kept on the card).
@@ -110,11 +109,10 @@ pub enum Notice {
 /// Exit code of a Ctrl+C: not a failure worth reporting.
 pub const SIGINT_EXIT: i32 = 130;
 
-/// The alert a status calls for, whatever came before: stalled, waiting for an answer, failed
-/// (not a Ctrl+C), stopped. `None` for a status that needs nobody.
+/// The alert a status calls for, whatever came before: waiting for an answer, failed (not a
+/// Ctrl+C), stopped. `None` for a status that needs nobody.
 pub fn alert(status: TermStatus) -> Option<Notice> {
     match status {
-        TermStatus::Stalled => Some(Notice::Stalled),
         TermStatus::WaitingInput => Some(Notice::WaitingInput),
         TermStatus::Exited(code) if code != SIGINT_EXIT => Some(Notice::Failed(code)),
         TermStatus::Dead => Some(Notice::Stopped),
@@ -238,16 +236,13 @@ pub enum Event {
     Unfocus,
     /// Smoothly moves the camera to the card, then focuses it.
     FlyTo(CardId),
-    /// Opens a project's space (the only one visible), or "All" with `None`.
-    EnterSpace(Option<ProjectId>),
+    /// Opens a project's space (the only one visible).
+    EnterSpace(ProjectId),
     /// Frames the camera on a world area.
     FitRect(Rect),
-    /// Like `FitRect`, but only if the area isn't already fully visible.
-    RevealRect(Rect),
     /// Flies the camera back to a given view, e.g. the one from before a filter.
     FlyCamera(Camera),
     RenameCard(CardId, Option<String>),
-    SetStall(CardId, u64),
     /// Asks for confirmation before closing the terminal.
     RequestClose(CardId),
     /// Kills the tmux session (the shell and all its processes) and removes the card.
@@ -256,9 +251,8 @@ pub enum Event {
     RespawnCard(CardId),
     /// Removes the card without touching the tmux session.
     RemoveCard(CardId),
-    NewProject {
-        at: Option<Pos2>,
-    },
+    /// New empty group: opened, its name ready to be typed.
+    NewProject,
     RenameProject(ProjectId, String),
     SetProjectCwd(ProjectId, Option<String>),
     SetProjectColor(ProjectId, [u8; 3]),
@@ -266,16 +260,14 @@ pub enum Event {
     MoveProject(ProjectId, usize),
     /// Sorts the groups by name (A to Z, ignoring case), once: they can still be dragged after.
     SortProjects,
-    /// Deletes the frame; the terminals remain.
+    /// Removes the group, once its terminals are closed.
     RemoveProject(ProjectId),
     /// Asks for confirmation before closing the group and all its terminals.
     RequestCloseProject(ProjectId),
-    /// Changes a terminal's group (`None`: outside any group). `relocate`: place it next to the
-    /// target group's members ("Move to" menu), otherwise it stays where it was dropped.
+    /// Moves a terminal to another group, next to its members ("Move to" menu).
     AssignCard {
         card: CardId,
-        project: Option<ProjectId>,
-        relocate: bool,
+        project: ProjectId,
     },
     /// The terminal was just placed or resized: it keeps its spot, its group neighbors move aside.
     SettleCard(CardId),
@@ -285,17 +277,22 @@ pub enum Event {
     Agent(AgentEvent),
     /// Opens or closes the "Changes" panel.
     ToggleChanges,
+    /// Sets the share of the "Changes" panel's height its list takes (`None`: the default).
+    SetChangesSplit(Option<f32>),
+    /// Wraps the long diff lines, or not.
+    WrapDiff(bool),
     /// Opens or closes the "Tasks" panel.
     ToggleTasks,
-    /// Turns the "free grid" option on or off (inside a group: the group is the whole canvas).
-    ToggleFreeGrid,
+    /// Opens the "Changes" panel if it is closed.
+    ShowChanges,
+    /// The "Changes" panel shows this worktree folder of the group's repository instead of the
+    /// group's folder (`None`: the group's folder again).
+    ViewWorktree(ProjectId, Option<String>),
     /// Opens the group's space and its "Tasks" panel, on this task (its id).
     ShowTask {
         project: ProjectId,
         task: String,
     },
-    /// Opens the "Changes" panel on this group.
-    ShowChanges(ProjectId),
     /// Opens the "Changes" panel of a group in review mode on one of its repository's worktrees
     /// (`path`: its folder, which may differ from the group's), against the default branch
     /// (`changes` slice).
@@ -310,6 +307,13 @@ pub enum Event {
     /// A card's tmux client stopped without being asked to.
     PtyExited(CardId),
     Notify(CardId, Notice),
+    /// Information about a group, shown as a toast that opens the group when clicked: e.g. the
+    /// answer to a worktree cleanup whose window was closed meanwhile.
+    GroupNotice {
+        project: ProjectId,
+        title: String,
+        body: String,
+    },
     /// A newer release is out (version without the `v`): warn once.
     UpdateAvailable(String),
     /// Opens the release notes of the pending update, with its "Update" button.
