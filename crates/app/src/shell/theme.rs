@@ -46,15 +46,6 @@ pub const RADIUS: u8 = 7;
 pub const RADIUS_CARD: u8 = 9;
 pub const RADIUS_WINDOW: u8 = 12;
 
-/// Height of the open group's label, in screen pixels.
-pub const HEADER_H: f32 = 24.0;
-/// Distance between the open group's pinned bar and the canvas corner, in screen pixels.
-pub const PINNED_MARGIN: f32 = 12.0;
-/// Height of the row of linked groups under the open group's label, in screen pixels.
-pub const LINKED_ROW_H: f32 = 24.0;
-/// Gap between a group's label and the row of linked groups, in screen pixels.
-pub const LINKED_ROW_GAP: f32 = 6.0;
-
 pub fn status_color(status: Option<TermStatus>) -> Color32 {
     match status {
         None | Some(TermStatus::Idle) => IDLE,

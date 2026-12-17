@@ -1,7 +1,7 @@
 //! Changes: modified files in the folder linked to the open group, and their diffs, live.
 //! The agent does the work (git in WSL); this slice keeps the list of watched folders
 //! up to date, shows the side panel and requests diffs. A worktree of the group's repository
-//! picked in the worktrees strip (`World::viewed_worktrees`) is watched too, under its own key
+//! picked in the branch menu (`World::viewed_worktrees`) is watched too, under its own key
 //! (`view_key`), and the panel shows it instead of the group's folder. The panel has a second mode, the
 //! review of a worktree's whole branch against its base (`review`).
 
@@ -302,7 +302,11 @@ impl Changes {
 
     /// Every frame: syncs the agent's watches with the linked folders, and re-requests the
     /// diff when the panel switches to another group or worktree.
-    pub fn poll(&mut self, world: &World, events: &mut Vec<Event>) {
+    pub fn poll(&mut self, world: &mut World, events: &mut Vec<Event>) {
+        let reviewed: BTreeMap<ProjectId, String> = self.reviewing.iter().filter_map(|p| Some((p.clone(), self.reviews.get(p)?.worktree.clone()))).collect();
+        if world.reviewed_worktrees != reviewed {
+            world.reviewed_worktrees = reviewed;
+        }
         events.extend(reconcile(&mut self.watched, &world.projects, &world.viewed_worktrees).into_iter().map(Event::ToAgent));
         // After the watches: the agent answers a review only for a folder it watches.
         if std::mem::take(&mut self.resend_reviews) {
@@ -926,7 +930,7 @@ mod tests {
     fn a_viewed_worktree_replaces_the_group_folder_in_the_panel() {
         let mut c = Changes::default();
         let mut w = world();
-        c.poll(&w, &mut vec![]);
+        c.poll(&mut w, &mut vec![]);
         c.handle(&Event::Agent(AgentEvent::Changes(set("api", vec![file("a.rs", 10, 1)]))), &mut w, &mut vec![]);
         assert_eq!(c.panel_key(&w).as_deref(), Some("api"));
         c.handle(&Event::ViewWorktree("api".into(), Some("/w/api-x".into())), &mut w, &mut vec![]);
@@ -934,7 +938,7 @@ mod tests {
         let key = view_key("api", "/w/api-x");
         assert_eq!(c.panel_key(&w), Some(key.clone()));
         let mut out = vec![];
-        c.poll(&w, &mut out);
+        c.poll(&mut w, &mut out);
         assert!(matches!(out.as_slice(), [Event::ToAgent(AgentCmd::Watch { key: k, path })] if *k == key && path == "/w/api-x"));
         // Its changes: their diff is requested, the group's Δ badge keeps counting its own folder.
         let mut out = vec![];
@@ -947,7 +951,7 @@ mod tests {
         assert_eq!(c.panel_key(&w).as_deref(), Some("api"));
         assert!(c.set(&key).is_none());
         let mut out = vec![];
-        c.poll(&w, &mut out);
+        c.poll(&mut w, &mut out);
         assert!(out.iter().any(|e| matches!(e, Event::ToAgent(AgentCmd::Unwatch { key: k }) if *k == key)));
         // A late answer for the worktree no longer shown is ignored.
         c.handle(&Event::Agent(AgentEvent::Changes(set(&key, vec![file("x.rs", 60, 1)]))), &mut w, &mut vec![]);
@@ -966,9 +970,9 @@ mod tests {
     #[test]
     fn agent_restart_resends_watches() {
         let mut c = Changes::default();
-        let w = world();
+        let mut w = world();
         let mut ev = vec![];
-        c.poll(&w, &mut ev);
+        c.poll(&mut w, &mut ev);
         assert_eq!(ev.len(), 1);
         c.handle(
             &Event::Agent(AgentEvent::Hello {
@@ -987,7 +991,7 @@ mod tests {
             &mut vec![],
         );
         let mut ev = vec![];
-        c.poll(&w, &mut ev);
+        c.poll(&mut w, &mut ev);
         assert!(matches!(ev.as_slice(), [Event::ToAgent(AgentCmd::Watch { .. })]));
     }
 
@@ -1080,12 +1084,12 @@ mod tests {
 
         w.space = Some("web".into());
         let mut out = vec![];
-        c.poll(&w, &mut out);
+        c.poll(&mut w, &mut out);
         assert_eq!(diff_requests(&out), vec!["w.rs"], "the shown group's diff is requested");
         c.handle(&Event::ShowChanges, &mut w, &mut vec![]);
         assert!(w.changes_open, "the badge opens the panel");
         let mut out = vec![];
-        c.poll(&w, &mut out);
+        c.poll(&mut w, &mut out);
         assert!(diff_requests(&out).is_empty(), "only once");
     }
 
@@ -1271,7 +1275,7 @@ mod tests {
         c.act("api", review::Act::Commit("c".repeat(40)), &mut out);
         c.handle(&hello(true), &mut w, &mut vec![]);
         let mut out = vec![];
-        c.poll(&w, &mut out);
+        c.poll(&mut w, &mut out);
         let cmds = review_cmds(&out);
         assert!(matches!(&cmds[..], [AgentCmd::Review { .. }, AgentCmd::ReviewFiles { .. }, AgentCmd::ReviewDiff { .. }]), "{cmds:?}");
         // An answer to a request of the old agent changes nothing.
@@ -1449,7 +1453,7 @@ mod tests {
             &mut vec![],
         );
         let mut out = vec![];
-        c.poll(&w, &mut out);
+        c.poll(&mut w, &mut out);
         assert!(matches!(out.first(), Some(Event::ToAgent(AgentCmd::Watch { .. }))), "{out:?}");
         let cmds = review_cmds(&out);
         assert!(matches!(&cmds[..], [AgentCmd::Review { .. }, AgentCmd::ReviewFiles { .. }, AgentCmd::ReviewDiff { .. }]), "the summary, and what the selected commit was waiting for: {cmds:?}");

@@ -8,10 +8,7 @@
 //! too narrow shows it collapsed whatever was chosen, without changing the choice; it can still be
 //! expanded there, until it is collapsed again or the window gets wide enough.
 
-use std::sync::Arc;
-
-use egui::text::{LayoutJob, TextWrapping};
-use egui::{Align, Button, Color32, CornerRadius, CursorIcon, FontId, Frame, Galley, Id, Margin, Panel, Pos2, Rect, Response, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
+use egui::{Align, Button, Color32, CornerRadius, CursorIcon, FontId, Frame, Id, Margin, Panel, Pos2, Rect, Response, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 use protocol::TermStatus;
 use protocol::coding_agent::is_coding_agent;
 
@@ -22,6 +19,7 @@ use crate::shell::i18n::t;
 use crate::shell::icons::{self, Icon};
 use crate::shell::theme;
 use crate::shell::widgets;
+pub use crate::shell::widgets::{line, row_background, text_at};
 use crate::shell::world::{Card, Project, ProjectId, World, unix_now};
 
 /// Width of the rail, and once collapsed.
@@ -164,31 +162,6 @@ fn row_hint(name: &str, marks: Marks, n: usize, drag: bool) -> String {
     let key = if n < 9 { (t().open_project_shortcut)(n + 1) } else { t().open_project.to_string() };
     let gestures = if drag { t().project_row_gestures } else { t().project_square_gestures };
     format!("{what}\n{key} · {gestures}")
-}
-
-/// One line of text, cut with an ellipsis past `width`.
-pub fn line(ui: &Ui, text: &str, font: FontId, color: Color32, width: f32) -> Arc<Galley> {
-    let mut job = LayoutJob::simple_singleline(text.to_owned(), font, color);
-    job.wrap = TextWrapping::truncate_at_width(width.max(0.0));
-    ui.painter().layout_job(job)
-}
-
-/// Draws a line of text of a row, its left end at `x`, centered on `y`: the font's line is a little
-/// low, the row's middle is the middle of its letters.
-pub fn text_at(ui: &Ui, x: f32, y: f32, galley: Arc<Galley>) {
-    let at = pos2(x, y - 1.0 - galley.size().y / 2.0);
-    ui.painter().galley(at, galley, theme::TEXT);
-}
-
-/// The background of a row: selected or hovered, with a ring when reached with the keyboard.
-pub fn row_background(ui: &Ui, resp: &Response, rect: Rect, on: bool) {
-    let corners = CornerRadius::same(theme::RADIUS);
-    if on || resp.hovered() || resp.context_menu_opened() {
-        ui.painter().rect_filled(rect, corners, theme::SURFACE_HI);
-    }
-    if resp.has_focus() {
-        ui.painter().rect_stroke(rect, corners, Stroke::new(1.5, theme::FOCUS), StrokeKind::Inside);
-    }
 }
 
 /// A button of the rail without a background until it is hovered: an icon, and its text when

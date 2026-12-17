@@ -1,29 +1,19 @@
 //! Projects (groups): a card explicitly belongs to a group (`Card::project`), and the open group
 //! is the whole canvas. A group can be linked to a folder.
 
-use egui::text::CCursor;
-use egui::text_selection::CCursorRange;
-use egui::{Align2, Color32, CornerRadius, FontId, Id, Key, Painter, Rect, Sense, Stroke, StrokeKind, TextEdit, Ui, Vec2, pos2, vec2};
+use egui::{Align2, CornerRadius, FontId, Id, Key, Painter, Rect, Sense, TextEdit, Ui, Vec2, pos2, vec2};
 
 mod folder_picker;
+pub mod header;
 
 use crate::shell::event::{Event, Notice};
 use crate::shell::fonts;
 use crate::shell::i18n::t;
 use crate::shell::icons::{self, Icon};
-use crate::shell::theme::{self, HEADER_H, PINNED_MARGIN};
-use crate::shell::widgets::{self, ICON, chip_frame, confirm, project_mark};
+use crate::shell::theme;
+use crate::shell::widgets::{self, confirm};
 use crate::shell::world::{CardId, CommandTemplate, PROJECT_COLORS, Project, ProjectId, QuickMessage, World};
 use folder_picker::{Choice, FolderPicker};
-
-/// Width of the close button at the end of the label.
-const CLOSE_W: f32 = 24.0;
-/// Width of the arrow next to "+ Terminal" (its menu of command templates).
-const MORE_W: f32 = 22.0;
-/// Where the name starts in the group's label: after the project's mark.
-const NAME_X: f32 = 25.0;
-/// Padding inside the chips of the group's bar.
-const CHIP_PAD: f32 = 8.0;
 
 /// A row of a group's named list, edited in a dialog: a command template or a quick message.
 trait Row: Clone + Default + PartialEq {
@@ -296,7 +286,7 @@ pub fn menu_name(name: &str) -> String {
     format!("{}…", name.chars().take(MENU_NAME_CHARS - 1).collect::<String>())
 }
 
-/// Rename in progress, directly in the group's label.
+/// Rename in progress, directly in the header.
 struct Editing {
     id: ProjectId,
     text: String,
@@ -354,16 +344,6 @@ pub fn arrival_spot(world: &World, project: &str, card: &str) -> Option<Rect> {
     Some(world.free_spot(project, near, size))
 }
 
-/// Linked-folder label (drawn after a folder icon), shortened from the left to keep the end of the
-/// path.
-pub fn folder_label(cwd: Option<&str>) -> String {
-    match cwd {
-        None => t().link_a_folder.into(),
-        Some(c) if c.chars().count() > 40 => format!("…{}", c.chars().skip(c.chars().count() - 39).collect::<String>()),
-        Some(c) => c.to_string(),
-    }
-}
-
 /// Value suggested in the "Linked folder" box: the current folder, otherwise that of a terminal
 /// of the group (the focused one first) — the common case: "I'm already in the repo, link it".
 pub fn suggested_folder(world: &World, id: &str) -> String {
@@ -411,19 +391,6 @@ fn big_button(painter: &Painter, rect: Rect, text: &str, hot: bool) {
     painter.galley(pos2(left + ICON + 8.0, rect.center().y - galley.size().y / 2.0), galley, theme::ON_ACCENT);
 }
 
-/// Width of a chip of the group's bar: an icon, then `text_w` points of text.
-fn bar_chip_width(text_w: f32) -> f32 {
-    CHIP_PAD + ICON + 5.0 + text_w + CHIP_PAD
-}
-
-/// A chip of the group's bar: an icon, then its text.
-fn bar_chip(painter: &Painter, rect: Rect, icon: Icon, text: &str, font: FontId, color: Color32, hot: bool) {
-    chip_frame(painter, rect, hot);
-    let at = rect.left_center() + vec2(CHIP_PAD, 0.0);
-    icons::paint(painter, Rect::from_center_size(at + vec2(ICON / 2.0, 0.0), Vec2::splat(ICON)), icon, theme::TEXT_DIM);
-    painter.text(at + vec2(ICON + 5.0, 0.0), Align2::LEFT_CENTER, text, font, color);
-}
-
 /// Moves a terminal to another group, next to its members.
 fn assign(world: &mut World, card: &str, project: &str, out: &mut Vec<Event>) {
     let Some(c) = world.card(card).filter(|c| c.project.as_deref() != Some(project)) else { return };
@@ -444,12 +411,6 @@ fn assign(world: &mut World, card: &str, project: &str, out: &mut Vec<Event>) {
     world.touch();
 }
 
-/// The new name typed, unless it is empty.
-fn rename_event(editing: Editing) -> Option<Event> {
-    let name = editing.text.trim().to_string();
-    (!name.is_empty()).then_some(Event::RenameProject(editing.id, name))
-}
-
 impl Projects {
     pub fn has_dialog(&self) -> bool {
         self.picker.is_some() || self.editing.is_some() || self.confirm_close.is_some() || self.templates.is_some() || self.messages.is_some()
@@ -465,199 +426,24 @@ impl Projects {
         self.messages = Some(RowEditor::open(&p.id, &p.messages));
     }
 
-    /// Menu of the arrow next to "+ Terminal": a plain shell, each template, then the editor, and
-    /// a terminal in a new worktree when the group's folder is in a git repository (`git`).
-    fn new_terminal_menu(&mut self, ui: &mut Ui, p: &Project, git: bool, events: &mut Vec<Event>) {
-        if ui.button(t().plain_shell).clicked() {
-            events.push(Event::NewCard { at: None, project: Some(p.id.clone()), command: None, setup: None, cwd: None });
-            ui.close();
-        }
-        ui.separator();
-        if p.templates.is_empty() {
-            ui.label(egui::RichText::new(t().no_templates).color(theme::TEXT_DIM));
-        }
-        for tpl in &p.templates {
-            let hover = egui::RichText::new(format!("{}\n\n{}", tpl.name, tpl.command)).monospace();
-            if ui.button(menu_name(&tpl.name)).on_hover_text(hover).clicked() {
-                events.push(Event::NewCard { at: None, project: Some(p.id.clone()), command: Some(tpl.command.clone()), setup: None, cwd: None });
-                ui.close();
-            }
-        }
-        ui.separator();
-        if git && widgets::icon_button(ui, Icon::Branch, t().new_worktree_menu, true).on_hover_text(t().new_worktree_hint).clicked() {
-            events.push(Event::NewWorktree(p.id.clone()));
-            ui.close();
-        }
-        if ui.button(t().edit_templates).clicked() {
-            self.edit_templates(p);
-            ui.close();
-        }
-    }
-
     pub fn start_rename(&mut self, p: &Project) {
         self.editing = Some(Editing { id: p.id.clone(), text: p.name.clone(), fresh: true });
     }
 
-    /// The open group is the whole canvas: no frame, its label is a bar pinned at the top left,
-    /// above the cards. Without any group, a button to create one.
+    /// What an empty canvas `vp` offers, in its middle: a first group, or a terminal in the open one.
     pub fn ui(&mut self, ui: &mut Ui, world: &World, vp: Rect, events: &mut Vec<Event>) {
-        // Another group was opened while a name was typed: its field is gone, which counts as a
-        // click elsewhere (`fresh`: the group to rename opens at the end of this frame).
-        if let Some(e) = self.editing.take_if(|e| !e.fresh && world.space.as_ref() != Some(&e.id)) {
-            events.extend(rename_event(e));
-        }
         let Some(p) = world.open_group() else {
             if world.projects.is_empty() {
                 no_project_ui(ui, vp, events);
             }
             return;
         };
-        let id = Id::unique(("pinned-group", &p.id));
-        // Above the cards (canvas layer), below menus and the palette.
-        egui::Area::new(id).order(egui::Order::Middle).fixed_pos(vp.min).show(ui.ctx(), |ui| {
-            ui.set_clip_rect(vp);
-            let bar = self.label(ui, world, p, vp, events);
-            // The area must cover the bar for the pointer to reach it (no widget added).
-            ui.expand_to_include_rect(bar);
-        });
-    }
-
-    /// The group's bar (name, close button, folder, new terminal, changes), and the empty-group button in
-    /// the middle of the canvas `vp`. Returns the screen area covered by the bar.
-    fn label(&mut self, ui: &mut Ui, world: &World, p: &Project, vp: Rect, events: &mut Vec<Event>) -> Rect {
-        let painter = ui.painter_at(vp);
-        let header_min = vp.min + Vec2::splat(PINNED_MARGIN);
-        let id = p.id.clone();
-
-        // The number recalls the Ctrl+Shift+<n> shortcut.
-        let number = world.projects.iter().take(9).position(|q| q.id == id).map(|i| (i + 1).to_string());
-        let folder = folder_label(p.cwd.as_deref());
-        let font = FontId::new(14.0, fonts::strong());
-        let measure = |text: &str, font: &FontId| ui.ctx().fonts_mut(|f| f.layout_no_wrap(text.to_string(), font.clone(), theme::TEXT).size().x);
-        let folder_font = FontId::proportional(12.0);
-        // The project's mark, its name, then its number.
-        let name_w = measure(&p.name, &font);
-        let number_w = number.as_ref().map_or(0.0, |n| measure(n, &folder_font) + 8.0);
-        let width = NAME_X + name_w + number_w + 10.0 + CLOSE_W;
-        let header = Rect::from_min_size(header_min, vec2(width, HEADER_H));
-        let folder_rect = Rect::from_min_size(pos2(header.max.x + 6.0, header.min.y), vec2(bar_chip_width(measure(&folder, &folder_font)), HEADER_H));
-        let add_label = t().new_terminal_button;
-        let add_rect = Rect::from_min_size(pos2(folder_rect.max.x + 6.0, header.min.y), vec2(bar_chip_width(measure(add_label, &folder_font)), HEADER_H));
-        let eid = Id::unique(("project", &id));
-
-        if self.editing.as_ref().is_some_and(|e| e.id == id) {
-            let header = Rect::from_min_size(header.min, vec2(width.max(240.0), HEADER_H));
-            painter.rect_filled(header, CornerRadius::same(theme::RADIUS), theme::BG);
-            painter.rect_stroke(header, CornerRadius::same(theme::RADIUS), Stroke::new(1.5, theme::FOCUS), StrokeKind::Outside);
-            self.edit_name(ui, header, font, events);
-            return header;
-        }
-
-        chip_frame(&painter, header, false);
-        project_mark(&painter, header.left_center() + vec2(14.0, 0.0), theme::rgb(p.color));
-        painter.text(header.left_center() + vec2(NAME_X, 0.0), Align2::LEFT_CENTER, &p.name, font, theme::TEXT);
-        if let Some(number) = number {
-            painter.text(header.left_center() + vec2(NAME_X + name_w + 8.0, 0.0), Align2::LEFT_CENTER, number, folder_font.clone(), theme::TEXT_DIM);
-        }
-
-        // Linked folder, right of the label: click = change folder.
-        let folder_r = ui.interact(folder_rect, eid.with("folder"), Sense::click()).on_hover_text(match &p.cwd {
-            Some(_) => t().folder_linked_hint,
-            None => t().folder_unlinked_hint,
-        });
-        let a11y = (t().group_folder_a11y)(&p.name);
-        folder_r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &a11y));
-        let folder_color = if p.cwd.is_some() { theme::TEXT } else { theme::TEXT_DIM };
-        bar_chip(&painter, folder_rect, Icon::Folder, &folder, folder_font.clone(), folder_color, folder_r.hovered());
-        if folder_r.clicked() {
-            self.open_picker(world, &id, events);
-        }
-
-        // New terminal in this group (in its linked folder), placed next to the others.
-        let add_r = ui.interact(add_rect, eid.with("add"), Sense::click()).on_hover_text(t().group_new_terminal_hint);
-        let a11y = (t().group_new_terminal_a11y)(&p.name);
-        add_r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &a11y));
-        bar_chip(&painter, add_rect, Icon::Plus, add_label, folder_font.clone(), theme::TEXT, add_r.hovered());
-        if add_r.clicked() {
-            events.push(Event::NewCard { at: None, project: Some(id.clone()), command: None, setup: None, cwd: None });
-        }
-        // Its arrow: the same, or a terminal started from one of the group's command templates.
-        let more_rect = Rect::from_min_size(pos2(add_rect.max.x + 2.0, header.min.y), vec2(MORE_W, HEADER_H));
-        let more_r = ui.interact(more_rect, eid.with("more"), Sense::click()).on_hover_text(t().new_terminal_menu_hint);
-        let a11y = (t().new_terminal_menu_a11y)(&p.name);
-        more_r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &a11y));
-        chip_frame(&painter, more_rect, more_r.hovered());
-        icons::paint(&painter, Rect::from_center_size(more_rect.center(), Vec2::splat(ICON)), Icon::Down, theme::TEXT);
-        let git = world.git_groups.contains(&id);
-        egui::Popup::menu(&more_r).show(|ui| self.new_terminal_menu(ui, p, git, events));
-
-        let mut bar = header.union(folder_rect).union(add_rect).union(more_rect);
-        // Linked-folder changes: number of uncommitted files; click = diff panel.
-        if p.cwd.is_some() {
-            let n = world.change_counts.get(&id).copied().unwrap_or(0);
-            let delta_label = n.to_string();
-            let delta_rect = Rect::from_min_size(pos2(more_rect.max.x + 6.0, header.min.y), vec2(bar_chip_width(measure(&delta_label, &folder_font)), HEADER_H));
-            let delta_r = ui.interact(delta_rect, eid.with("changes"), Sense::click()).on_hover_text(t().group_changes_hint);
-            let a11y = (t().group_changes_a11y)(&p.name);
-            delta_r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &a11y));
-            bar_chip(&painter, delta_rect, Icon::Changes, &delta_label, folder_font.clone(), if n > 0 { theme::TEXT } else { theme::TEXT_DIM }, delta_r.hovered());
-            if delta_r.clicked() {
-                events.push(Event::ShowChanges);
-            }
-            bar = bar.union(delta_rect);
-        }
-
-        // Empty group: the obvious action, in the middle of the canvas.
-        if world.members(&id).next().is_none() && vp.width() > 220.0 && vp.height() > 80.0 {
-            let empty_rect = Rect::from_center_size(vp.center(), vec2(220.0, 44.0));
-            let empty_r = ui.interact(empty_rect, eid.with("empty-add"), Sense::click());
-            empty_r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t().open_a_terminal));
-            big_button(&painter, empty_rect, t().open_a_terminal, empty_r.hovered());
-            if empty_r.clicked() {
-                events.push(Event::NewCard { at: None, project: Some(id.clone()), command: None, setup: None, cwd: None });
-            }
-        }
-
-        let head = ui.interact(header, eid.with("head"), Sense::click()).on_hover_text(t().group_header_hint);
-        // Close button at the end of the label, registered after: it wins the click.
-        let close_rect = Rect::from_min_size(pos2(header.max.x - CLOSE_W, header.min.y), vec2(CLOSE_W, HEADER_H));
-        let close = ui.interact(close_rect, eid.with("close"), Sense::click()).on_hover_text(t().close_group_hint);
-        let a11y = (t().close_group_a11y)(&p.name);
-        close.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &a11y));
-        let hot = close.hovered();
-        if hot {
-            painter.rect_filled(close_rect.shrink(3.0), CornerRadius::same(4), theme::FAILED);
-        }
-        icons::paint(&painter, Rect::from_center_size(close_rect.center(), Vec2::splat(ICON)), Icon::Close, if hot { theme::ON_ACCENT } else { theme::TEXT_DIM });
-        if close.clicked() {
-            events.push(Event::RequestCloseProject(id.clone()));
-        }
-        if head.double_clicked() {
-            self.start_rename(p);
-        }
-        head.context_menu(|ui| self.menu(ui, world, p, events));
-        bar
-    }
-
-    /// Input field over the label. Enter or click elsewhere: confirm; Escape: cancel.
-    fn edit_name(&mut self, ui: &mut Ui, header: Rect, font: FontId, events: &mut Vec<Event>) {
-        let Some(editing) = &mut self.editing else { return };
-        let text_id = Id::unique(("project-name", &editing.id));
-        let edit = TextEdit::singleline(&mut editing.text).id(text_id).frame(egui::Frame::NONE).font(font).text_color(theme::TEXT).desired_width(header.width() - 20.0);
-        let mut output = ui.scope_builder(egui::UiBuilder::new().max_rect(header.shrink2(vec2(10.0, 3.0))), |ui| edit.show(ui)).inner;
-        if editing.fresh {
-            editing.fresh = false;
-            output.response.request_focus();
-            let all = CCursorRange::two(CCursor::new(0), CCursor::new(editing.text.chars().count()));
-            output.state.cursor.set_char_range(Some(all));
-            output.state.store(ui.ctx(), text_id);
-            return;
-        }
-        if output.response.lost_focus() {
-            let cancelled = ui.input(|i| i.key_pressed(Key::Escape));
-            let editing = self.editing.take().expect("editing in progress");
-            if !cancelled {
-                events.extend(rename_event(editing));
+        if world.members(&p.id).next().is_none() && vp.width() > 220.0 && vp.height() > 80.0 {
+            let rect = Rect::from_center_size(vp.center(), vec2(220.0, 44.0));
+            let resp = widgets::named(ui.interact(rect, Id::unique(("empty-add", &p.id)), Sense::click()), t().open_a_terminal);
+            big_button(&ui.painter_at(vp), rect, t().open_a_terminal, resp.hovered());
+            if resp.clicked() {
+                events.push(Event::NewCard { at: None, project: Some(p.id.clone()), command: None, setup: None, cwd: None });
             }
         }
     }
@@ -671,7 +457,7 @@ impl Projects {
         events.push(Event::ToAgent(cmd));
     }
 
-    /// The group menu, of the open group (on its label) or of any one (in the rail).
+    /// The group menu, of the open group (on its name) or of any one (in the rail).
     pub fn menu(&mut self, ui: &mut Ui, world: &World, p: &Project, events: &mut Vec<Event>) {
         if ui.button(t().new_terminal_here).clicked() {
             events.push(Event::NewCard { at: Some(p.rect.center()), project: Some(p.id.clone()), command: None, setup: None, cwd: None });
@@ -683,7 +469,7 @@ impl Projects {
             ui.close();
         }
         if ui.button(t().rename_group).clicked() {
-            // The name is typed in the group's label: it must be on screen.
+            // The name is typed in the header, which shows the open group.
             if world.space.as_ref() != Some(&p.id) {
                 events.push(Event::EnterSpace(p.id.clone()));
             }
@@ -939,7 +725,7 @@ mod tests {
         w.add_card(outside);
         assert_eq!(cards_in(&w, "p"), vec![ia]);
         let (title, body) = close_message(&w, "p");
-        assert_eq!(title, "Fermer le groupe « API » ?");
+        assert_eq!(title, "Fermer le projet « API » ?");
         assert!(body.contains("server  —  « cargo run » en cours"), "{body}");
         assert!(cards_in(&w, "absent").is_empty());
     }
@@ -1007,7 +793,7 @@ mod tests {
     }
 
     #[test]
-    fn folder_suggestion_and_label() {
+    fn folder_suggestion() {
         crate::shell::i18n::set(crate::shell::i18n::Lang::Fr);
         let (mut w, id) = two_groups();
         assert_eq!(suggested_folder(&w, "api"), "");
@@ -1016,10 +802,6 @@ mod tests {
         assert_eq!(suggested_folder(&w, "web"), "", "not that of another group");
         w.projects[0].cwd = Some("~/api".into());
         assert_eq!(suggested_folder(&w, "api"), "~/api");
-        assert_eq!(folder_label(None), "Lier un dossier");
-        assert_eq!(folder_label(Some("~/api")), "~/api");
-        let long = folder_label(Some(&format!("/home/{}/fin", "x".repeat(60))));
-        assert!(long.starts_with('…') && long.ends_with("/fin") && long.chars().count() == 40, "{long}");
     }
 
     #[test]

@@ -14,7 +14,7 @@ pub mod world;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 
-use egui::{Align, CentralPanel, Frame, Id, Layout, Panel, Ui};
+use egui::{Align, CentralPanel, Frame, Id, Layout, Panel, Popup, Ui};
 
 use crate::features::agent_link::{AgentLink, AgentMode};
 use crate::features::canvas::Canvas;
@@ -23,7 +23,7 @@ use crate::features::filters::{self, Filters};
 use crate::features::jump::Jump;
 use crate::features::notifications::Notifications;
 use crate::features::persistence::{self, Persistence};
-use crate::features::projects::Projects;
+use crate::features::projects::{Projects, header};
 use crate::features::queue::Queue;
 use crate::features::shortcuts::Shortcuts;
 use crate::features::shortcuts::keymap::{Shortcut, shortcut_of};
@@ -31,11 +31,16 @@ use crate::features::spaces::{Spaces, rail};
 use crate::features::tasks::Tasks;
 use crate::features::terminal_card::{Launcher, TerminalCards};
 use crate::features::updates::Updates;
-use crate::features::wires::Wires;
+use crate::features::wires::{self, Wires};
 use crate::features::worktrees::Worktrees;
+use crate::features::worktrees::menu::ButtonWidths;
 use event::Event;
 use i18n::t;
 use world::{Card, Project, World};
+
+/// Height of the row under the header, and the least room of its filters next to the rest.
+const TOOLBAR_H: f32 = 34.0;
+const FILTERS_MIN_W: f32 = 220.0;
 
 pub struct Config {
     pub launcher: Launcher,
@@ -108,7 +113,7 @@ impl App {
         }
     }
 
-    /// Canvas area on screen (below the toolbar, right of the rail).
+    /// Canvas area on screen (below the header and its second row, right of the rail).
     pub fn viewport(&self) -> egui::Rect {
         self.canvas.viewport()
     }
@@ -141,7 +146,7 @@ impl App {
     fn typing_elsewhere(&self, ctx: &egui::Context) -> bool {
         ctx.memory(|m| m.focused().is_some())
             // A menu is open: Escape closes it, it does not interrupt what runs in the terminal.
-            || egui::Popup::is_any_open(ctx)
+            || Popup::is_any_open(ctx)
             || self.jump.is_open()
             || self.shortcuts_help.is_open()
             || self.cards.has_dialog()
@@ -180,8 +185,9 @@ impl App {
 
     fn run_shortcuts(&mut self, ctx: &egui::Context, events: &mut Vec<Event>) {
         for s in std::mem::take(&mut self.shortcuts) {
-            // The link list keeps the keyboard while it is open: it gives way.
+            // The link list and the menus keep the keyboard while they are open: they give way.
             self.wires.close_list();
+            Popup::close_all(ctx);
             match s {
                 Shortcut::Jump => self.jump.open(),
                 Shortcut::Help => self.shortcuts_help.open(),
@@ -230,7 +236,7 @@ impl App {
         self.run_shortcuts(&ctx, &mut events);
         self.agent.poll(&mut events);
         self.cards.poll(&mut self.world, &mut events);
-        self.changes.poll(&self.world, &mut events);
+        self.changes.poll(&mut self.world, &mut events);
         self.tasks.poll(&mut self.world, &mut events);
         self.worktrees.poll(&mut self.world);
         self.notifications.poll(&ctx, &mut events);
@@ -241,27 +247,8 @@ impl App {
         // The rail first: it takes the whole height, on the left of everything else.
         self.rail_ui(ui, &mut events);
 
-        // Two fixed rows: actions, then search and filters. No centered layout or automatic
-        // wrapping: the bar keeps its height no matter what.
-        Panel::top("toolbar").resizable(false).show(ui, |ui| {
-            ui.add_space(2.0);
-            ui.horizontal(|ui| {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    self.agent.status_ui(ui);
-                    self.changes.toolbar_ui(ui, &self.world, &mut events);
-                    self.tasks.toolbar_ui(ui, &self.world, &mut events);
-                    if let Some(err) = &self.persistence.last_error {
-                        widgets::warning(ui, t().layout_warning, theme::FAILED).on_hover_text(err);
-                    }
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| Filters::actions_ui(ui, &mut events));
-                });
-            });
-            self.filters.ui(ui, &self.world, &mut events);
-            ui.add_space(2.0);
-        });
-
-        // Under the toolbar, full width: only when the open group's repository has worktrees.
-        self.worktrees.ui(ui, &self.world, &mut events);
+        self.header_ui(ui, &mut events);
+        self.toolbar_ui(ui, &mut events);
         self.changes.panel_ui(ui, &self.world, &mut events);
         self.tasks.panel_ui(ui, &self.world, &mut events);
 
@@ -271,7 +258,6 @@ impl App {
             let vp = self.canvas.viewport();
             self.spaces.keep_open(&mut self.world, vp);
             self.projects.ui(ui, &self.world, vp, &mut events);
-            self.wires.ui(ui, &self.world, vp, &mut events);
             let filters = &self.filters;
             let dimmed = |w: &World, c: &Card| filters.dims(w, c);
             let wheel_taken = self.cards.ui(ui, &mut self.world, &dimmed, &mut events);
@@ -332,6 +318,86 @@ impl App {
             );
             updates.rail_ui(ui, false);
             spaces.rail.list_ui(ui, world, &mut menu, events);
+        });
+    }
+
+    /// The header, all about the open project, left to right (the order is set here, each slice draws
+    /// its part in the room `header::fit` gives it).
+    fn header_ui(&mut self, ui: &mut Ui, events: &mut Vec<Event>) {
+        let Self { world, projects, worktrees, wires, .. } = self;
+        let world: &World = world;
+        projects.keep_typed_name(world, events);
+        header::panel().show(ui, |ui| {
+            let Some(p) = world.open_group() else {
+                projects.terminal_button(ui, world, true, events);
+                return;
+            };
+            let branch = worktrees.button_widths(ui, world);
+            let links = Wires::chip_widths(ui, world);
+            let wanted = header::Wanted { branch: branch.map(|b| [b.branch, b.others, b.fixed]), ..projects.header_wanted(ui, p) };
+            let fit = header::fit(ui.available_width(), &wanted, |room| wires::split_links(&links, room), |chips| wires::row_width(&links, chips));
+            ui.horizontal_centered(|ui| {
+                ui.spacing_mut().item_spacing.x = header::GAP;
+                ui.scope(|ui| projects.name_ui(ui, world, p, fit.name, fit.alone, events));
+                if fit.alone {
+                    return;
+                }
+                if let Some(b) = branch {
+                    let widths = ButtonWidths { branch: fit.branch, others: if fit.others { b.others } else { 0.0 }, ..b };
+                    worktrees.menu_ui(ui, world, widths, events);
+                }
+                if let Some(width) = fit.folder {
+                    projects.folder_ui(ui, world, p, width, events);
+                }
+                ui.scope(|ui| wires.header_ui(ui, world, fit.chips, events));
+            });
+            projects.terminal_button(ui, world, fit.terminal_text, events);
+        });
+    }
+
+    /// The row under the header: search and filters, then the panels' buttons and what the agent,
+    /// its hooks and the layout have to say. Until the status bar (issue #75) takes them.
+    fn toolbar_ui(&mut self, ui: &mut Ui, events: &mut Vec<Event>) {
+        let Self { world, filters, agent, changes, tasks, persistence, .. } = self;
+        let world: &World = world;
+        let layout_error = persistence.last_error.as_deref();
+        let layout_warning = |ui: &mut Ui| {
+            if let Some(err) = layout_error {
+                widgets::warning(ui, t().layout_warning, theme::FAILED).on_hover_text(err);
+            }
+        };
+        Panel::top("toolbar").resizable(false).exact_size(TOOLBAR_H).show(ui, |ui| {
+            let id = Id::unique("toolbar-states");
+            let states: f32 = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+            let room = ui.available_width();
+            let used = ui.horizontal_centered(|ui| {
+                if room - states >= FILTERS_MIN_W {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        agent.status_ui(ui);
+                        changes.toolbar_ui(ui, world, events);
+                        tasks.toolbar_ui(ui, world, events);
+                        layout_warning(ui);
+                        let left = ui.available_width();
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| filters.ui(ui, world, events));
+                        room - left
+                    })
+                    .inner
+                } else {
+                    // No room for both: one row that scrolls, so nothing is pushed out of the window.
+                    let mut used = 0.0;
+                    filters::scrolling_row(ui, |ui| {
+                        let start = ui.cursor().min.x;
+                        tasks.toolbar_ui(ui, world, events);
+                        changes.toolbar_ui(ui, world, events);
+                        layout_warning(ui);
+                        agent.status_ui(ui);
+                        used = ui.cursor().min.x - start;
+                        filters.row_ui(ui, world, events);
+                    });
+                    used
+                }
+            });
+            ui.data_mut(|d| d.insert_temp(id, used.inner));
         });
     }
 

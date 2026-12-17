@@ -327,11 +327,14 @@ pub struct World {
     pub tasks_open: bool,
     /// Last file modification seen in each project's linked folder (Unix seconds).
     pub file_activity: BTreeMap<ProjectId, u64>,
-    /// Number of uncommitted files in each project's linked folder (Δ badge).
+    /// Number of uncommitted files in each project's linked folder.
     pub change_counts: BTreeMap<ProjectId, usize>,
     /// Worktree folder the "Changes" panel shows instead of the group's folder (kept by the
-    /// `changes` slice, picked in the worktrees strip).
+    /// `changes` slice, picked in the branch menu).
     pub viewed_worktrees: BTreeMap<ProjectId, String>,
+    /// Worktree folder whose branch that panel reviews, for the groups in review mode (kept by the
+    /// `changes` slice).
+    pub reviewed_worktrees: BTreeMap<ProjectId, String>,
     /// The git worktree each card's folder is in (kept by the `worktrees` slice).
     pub card_worktrees: BTreeMap<CardId, CardWorktree>,
     /// The task each card was started for (kept by the `tasks` slice).

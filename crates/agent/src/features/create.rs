@@ -15,7 +15,7 @@
 //!
 //! Known limit: if the agent (or git) is killed while `git worktree add` checks files out, a
 //! partial folder and its git entry stay. The plan then reports the folder as existing (and
-//! proposes a free name); the leftover shows in the worktrees strip, where the cleanup window
+//! proposes a free name); the leftover shows in the branch menu, where the cleanup window
 //! deals with it once it is merged or its folder is deleted (then pruned).
 
 use std::fs;

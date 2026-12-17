@@ -2,7 +2,7 @@
 //! merge request (the agent computes it: `AgentCmd::Review`, `ReviewFiles`, `ReviewDiff`).
 //!
 //! Which worktree: each group has at most one review, of a worktree of its repository named when
-//! it started (`Event::ReviewWorktree`, sent by the worktrees strip and by a task in review, or the
+//! it started (`Event::ReviewWorktree`, sent by the branch menu and by a task in review, or the
 //! mode switch on the group's own folder). It may be a linked worktree while the group's folder is
 //! the main checkout: the header names the worktree, and the mode switch ("Working changes")
 //! brings the group's folder back, the review kept for the next switch. The mode is kept per group
@@ -942,7 +942,7 @@ mod tests {
         crate::shell::i18n::set(crate::shell::i18n::Lang::En);
         let list = WorktreeList { key: "p".into(), repo: Some("/r".into()), default_branch: Some("origin/main".into()), worktrees: vec![], merged_branches: vec![] };
         let on_main = set("/r", Some("main"));
-        assert_eq!(unavailable(Some(&on_main), Some(&list), false), "The folder is on main: nothing to review here. Review a worktree from the strip, or a task in review.");
+        assert_eq!(unavailable(Some(&on_main), Some(&list), false), "The folder is on main: nothing to review here. Review a worktree from the branch menu, or a task in review.");
         assert_eq!(unavailable(Some(&on_main), None, false), "Waiting for the agent to list this folder's worktrees…", "not known yet, not \"not git\"");
         assert_eq!(unavailable(None, Some(&list), false), "Waiting for the agent to list this folder's worktrees…");
         let mut plain = on_main.clone();

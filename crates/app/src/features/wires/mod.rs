@@ -1,39 +1,48 @@
 //! Wires: links between groups (projects). Every group reachable from the open one, directly or
-//! through other groups, shows as a chip in one row under its label; a chip opens that group,
-//! its right-click menu removes a direct link. The button at the end of the row links another
-//! group, picked in a searchable list.
+//! through other groups, is in the header: the first ones as chips, the others in the menu of a
+//! "+N". A chip opens that group, its right-click menu removes a direct link (in the "+N" menu, a
+//! cross does). The button after them links another group, picked in a searchable list.
 
-use egui::emath::GuiRounding as _;
-use egui::{Align2, Color32, FontId, Id, Modal, Pos2, Rect, RichText, ScrollArea, Sense, TextEdit, Ui, Vec2, pos2, vec2};
+use egui::{Color32, CornerRadius, FontId, Id, Modal, Pos2, Rect, RichText, ScrollArea, Sense, TextEdit, Ui, Vec2, pos2, vec2};
 
 use crate::shell::event::Event;
 use crate::shell::fuzzy;
 use crate::shell::i18n::t;
-use crate::shell::icons::{self, Icon};
-use crate::shell::theme::{self, HEADER_H, LINKED_ROW_GAP, LINKED_ROW_H, PINNED_MARGIN};
-use crate::shell::widgets::{ICON, chip_frame, list_keys, named, project_atom, project_mark};
+use crate::shell::icons::Icon;
+use crate::shell::theme;
+use crate::shell::widgets::{self, CONTROL_H, ICON, MENU_ICON, MENU_PAD, list_keys, named, project_atom, project_mark};
 use crate::shell::world::{Project, ProjectId, Wire, World};
 
-const CHIP_GAP: f32 = 8.0;
-const CHIP_PAD: f32 = 8.0;
-/// Where the name starts in a chip: after the link icon and the project's mark.
-const NAME_X: f32 = CHIP_PAD + ICON + 22.0;
+/// Most linked groups shown as chips in the header.
+pub const MAX_CHIPS: usize = 2;
+/// Widest name in a chip.
+const NAME_MAX: f32 = 130.0;
+const PAD: f32 = 8.0;
+/// Between the parts of the row.
+const GAP: f32 = 2.0;
+const CHIP_H: f32 = 30.0;
+/// The square of a chip's color, and where its name starts.
+const MARK: f32 = 8.0;
+const NAME_X: f32 = PAD + MARK + 7.0;
+/// Widths of "+N" and of the link button.
+const MORE_W: f32 = 36.0;
+const ADD_W: f32 = 28.0;
+/// Menu of the "+N".
+const MENU_W: f32 = 300.0;
 
-/// Screen rects of the linked-group chips from `origin`, left to right, wrapping to a new line
-/// when a chip would pass `max_x`.
-pub fn row_rects(origin: Pos2, sizes: &[Vec2], max_x: f32) -> Vec<Rect> {
-    let mut at = origin;
-    sizes
-        .iter()
-        .map(|&size| {
-            if at.x > origin.x && at.x + size.x > max_x {
-                at = pos2(origin.x, at.y + LINKED_ROW_H + CHIP_GAP);
-            }
-            let r = Rect::from_min_size(at, size);
-            at.x = r.max.x + CHIP_GAP;
-            r
-        })
-        .collect()
+/// How many of the linked groups show as chips: the first ones, at most two, fewer when their
+/// `widths` do not fit in `room` with the "+N" that stands for the others.
+pub fn split_links(widths: &[f32], room: f32) -> usize {
+    let fits = |n: usize| row_width(widths, n) <= room;
+    (0..=widths.len().min(MAX_CHIPS)).rev().find(|&n| fits(n)).unwrap_or(0)
+}
+
+/// Width of the row with `n` chips of these `widths`: the link icon (dropped with the last chip,
+/// "+N" says enough), the chips, "+N" if others are left, the link button.
+pub fn row_width(widths: &[f32], n: usize) -> f32 {
+    let icon = if n == 0 && !widths.is_empty() { 0.0 } else { ICON + GAP };
+    let more = if n < widths.len() { MORE_W + GAP } else { 0.0 };
+    icon + widths[..n].iter().map(|w| w + GAP).sum::<f32>() + more + ADD_W
 }
 
 /// Groups that can be linked to `id`: all of them, by name, except itself and those already
@@ -68,62 +77,67 @@ impl Wires {
         self.list = None;
     }
 
-    /// The row under the open group's pinned bar: its linked groups, then the link button.
-    pub fn ui(&mut self, ui: &mut Ui, world: &World, vp: Rect, events: &mut Vec<Event>) {
+    /// Widths of the chips of the open group's linked groups, to share the header's room.
+    pub fn chip_widths(ui: &Ui, world: &World) -> Vec<f32> {
+        let linked = world.space.as_deref().map(|id| world.linked_groups(id)).unwrap_or_default();
+        linked.iter().map(|p| NAME_X + widgets::text_width(ui, &p.name, &font()).ceil().min(NAME_MAX) + PAD).collect()
+    }
+
+    /// The open group's links in the header: `chips` of them, "+N" for the others, the link button.
+    pub fn header_ui(&mut self, ui: &mut Ui, world: &World, chips: usize, events: &mut Vec<Event>) {
         let Some(open) = world.open_group() else { return };
         let linked = world.linked_groups(&open.id);
-        let origin = vp.min + vec2(PINNED_MARGIN, PINNED_MARGIN + HEADER_H + LINKED_ROW_GAP);
-        let font = FontId::proportional(13.0);
-        // A chip: the link icon, the project's color, its name. The button: the link and plus icons.
-        let name_w = |name: &str| ui.ctx().fonts_mut(|f| f.layout_no_wrap(name.to_string(), font.clone(), theme::TEXT).size().x);
-        let sizes: Vec<Vec2> = linked.iter().map(|p| vec2(NAME_X + name_w(&p.name) + CHIP_PAD, LINKED_ROW_H)).chain([vec2(2.0 * (CHIP_PAD + ICON) + 4.0, LINKED_ROW_H)]).collect();
-        // Rounded to the UI grid, like egui's own widgets.
-        let rects: Vec<Rect> = row_rects(origin, &sizes, vp.max.x - CHIP_GAP).into_iter().map(|r| r.round_ui()).collect();
-        // Above the cards (canvas layer), like the pinned bar, below menus and the palette. It
-        // starts at the row: over the bar, it would take its clicks.
-        egui::Area::new(Id::unique(("linked-row", &open.id))).order(egui::Order::Middle).fixed_pos(origin).show(ui.ctx(), |ui| {
-            ui.set_clip_rect(vp);
-            let chip = |ui: &mut Ui, n: usize, id: Id, project: Option<&Project>, label: &str, hint: &str| {
-                let resp = ui.interact(rects[n], id, Sense::click()).on_hover_text(hint).on_hover_cursor(egui::CursorIcon::PointingHand);
-                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
-                let painter = ui.painter_at(vp);
-                chip_frame(&painter, rects[n], resp.hovered());
-                let at = |x: f32| rects[n].left_center() + vec2(x, 0.0);
-                let icon = |x: f32, icon: Icon| icons::paint(&painter, Rect::from_center_size(at(x + ICON / 2.0), Vec2::splat(ICON)), icon, theme::TEXT_DIM);
-                icon(CHIP_PAD, Icon::Link);
-                match project {
-                    Some(p) => {
-                        project_mark(&painter, at(NAME_X - 11.0), theme::rgb(p.color));
-                        painter.text(at(NAME_X), Align2::LEFT_CENTER, &p.name, font.clone(), theme::TEXT);
-                    }
-                    None => icon(CHIP_PAD + ICON + 4.0, Icon::Plus),
+        let widths = Self::chip_widths(ui, world);
+        let (shown, others) = linked.split_at(chips.min(linked.len()));
+        ui.spacing_mut().item_spacing.x = GAP;
+        if !shown.is_empty() || others.is_empty() {
+            let (rect, _) = ui.allocate_exact_size(vec2(ICON, CONTROL_H), Sense::hover());
+            widgets::icon_at(ui, rect.min.x, rect.center().y, ICON, Icon::Link, theme::TEXT_DIM);
+        }
+        for (other, width) in shown.iter().zip(widths) {
+            let id = Id::unique(("wire-chip", &open.id, &other.id));
+            let resp = widgets::area_button(ui, id, vec2(width, CHIP_H), &(t().linked_project_a11y)(&other.name));
+            let (x, y) = (resp.rect.min.x, resp.rect.center().y);
+            let mark = Rect::from_center_size(pos2(x + PAD + MARK / 2.0, y), Vec2::splat(MARK));
+            ui.painter().rect_filled(mark, CornerRadius::same(2), theme::rgb(other.color));
+            widgets::text_at(ui, x + NAME_X, y, widgets::line(ui, &other.name, font(), theme::TEXT, width - NAME_X - PAD + 1.0));
+            let resp = resp.on_hover_text((t().linked_group_hint)(&other.name));
+            if resp.clicked() {
+                events.push(Event::EnterSpace(other.id.clone()));
+            }
+            resp.context_menu(|ui| match world.linked_through(&open.id, &other.id) {
+                Some(via) => {
+                    ui.label(RichText::new((t().linked_through)(&via.name)).color(theme::TEXT_DIM));
                 }
-                // The area must cover the chips for the pointer to reach them.
-                ui.expand_to_include_rect(rects[n]);
-                resp
-            };
-            for (n, other) in linked.iter().enumerate() {
-                let resp = chip(ui, n, Id::unique(("wire-chip", &open.id, &other.id)), Some(other), &(t().linked_project_a11y)(&other.name), &(t().linked_group_hint)(&other.name));
-                if resp.clicked() {
-                    events.push(Event::EnterSpace(other.id.clone()));
-                }
-                resp.context_menu(|ui| match world.linked_through(&open.id, &other.id) {
-                    Some(via) => {
-                        ui.label(RichText::new((t().linked_through)(&via.name)).color(theme::TEXT_DIM));
+                None => {
+                    if ui.button(t().remove_link).clicked() {
+                        events.push(Event::RemoveWire(open.id.clone(), other.id.clone()));
+                        ui.close();
                     }
-                    None => {
-                        if ui.button(t().remove_link).clicked() {
-                            events.push(Event::RemoveWire(open.id.clone(), other.id.clone()));
-                            ui.close();
-                        }
+                }
+            });
+        }
+        if !others.is_empty() {
+            let more = widgets::area_button(ui, Id::unique(("more-links", &open.id)), vec2(MORE_W, CHIP_H), &(t().more_links_a11y)(others.len()));
+            let text = widgets::line(ui, &format!("+{}", others.len()), font(), theme::TEXT, MORE_W);
+            widgets::text_at(ui, more.rect.center().x - text.size().x / 2.0, more.rect.center().y, text);
+            let names = others.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join("\n");
+            let more = more.on_hover_text(names);
+            widgets::menu(&more, MENU_W, false, |ui| {
+                let room = (ui.ctx().content_rect().height() - 120.0).max(2.0 * CONTROL_H);
+                ScrollArea::vertical().max_height(room).min_scrolled_height(room).show(ui, |ui| {
+                    for other in others {
+                        linked_row(ui, world, &open.id, other, events);
                     }
                 });
-            }
-            let n = linked.len();
-            if chip(ui, n, Id::unique(("link-button", &open.id)), None, t().link_project, t().link_project_hint).clicked() {
-                self.list = Some(LinkList { project: open.id.clone(), at: rects[n].left_bottom() + vec2(0.0, 4.0), query: String::new(), selected: 0 });
-            }
-        });
+            });
+        }
+        let link = widgets::area_button(ui, Id::unique(("link-button", &open.id)), vec2(ADD_W, CONTROL_H), t().link_project);
+        widgets::icon_at(ui, link.rect.center().x - MENU_ICON / 2.0, link.rect.center().y, MENU_ICON, Icon::Plus, theme::TEXT_DIM);
+        let under = link.rect.left_bottom() + vec2(0.0, 4.0);
+        if link.on_hover_text(t().link_project_hint).clicked() {
+            self.list = Some(LinkList { project: open.id.clone(), at: under, query: String::new(), selected: 0 });
+        }
     }
 
     /// The searchable list of groups to link: same keys as the "Go to" palette.
@@ -188,6 +202,45 @@ impl Wires {
             }
             _ => {}
         }
+    }
+}
+
+fn font() -> FontId {
+    FontId::proportional(14.0)
+}
+
+/// A linked group in the menu of the "+N": a click opens it. At the end of the row, the cross that
+/// removes the link, or the group it goes through.
+fn linked_row(ui: &mut Ui, world: &World, open: &str, other: &Project, events: &mut Vec<Event>) {
+    let (_, rect) = ui.allocate_space(vec2(ui.available_width(), CONTROL_H));
+    let resp = named(ui.interact(rect, Id::unique(("linked-row", &other.id)), Sense::click()), &(t().linked_project_a11y)(&other.name));
+    widgets::row_background(ui, &resp, rect, false);
+    let y = rect.center().y;
+    let mut right = rect.max.x - MENU_PAD;
+    match world.linked_through(open, &other.id) {
+        Some(via) => {
+            let text = widgets::line(ui, &(t().linked_through)(&via.name), FontId::proportional(12.0), theme::TEXT_DIM, rect.width() / 2.0);
+            right -= text.size().x;
+            widgets::text_at(ui, right, y, text);
+        }
+        None => {
+            let cross = Rect::from_center_size(pos2(rect.max.x - CONTROL_H / 2.0, y), Vec2::splat(CONTROL_H - 8.0));
+            let remove = named(ui.interact(cross, Id::unique(("linked-row-remove", &other.id)), Sense::click()), &(t().remove_link_a11y)(&other.name));
+            let hot = remove.hovered() || remove.has_focus();
+            widgets::icon_at(ui, cross.center().x - ICON / 2.0, y, ICON, Icon::Close, if hot { theme::FAILED } else { theme::TEXT_DIM });
+            right = cross.min.x;
+            if remove.on_hover_text(t().remove_link).clicked() {
+                events.push(Event::RemoveWire(open.to_string(), other.id.clone()));
+                ui.close();
+            }
+        }
+    }
+    project_mark(ui.painter(), pos2(rect.min.x + MENU_PAD + 5.0, y), theme::rgb(other.color));
+    let x = rect.min.x + MENU_PAD + 17.0;
+    widgets::text_at(ui, x, y, widgets::line(ui, &other.name, font(), theme::TEXT, right - PAD - x));
+    if resp.clicked() {
+        events.push(Event::EnterSpace(other.id.clone()));
+        ui.close();
     }
 }
 
@@ -270,17 +323,17 @@ mod tests {
     }
 
     #[test]
-    fn linked_chips_line_up_and_wrap_without_overlapping() {
-        let size = Vec2::new(80.0, LINKED_ROW_H);
-        let row = row_rects(pos2(100.0, 50.0), &[size, size], 1000.0);
-        assert_eq!(row[0].min, pos2(100.0, 50.0));
-        assert_eq!(row[1].min, pos2(100.0 + 80.0 + CHIP_GAP, 50.0), "same line, left to right");
-        let wrapped = row_rects(pos2(100.0, 50.0), &[size, size, size], 300.0);
-        assert_eq!(wrapped[1].min.y, 50.0);
-        assert_eq!(wrapped[2].min, pos2(100.0, 50.0 + LINKED_ROW_H + CHIP_GAP), "next line from the left");
-        assert!(!wrapped[0].intersects(wrapped[1]) && !wrapped[1].intersects(wrapped[2]));
-        // A chip wider than the space still goes on the first line.
-        let wide = row_rects(pos2(0.0, 0.0), &[Vec2::new(500.0, LINKED_ROW_H)], 300.0);
-        assert_eq!(wide[0].min, Pos2::ZERO);
+    fn at_most_two_links_then_a_count() {
+        let wide = [80.0; 5];
+        assert_eq!(split_links(&[], 1000.0), 0);
+        assert_eq!(split_links(&wide[..1], 1000.0), 1);
+        assert_eq!(split_links(&wide[..2], 1000.0), 2);
+        assert_eq!(split_links(&wide, 1000.0), 2, "then +3");
+        // The "+N" counts in the room: two chips fit alone, not with it.
+        let room = row_width(&wide[..2], 2);
+        assert_eq!((split_links(&wide[..2], room), split_links(&wide, room)), (2, 1));
+        assert_eq!(split_links(&wide[..2], room - 1.0), 1, "one gives way to +1");
+        assert_eq!(split_links(&wide, 20.0), 0, "only the count and the button");
+        assert!(row_width(&wide, 0) < row_width(&wide, 1));
     }
 }

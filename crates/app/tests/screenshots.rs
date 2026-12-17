@@ -455,6 +455,7 @@ fn ctrl_shift(h: &Harness<'_, App>, key: Key) {
 fn project() {
     let mut h = harness("project");
     demo_canvas(&mut h);
+    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Worktrees(WorktreeList { worktrees: api_worktrees().worktrees[..1].to_vec(), ..api_worktrees() }))]);
     ctrl_shift(&h, Key::Num1);
     steps(&mut h, 3);
     assert!(h.query_by_label("Linked project shop-web").is_some() && h.query_by_label("Linked project infra").is_some(), "linked groups shown as chips");
@@ -564,6 +565,7 @@ fn review() {
     steps(&mut h, 45);
     h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Worktrees(api_worktrees()))]);
     steps(&mut h, 3);
+    branch_menu(&mut h);
     h.get_by_label("Review").click();
     steps(&mut h, 3);
     let asked = |h: &Harness<'_, App>, review: bool| {
@@ -914,7 +916,8 @@ fn worktrees() {
     let mut h = harness("worktrees");
     worktrees_canvas(&mut h, false);
     // The badge elides a long branch in the middle.
-    assert!(h.query_by_label("3 worktrees").is_some() && h.query_by_label("Branch: feat/rate-li…-and-signup · rate-limit").is_some());
+    branch_menu(&mut h);
+    assert!(h.query_by_label("Worktrees").is_some() && h.query_by_label("Branch: feat/rate-li…-and-signup · rate-limit").is_some());
     h.event(egui::Event::PointerGone);
     save(&mut h, "worktrees");
 }
@@ -925,7 +928,8 @@ fn new_worktree() {
     let mut h = harness("new-worktree");
     worktrees_canvas(&mut h, false);
     h.state_mut().world.projects[0].templates = vec![tcanvas::shell::world::CommandTemplate { name: "Claude".into(), command: "claude".into(), task: false }];
-    h.get_by_label("Worktree").click();
+    branch_menu(&mut h);
+    h.get_by_label("New worktree…").click();
     steps(&mut h, 3);
     assert!(h.state().worktrees.create_open());
     // Typed into the dialog, then the agent's answer for that folder: free, not ignored by git.
@@ -972,7 +976,8 @@ fn new_worktree() {
 fn cleanup() {
     let mut h = harness("cleanup");
     worktrees_canvas(&mut h, true);
-    h.get_by_label("2 to clean up").click();
+    branch_menu(&mut h);
+    h.get_by_label("Clean up worktrees (5)…").click();
     steps(&mut h, 3);
     // The agent's answer to the size request sent when the window opened.
     let sizes = [("/home/me/code/shop-api-argon2", 412), ("/home/me/code/shop-api-csv-export", 1_310)]
@@ -1283,6 +1288,12 @@ fn mockup_claude() -> String {
     screen(v)
 }
 
+/// Opens the open project's branch menu.
+fn branch_menu(h: &mut Harness<'_, App>) {
+    h.get_by_label_contains("Branch main").click();
+    steps(h, 4);
+}
+
 /// What the mockups show: 18 projects, the open one with three terminals (Claude Code waits in the
 /// first, focused), two linked projects and two other worktrees; terminals waiting, at work or
 /// failed in five other projects; a task to review and two ready ones.
@@ -1372,6 +1383,9 @@ fn mockup_canvas(name: &str) -> Harness<'static, App> {
         Event::EnterSpace("p-api".into()),
         Event::FocusCard("m0".into()),
     ]);
+    // The commands of the open project.
+    h.state_mut().world.projects[0].templates =
+        ["Test", "Trap", "Long", "Error"].map(|name| tcanvas::shell::world::CommandTemplate { name: name.into(), command: format!("make {}", name.to_lowercase()), task: false }).to_vec();
     // Two other projects with changes: only the open one's are shown.
     h.state_mut().world.change_counts.extend([("p-web".to_string(), 2), ("p-infra".to_string(), 1)]);
     steps(&mut h, 45);
@@ -1381,7 +1395,8 @@ fn mockup_canvas(name: &str) -> Harness<'static, App> {
 }
 
 /// The mockups' content in the app as it is now, to compare with them (not in the README, nor in
-/// git): the workspace, the same with the rail collapsed, then its changes and its tasks.
+/// git): the workspace, the same with the rail collapsed, the header's menus, then its changes and
+/// its tasks.
 #[test]
 #[ignore = "renders the app next to its mockups; run ./scripts/screenshots.sh mockup"]
 fn mockup() {
@@ -1394,6 +1409,18 @@ fn mockup() {
     h.event(egui::Event::PointerGone);
     save(&mut h, "mockup-rail-collapsed");
     h.get_by_label("Expand the rail").click();
+    steps(&mut h, 4);
+
+    branch_menu(&mut h);
+    h.event(egui::Event::PointerGone);
+    save(&mut h, "mockup-branch-menu");
+    h.key_press(Key::Escape);
+    steps(&mut h, 4);
+    h.get_by_label("Terminal templates of group api").click();
+    steps(&mut h, 4);
+    h.event(egui::Event::PointerGone);
+    save(&mut h, "mockup-terminal-menu");
+    h.key_press(Key::Escape);
     steps(&mut h, 4);
 
     h.get_by_label("Changes (4)").click();

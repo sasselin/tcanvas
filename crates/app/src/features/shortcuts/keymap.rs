@@ -212,6 +212,7 @@ pub fn sections() -> Vec<Section> {
             rows: vec![
                 row(vec![Combo::plain(Input::DoubleClick)], tx.key_rename_group),
                 row(vec![Combo::plain(Input::RightClick)], tx.key_group_menu),
+                row(vec![Combo::plain(Input::Click)], tx.key_branch_menu),
                 row(vec![Combo::plain(Input::Click)], tx.key_link),
                 row(vec![Combo::plain(Input::Click)], tx.key_open_linked),
                 row(vec![Combo::plain(Input::RightClick)], tx.key_unlink),
@@ -252,11 +253,12 @@ mod tests {
         let rows: Vec<(String, &str)> = sections().iter().flat_map(|s| s.rows.iter()).map(|r| (r.combos.iter().map(|c| c.format()).collect::<Vec<_>>().join(" / "), r.action)).collect();
         for (combo, action) in [
             ("Ctrl+Shift+0", "Frame the whole project (or the filter's matches)"),
-            ("click", "Link button under the project label: link it to another one"),
+            ("click", "Branch button, at the top: the worktrees (changes, review, terminals, new one, clean up)"),
+            ("click", "Link button, after the linked projects at the top: link another one"),
             ("click", "Linked project: open it"),
             ("right-click", "Linked project: menu, to remove a direct link"),
-            ("double-click", "Project label: rename"),
-            ("right-click", "Project label: project menu"),
+            ("double-click", "Project name, at the top: rename"),
+            ("right-click", "Project name, at the top: project menu (also its … button)"),
             ("Ctrl+Shift+Q", "Show or hide the Your turn list, in the left rail"),
             ("Ctrl+Shift+J", "Go to the next item of the Your turn list"),
             ("click", "Your turn list: go to the terminal or the task"),
@@ -268,7 +270,7 @@ mod tests {
             ("drag", "Changes panel, line between the list and the diff: resize them"),
             ("double-click", "Changes panel, line between the list and the diff: default size"),
             ("right-click", "Task: its menu"),
-            ("Ctrl+click", "Status in the top bar: add it to the filter"),
+            ("Ctrl+click", "Status under the header: add it to the filter"),
         ] {
             assert!(rows.iter().any(|(c, a)| c == combo && *a == action), "{combo}: {action}");
         }
