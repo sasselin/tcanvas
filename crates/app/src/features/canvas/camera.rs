@@ -47,7 +47,7 @@ impl Camera {
 
     /// Follows a viewport resize (side panel, window, a bar appearing above) so that content
     /// does not drift with the viewport's center: it stays where it is on screen, and the bar or
-    /// the panel simply covers or uncovers a strip of it. That holds when both edges of an axis
+    /// the panel simply covers or uncovers a part of it. That holds when both edges of an axis
     /// move at once (the rail collapses as the window gets narrow); only a viewport moved as a
     /// whole takes its content along.
     pub fn keep_anchor(&mut self, old_vp: Rect, new_vp: Rect) {
@@ -59,8 +59,8 @@ impl Camera {
 
     /// Follows a viewport change. `framed`: the view is still the app's framing of that world
     /// area (a space just opened, a "show all"...), untouched by the user since. When the top or
-    /// left edge moved (a strip above, a panel on the left), a framed view is framed again for the
-    /// new viewport, at once (nothing would be hidden under the strip or the panel); any other
+    /// left edge moved (a bar above, a panel on the left), a framed view is framed again for the
+    /// new viewport, at once (nothing would be hidden under the bar or the panel); any other
     /// view keeps its screen positions (`keep_anchor`).
     pub fn follow_viewport(&mut self, old_vp: Rect, new_vp: Rect, framed: Option<Rect>) {
         match framed.filter(|_| leading_edge_moved(old_vp, new_vp)) {
@@ -168,7 +168,7 @@ mod tests {
         let mut cam = Camera { center: pos2(300.0, -80.0), zoom: 0.6 };
         let p = pos2(512.0, 77.0);
         let before = cam.to_screen(p, vp());
-        // Only the top edge moves down (a strip under the toolbar), then back up.
+        // Only the top edge moves down (a bar above the canvas), then back up.
         let shorter = Rect::from_min_max(vp().min + Vec2::new(0.0, 28.0), vp().max);
         cam.keep_anchor(vp(), shorter);
         assert!(close(cam.to_screen(p, shorter), before));
@@ -196,7 +196,7 @@ mod tests {
     fn a_framed_view_is_framed_again_when_the_top_or_left_edge_moves() {
         let target = Rect::from_min_size(pos2(0.0, 0.0), Vec2::new(1000.0, 500.0));
         for new_vp in [
-            // A strip under the toolbar.
+            // A bar above the canvas.
             Rect::from_min_max(vp().min + Vec2::new(0.0, 50.0), vp().max),
             // A panel on the left.
             Rect::from_min_max(vp().min + Vec2::new(300.0, 0.0), vp().max),

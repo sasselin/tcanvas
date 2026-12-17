@@ -1,4 +1,4 @@
-//! Cleanup window, opened from the worktrees strip: the open group's linked worktrees that are
+//! Cleanup window, opened from the branch menu: the open group's linked worktrees that are
 //! safe to remove (with their size and the total to reclaim), the others with the reason they
 //! are kept, the merged branches without a worktree, and a prune action for entries whose folder
 //! is missing. Every removal goes through a confirmation, by click only, listing exactly what
@@ -52,6 +52,12 @@ pub fn verdict(wt: &Worktree, list: &WorktreeList, world: &World) -> Option<Keep
 /// The worktrees safe to remove, in list order.
 pub fn removable<'a>(list: &'a WorktreeList, world: &World) -> Vec<&'a Worktree> {
     list.worktrees.iter().filter(|w| verdict(w, list, world).is_none()).collect()
+}
+
+/// How many things the window offers to clean up: worktrees, entries whose folder is gone, and merged
+/// branches without a worktree.
+pub fn offered(list: &WorktreeList, world: &World) -> usize {
+    removable(list, world).len() + list.worktrees.iter().filter(|w| w.prunable).count() + list.merged_branches.len()
 }
 
 /// The branch to delete along with a worktree: when asked, and only if `git branch -d` will
@@ -366,7 +372,7 @@ impl CleanupWindow {
         let mut open = true;
         // Opens centered near the top, like the "Go to" palette and the "Your turn" list (egui's
         // default spot is flush against the left edge); it can still be moved.
-        let at = ctx.content_rect().center_top() + egui::vec2(0.0, 80.0);
+        let at = ctx.content_rect().center_top() + egui::vec2(0.0, 96.0);
         let window = Window::new(title).id(Id::unique("worktree-cleanup")).pivot(egui::Align2::CENTER_TOP).default_pos(at);
         window.collapsible(false).resizable(false).default_width(560.0).open(&mut open).show(ctx, |ui| {
             let max = ctx.content_rect().height() * 0.6;

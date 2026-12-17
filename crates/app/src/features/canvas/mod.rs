@@ -222,7 +222,7 @@ impl Canvas {
         self.framed = None;
     }
 
-    /// The canvas got another viewport (a panel or a strip shown or hidden, the window resized).
+    /// The canvas got another viewport (a panel shown or hidden, the window resized).
     /// The view follows it (`Camera::follow_viewport`): a view still framed by the app is framed
     /// again when the top or left edge moved, any other view keeps the cards where they are on
     /// screen. A flight in progress keeps going: its start follows like the view, and a flight
@@ -284,8 +284,8 @@ mod tests {
         Rect::from_min_size(pos2(0.0, 60.0), Vec2::new(1200.0, 800.0))
     }
 
-    /// Below a strip that appeared under the toolbar.
-    fn below_strip() -> Rect {
+    /// Below a bar that appeared above the canvas.
+    fn below_bar() -> Rect {
         Rect::from_min_max(vp().min + Vec2::new(0.0, 40.0), vp().max)
     }
 
@@ -317,13 +317,13 @@ mod tests {
     }
 
     #[test]
-    fn an_opened_space_is_framed_again_below_a_strip_or_beside_a_left_panel() {
+    fn an_opened_space_is_framed_again_below_a_bar_or_beside_a_left_panel() {
         let (mut c, mut w) = opened();
-        c.viewport_changed(&mut w, below_strip());
-        assert_eq!(w.camera, Camera::fitting(group(), below_strip(), FIT_MARGIN, FIT_MAX_ZOOM));
-        assert!(below_strip().contains_rect(w.camera.rect_to_screen(group(), below_strip())));
+        c.viewport_changed(&mut w, below_bar());
+        assert_eq!(w.camera, Camera::fitting(group(), below_bar(), FIT_MARGIN, FIT_MAX_ZOOM));
+        assert!(below_bar().contains_rect(w.camera.rect_to_screen(group(), below_bar())));
         // Still the framing: a panel on the left frames it again too.
-        let beside = Rect::from_min_max(below_strip().min + Vec2::new(350.0, 0.0), below_strip().max);
+        let beside = Rect::from_min_max(below_bar().min + Vec2::new(350.0, 0.0), below_bar().max);
         c.viewport_changed(&mut w, beside);
         assert_eq!(w.camera, Camera::fitting(group(), beside, FIT_MARGIN, FIT_MAX_ZOOM));
     }
@@ -335,14 +335,14 @@ mod tests {
         c.user_moved();
         let p = pos2(100.0, 100.0);
         let before = w.camera.to_screen(p, vp());
-        c.viewport_changed(&mut w, below_strip());
-        assert!((w.camera.to_screen(p, below_strip()) - before).length() < 1e-3);
+        c.viewport_changed(&mut w, below_bar());
+        assert!((w.camera.to_screen(p, below_bar()) - before).length() < 1e-3);
         // Moved by something other than the canvas: not framed either.
         let (mut c, mut w) = opened();
         w.camera.center += Vec2::new(300.0, 0.0);
         let before = w.camera.to_screen(p, vp());
-        c.viewport_changed(&mut w, below_strip());
-        assert!((w.camera.to_screen(p, below_strip()) - before).length() < 1e-3);
+        c.viewport_changed(&mut w, below_bar());
+        assert!((w.camera.to_screen(p, below_bar()) - before).length() < 1e-3);
     }
 
     #[test]
@@ -351,16 +351,16 @@ mod tests {
         let target = Rect::from_min_size(pos2(5000.0, 0.0), Vec2::new(800.0, 400.0));
         c.handle(&Event::FitRect(target), &mut w, &mut vec![]);
         assert!(c.framed.is_none(), "not framed while flying");
-        c.viewport_changed(&mut w, below_strip());
+        c.viewport_changed(&mut w, below_bar());
         let f = c.flight.as_ref().expect("still flying");
-        assert_eq!(f.to, Camera::fitting(target, below_strip(), FIT_MARGIN, FIT_MAX_ZOOM), "it lands framed in the new viewport");
+        assert_eq!(f.to, Camera::fitting(target, below_bar(), FIT_MARGIN, FIT_MAX_ZOOM), "it lands framed in the new viewport");
         // A flight to a view (no area to frame) keeps its destination's screen positions.
         let (mut c, mut w) = opened();
         let to = Camera { center: pos2(-3000.0, 50.0), zoom: 0.5 };
         c.handle(&Event::FlyCamera(to), &mut w, &mut vec![]);
-        c.viewport_changed(&mut w, below_strip());
+        c.viewport_changed(&mut w, below_bar());
         let mut expected = to;
-        expected.keep_anchor(vp(), below_strip());
+        expected.keep_anchor(vp(), below_bar());
         assert_eq!(c.flight.as_ref().expect("still flying").to, expected);
         assert!(c.framed.is_none());
     }

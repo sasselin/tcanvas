@@ -1,4 +1,4 @@
-//! Top bar: new terminal, search, status filters (within the open space).
+//! Search and status filters (within the open space), in the row under the header.
 //! Non-matching cards are dimmed, never hidden: you keep your bearings.
 //! Enabling a filter frames the view on the matches; removing it restores the previous view.
 //! Status chips are always all there (disabled at 0): the bar never shifts under
@@ -51,9 +51,6 @@ impl StatusKind {
 }
 
 pub const SEARCH_ID: &str = "filters-search";
-
-/// Below this width, the new terminal button loses its text.
-const NARROW_WINDOW: f32 = 800.0;
 
 #[derive(Default)]
 pub struct Filters {
@@ -145,31 +142,18 @@ impl Filters {
         }
     }
 
-    /// The new terminal button (first row of the bar).
-    pub fn actions_ui(ui: &mut Ui, events: &mut Vec<Event>) {
-        // The icon alone in a narrow window: the bar's other buttons keep their place.
-        let wide = ui.ctx().content_rect().width() >= NARROW_WINDOW;
-        let terminal = if wide { widgets::primary(Some(Icon::Plus), t().new_terminal_button) } else { widgets::primary(Some(Icon::Plus), "") };
-        if widgets::named(ui.add(terminal), t().new_terminal_button).on_hover_text(t().new_terminal_hint).clicked() {
-            events.push(Event::NewCard { at: None, project: None, command: None, setup: None, cwd: None });
-        }
-    }
-
-    /// Search, status filters, "Show all" (second row of the bar). When they do not fit, the row
-    /// scrolls sideways with the mouse wheel.
+    /// Search, status filters, "Show all". When they do not fit, the row scrolls (`scrolling_row`).
     pub fn ui(&mut self, ui: &mut Ui, world: &World, events: &mut Vec<Event>) {
-        // The vertical wheel scrolls the row: no Shift needed.
-        let row = ScrollArea::horizontal().id_salt("filters").scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden).scroll_source(ScrollSource::MOUSE_WHEEL);
-        ui.scope(|ui| {
-            ui.style_mut().always_scroll_the_only_direction = true;
-            row.show(ui, |ui| ui.horizontal(|ui| self.row_ui(ui, world, events)));
-        });
+        scrolling_row(ui, |ui| self.row_ui(ui, world, events));
     }
 
-    fn row_ui(&mut self, ui: &mut Ui, world: &World, events: &mut Vec<Event>) {
+    /// The same, in a row that already scrolls.
+    pub fn row_ui(&mut self, ui: &mut Ui, world: &World, events: &mut Vec<Event>) {
         let was_active = self.is_active();
         {
-            let search = ui.add(TextEdit::singleline(&mut self.text).id(Id::unique(SEARCH_ID)).hint_text(t().filter_hint).desired_width(200.0));
+            // Shorter when the whole row would not show.
+            let width = if ui.clip_rect().width() < 840.0 { 130.0 } else { 200.0 };
+            let search = ui.add(TextEdit::singleline(&mut self.text).id(Id::unique(SEARCH_ID)).hint_text(t().filter_hint).desired_width(width));
             // While typing we only dim; Enter frames the matches.
             let mut fit = search.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             let mut changed = search.changed() || fit;
@@ -210,6 +194,16 @@ impl Filters {
             }
         }
     }
+}
+
+/// A row of widgets that scrolls sideways with the mouse wheel when it does not fit.
+pub fn scrolling_row(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    // The vertical wheel scrolls the row: no Shift needed.
+    let row = ScrollArea::horizontal().id_salt("filters").scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden).scroll_source(ScrollSource::MOUSE_WHEEL);
+    ui.scope(|ui| {
+        ui.style_mut().always_scroll_the_only_direction = true;
+        row.show(ui, |ui| ui.horizontal(add));
+    });
 }
 
 fn toggle<T: Ord>(set: &mut BTreeSet<T>, v: T) {

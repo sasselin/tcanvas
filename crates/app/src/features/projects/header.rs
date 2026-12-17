@@ -1,0 +1,406 @@
+//! The header above the canvas, all about the open project: its name and menu, its branch, its
+//! folder, its linked projects, then the new terminal button. The shell lays the parts out
+//! (`App::header_ui`): each slice says how wide its part is, `fit` shares the room, each slice
+//! draws its part. The branch comes from `worktrees`, the links from `wires`, the rest from here.
+
+use egui::text::CCursor;
+use egui::text_selection::CCursorRange;
+use egui::{CornerRadius, FontId, Frame, Id, Key, Margin, Panel, Popup, Rect, RichText, Sense, Stroke, StrokeKind, TextEdit, Ui, pos2, vec2};
+
+use super::{Editing, Projects, menu_name};
+use crate::shell::event::Event;
+use crate::shell::fonts;
+use crate::shell::i18n::t;
+use crate::shell::icons::Icon;
+use crate::shell::theme;
+use crate::shell::widgets::{self, CONTROL_H, ICON, MENU_ICON, MENU_PAD};
+use crate::shell::world::{Project, World};
+
+pub const HEIGHT: f32 = 52.0;
+/// Between two parts.
+pub const GAP: f32 = 10.0;
+/// Left and right ends of the header.
+const LEFT: f32 = 18.0;
+const RIGHT: f32 = 12.0;
+
+/// Between the name and its "..." button, and the width of that button.
+const MENU_GAP: f32 = 4.0;
+const MORE_W: f32 = 26.0;
+/// Widest name; what it keeps while the other parts give way; its least.
+const NAME_MAX: f32 = 360.0;
+const NAME_KEPT: f32 = 110.0;
+const NAME_MIN: f32 = 40.0;
+/// The field the name is typed in: its width, its least.
+const FIELD_W: f32 = 240.0;
+const FIELD_MIN: f32 = 160.0;
+
+/// Around the folder's icon and text, and between them.
+const PAD: f32 = 8.0;
+const ICON_GAP: f32 = 6.0;
+const FOLDER_MAX: f32 = 320.0;
+/// Shorter than this, a path says nothing: the icon alone.
+const FOLDER_MIN: f32 = 48.0;
+/// Shortest branch name, before everything else has given way.
+const BRANCH_MIN: f32 = 96.0;
+
+/// Between an icon and a text of the new terminal button, and the width of its arrow.
+const PLUS_GAP: f32 = 7.0;
+const ARROW_W: f32 = 28.0;
+/// Width of the menus.
+const TERMINAL_MENU_W: f32 = 250.0;
+
+/// How wide each part would be with all the room it wants.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Wanted {
+    pub name: f32,
+    /// The name is being typed: its field must stay usable.
+    pub typing: bool,
+    /// The branch, "and 2 more", and what the button needs around them. `None`: not in git.
+    pub branch: Option<[f32; 3]>,
+    /// The folder's text.
+    pub folder: f32,
+    /// The text of the new terminal button.
+    pub terminal: f32,
+}
+
+/// What each part gets.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fit {
+    pub name: f32,
+    /// Only the field is drawn: the window is too narrow for the rest while the name is typed.
+    pub alone: bool,
+    pub branch: f32,
+    pub others: bool,
+    /// Width of its text (0: its icon alone). `None`: hidden, the project's menu has it.
+    pub folder: Option<f32>,
+    /// Linked projects shown, before their "+N".
+    pub chips: usize,
+    pub terminal_text: bool,
+}
+
+/// Shares `room` between the parts. In order, until it all fits: the folder shrinks, then keeps
+/// only its icon; the branch name shrinks; the linked projects go to their "+N", the last first;
+/// "Terminal" keeps only its plus; "and 2 more" goes; the project's name shrinks; the branch keeps
+/// only its icon; the folder goes; the project's name shrinks to a few letters. `split(room)`: how
+/// many linked projects show as chips in that room; `links(n)`: the width they take then.
+pub fn fit(room: f32, w: &Wanted, split: impl Fn(f32) -> usize, links: impl Fn(usize) -> f32) -> Fit {
+    let chips = split(f32::INFINITY);
+    let mut f = Fit { name: w.name, alone: false, branch: w.branch.map_or(0.0, |b| b[0]), others: w.branch.is_some_and(|b| b[1] > 0.0), folder: Some(w.folder), chips, terminal_text: true };
+    let over = |f: &Fit| {
+        let branch = w.branch.map_or(0.0, |b| f.branch + if f.others { b[1] } else { 0.0 } + b[2] + GAP);
+        let folder = f.folder.map_or(0.0, |text| folder_width(text) + GAP);
+        f.name + MENU_GAP + MORE_W + GAP + branch + folder + links(f.chips) + GAP + terminal_width(w.terminal, f.terminal_text, true) - room
+    };
+    // What a width becomes when it gives way, down to `min`.
+    let give = |width: f32, over: f32, min: f32| if over > 0.0 { (width - over).max(min).min(width) } else { width };
+    let min_name = if w.typing { FIELD_MIN } else { NAME_MIN };
+
+    f.folder = Some(give(w.folder, over(&f), FOLDER_MIN));
+    if over(&f) > 0.0 {
+        f.folder = Some(0.0);
+    }
+    f.branch = give(f.branch, over(&f), BRANCH_MIN);
+    if over(&f) > 0.0 {
+        f.chips = split(links(f.chips) - over(&f));
+    }
+    f.terminal_text = over(&f) <= 0.0;
+    f.others &= over(&f) <= 0.0;
+    f.name = give(f.name, over(&f), NAME_KEPT.max(min_name));
+    if over(&f) > 0.0 {
+        f.branch = 0.0;
+    }
+    if over(&f) > 0.0 {
+        f.folder = None;
+    }
+    f.name = give(f.name, over(&f), min_name);
+    // A part that went as a whole may leave more than was missing: the branch, then the folder, take
+    // it back.
+    if let Some(b) = w.branch.filter(|_| f.branch > 0.0) {
+        f.branch = (f.branch - over(&f)).clamp(f.branch, b[0].max(f.branch));
+    }
+    let text = -over(&f) - ICON_GAP;
+    if f.folder == Some(0.0) && text >= FOLDER_MIN {
+        f.folder = Some(text.min(w.folder));
+    }
+    if w.typing && over(&f) > 0.0 {
+        f.alone = true;
+        f.name = w.name.min(room - GAP - terminal_width(w.terminal, f.terminal_text, true));
+    }
+    f
+}
+
+fn folder_width(text: f32) -> f32 {
+    2.0 * PAD + ICON + if text > 0.0 { ICON_GAP + text } else { 0.0 }
+}
+
+/// The new terminal button, with its arrow when a project is open.
+fn terminal_width(text: f32, show_text: bool, arrow: bool) -> f32 {
+    2.0 * MENU_PAD + MENU_ICON + if show_text { PLUS_GAP + text } else { 0.0 } + if arrow { 1.0 + ARROW_W } else { 0.0 }
+}
+
+fn name_font() -> FontId {
+    FontId::new(18.0, fonts::strong())
+}
+
+fn font() -> FontId {
+    FontId::proportional(14.0)
+}
+
+fn terminal_font() -> FontId {
+    FontId::new(14.0, fonts::strong())
+}
+
+/// What the folder button says: the whole path, or how to link one.
+fn folder_text(p: &Project) -> &str {
+    p.cwd.as_deref().unwrap_or(t().link_a_folder)
+}
+
+/// The header's panel: draw it right after the rail.
+pub fn panel() -> Panel {
+    let frame = Frame::new().fill(theme::SURFACE).inner_margin(Margin { left: LEFT as i8, right: RIGHT as i8, top: 0, bottom: 0 });
+    Panel::top("header").resizable(false).exact_size(HEIGHT).frame(frame)
+}
+
+impl Projects {
+    /// How much room the parts drawn here want (the branch is its slice's).
+    pub fn header_wanted(&self, ui: &Ui, p: &Project) -> Wanted {
+        let typing = self.editing.as_ref().is_some_and(|e| e.id == p.id);
+        let name = widgets::text_width(ui, &p.name, &name_font()).ceil();
+        Wanted {
+            name: if typing { name.clamp(FIELD_W, NAME_MAX) } else { name.min(NAME_MAX) },
+            typing,
+            branch: None,
+            folder: (widgets::text_width(ui, folder_text(p), &font()).ceil() + 1.0).min(FOLDER_MAX),
+            terminal: widgets::text_width(ui, t().new_terminal_button, &terminal_font()).ceil(),
+        }
+    }
+
+    /// Another group was opened while a name was typed: its field is gone, which counts as a click
+    /// elsewhere (`fresh`: the group to rename opens at the end of this frame).
+    pub fn keep_typed_name(&mut self, world: &World, events: &mut Vec<Event>) {
+        if let Some(e) = self.editing.take_if(|e| !e.fresh && world.space.as_ref() != Some(&e.id)) {
+            events.extend(rename_event(e));
+        }
+    }
+
+    /// The project's name (or the field to change it), then its menu unless the field is `alone`.
+    pub fn name_ui(&mut self, ui: &mut Ui, world: &World, p: &Project, width: f32, alone: bool, events: &mut Vec<Event>) {
+        ui.spacing_mut().item_spacing.x = MENU_GAP;
+        if self.editing.as_ref().is_some_and(|e| e.id == p.id) {
+            let (_, rect) = ui.allocate_space(vec2(width, CONTROL_H));
+            self.edit_name(ui, rect, events);
+        } else {
+            let (_, rect) = ui.allocate_space(vec2(width, CONTROL_H));
+            let name = widgets::named(ui.interact(rect, Id::unique(("project-title", &p.id)), Sense::click()), &(t().project_title_a11y)(&p.name));
+            if name.has_focus() {
+                ui.painter().rect_stroke(rect.expand2(vec2(4.0, 0.0)), CornerRadius::same(theme::RADIUS), Stroke::new(1.5, theme::FOCUS), StrokeKind::Inside);
+            }
+            let text = widgets::line(ui, &p.name, name_font(), theme::TEXT, width + 1.0);
+            let hint = if text.elided { format!("{}\n{}", p.name, t().group_header_hint) } else { t().group_header_hint.to_string() };
+            widgets::text_at(ui, rect.min.x, rect.center().y, text);
+            let name = name.on_hover_text(hint);
+            if name.double_clicked() {
+                self.start_rename(p);
+            }
+            name.context_menu(|ui| self.menu(ui, world, p, events));
+        }
+        if alone {
+            return;
+        }
+        let more = widgets::area_button(ui, Id::unique(("project-menu", &p.id)), vec2(MORE_W, 30.0), &(t().project_menu_a11y)(&p.name));
+        widgets::icon_at(ui, more.rect.center().x - ICON / 2.0, more.rect.center().y, ICON, Icon::More, theme::TEXT_DIM);
+        Popup::menu(&more).gap(6.0).show(|ui| self.menu(ui, world, p, events));
+    }
+
+    /// The field in place of the name. Enter or click elsewhere: confirm; Escape: cancel.
+    fn edit_name(&mut self, ui: &mut Ui, rect: Rect, events: &mut Vec<Event>) {
+        let Some(editing) = &mut self.editing else { return };
+        ui.painter().rect(rect, CornerRadius::same(theme::RADIUS), theme::BG, Stroke::new(1.5, theme::FOCUS), StrokeKind::Inside);
+        let text_id = Id::unique(("project-name", &editing.id));
+        let edit = TextEdit::singleline(&mut editing.text).id(text_id).frame(Frame::NONE).font(name_font()).text_color(theme::TEXT).desired_width(rect.width() - 16.0);
+        let mut output = ui.scope_builder(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(8.0, 4.0))), |ui| edit.show(ui)).inner;
+        if editing.fresh {
+            editing.fresh = false;
+            output.response.request_focus();
+            let all = CCursorRange::two(CCursor::new(0), CCursor::new(editing.text.chars().count()));
+            output.state.cursor.set_char_range(Some(all));
+            output.state.store(ui.ctx(), text_id);
+            return;
+        }
+        if output.response.lost_focus() {
+            let cancelled = ui.input(|i| i.key_pressed(Key::Escape));
+            let editing = self.editing.take().expect("editing in progress");
+            if !cancelled {
+                events.extend(rename_event(editing));
+            }
+        }
+    }
+
+    /// The linked folder, `width` points of its path: a click opens the picker.
+    pub fn folder_ui(&mut self, ui: &mut Ui, world: &World, p: &Project, width: f32, events: &mut Vec<Event>) {
+        let button = widgets::area_button(ui, Id::unique(("project-folder", &p.id)), vec2(folder_width(width), CONTROL_H), &(t().group_folder_a11y)(&p.name));
+        let (x, y) = (button.rect.min.x + PAD, button.rect.center().y);
+        widgets::icon_at(ui, x, y, ICON, Icon::Folder, theme::TEXT_DIM);
+        if width > 0.0 {
+            let shown = widgets::elide_to_width(folder_text(p), width, widgets::elide_start, |s| widgets::text_width(ui, s, &font()));
+            widgets::text_at(ui, x + ICON + ICON_GAP, y, widgets::line(ui, &shown, font(), theme::TEXT_DIM, width + 1.0));
+        }
+        let hint = match &p.cwd {
+            Some(path) => format!("{path}\n{}", t().folder_linked_hint),
+            None => t().folder_unlinked_hint.to_string(),
+        };
+        let button = button.on_hover_text(hint);
+        if button.clicked() {
+            button.surrender_focus();
+            self.open_picker(world, &p.id, events);
+        }
+    }
+
+    /// The new terminal button, at the right end of `ui`, and its menu when a project is open.
+    pub fn terminal_button(&mut self, ui: &mut Ui, world: &World, show_text: bool, events: &mut Vec<Event>) {
+        let project = world.open_group();
+        let text = widgets::text_width(ui, t().new_terminal_button, &terminal_font()).ceil();
+        let size = vec2(terminal_width(text, show_text, project.is_some()), CONTROL_H);
+        let area = ui.max_rect();
+        let rect = Rect::from_min_size(pos2(area.max.x - size.x, area.center().y - CONTROL_H / 2.0), size);
+        let (main, arrow) = match project {
+            Some(_) => rect.split_left_right_at_x(rect.max.x - ARROW_W),
+            None => (rect, Rect::NOTHING),
+        };
+        let r = theme::RADIUS;
+        let part = |ui: &Ui, resp: &egui::Response, rect: Rect, corners: CornerRadius| {
+            let fill = if resp.hovered() { theme::FOCUS.lerp_to_gamma(theme::TEXT, 0.25) } else { theme::FOCUS };
+            ui.painter().rect_filled(rect, corners, fill);
+            if resp.has_focus() {
+                ui.painter().rect_stroke(rect.shrink(2.0), corners, Stroke::new(1.5, theme::ON_ACCENT), StrokeKind::Inside);
+            }
+        };
+
+        let main = if project.is_some() { main.with_max_x(main.max.x - 1.0) } else { main };
+        let add = widgets::named(ui.interact(main, Id::unique("new-terminal"), Sense::click()), t().new_terminal_button);
+        part(ui, &add, main, if project.is_some() { CornerRadius { nw: r, sw: r, ne: 0, se: 0 } } else { CornerRadius::same(r) });
+        widgets::icon_at(ui, main.min.x + MENU_PAD, main.center().y, MENU_ICON, Icon::Plus, theme::ON_ACCENT);
+        if show_text {
+            let galley = widgets::line(ui, t().new_terminal_button, terminal_font(), theme::ON_ACCENT, text + 1.0);
+            widgets::text_at(ui, main.min.x + MENU_PAD + MENU_ICON + PLUS_GAP, main.center().y, galley);
+        }
+        let add = add.on_hover_text(t().new_terminal_hint);
+        if add.clicked() {
+            // Reached with Tab and Enter: the keyboard goes to the new terminal.
+            add.surrender_focus();
+            events.push(Event::NewCard { at: None, project: None, command: None, setup: None, cwd: None });
+        }
+        let Some(p) = project else { return };
+        let more = widgets::named(ui.interact(arrow, Id::unique(("new-terminal-menu", &p.id)), Sense::click()), &(t().new_terminal_menu_a11y)(&p.name));
+        part(ui, &more, arrow, CornerRadius { nw: 0, sw: 0, ne: r, se: r });
+        widgets::icon_at(ui, arrow.center().x - MENU_ICON / 2.0, arrow.center().y, MENU_ICON, Icon::Down, theme::ON_ACCENT);
+        let more = more.on_hover_text(t().new_terminal_menu_hint);
+        widgets::menu(&more, TERMINAL_MENU_W, true, |ui| self.terminal_menu(ui, world, p, events));
+    }
+
+    /// The other ways to open a terminal: in a new worktree when the group's folder is in a git
+    /// repository, or running one of the group's command templates; then their editor.
+    fn terminal_menu(&mut self, ui: &mut Ui, world: &World, p: &Project, events: &mut Vec<Event>) {
+        if world.git_groups.contains(&p.id) && widgets::menu_row(ui, Some(Icon::Branch), t().terminal_in_worktree).on_hover_text(t().new_worktree_hint).clicked() {
+            events.push(Event::NewWorktree(p.id.clone()));
+            ui.close();
+        }
+        widgets::menu_title(ui, t().project_commands, 9.0, 5.0);
+        if p.templates.is_empty() {
+            Frame::new().inner_margin(Margin::symmetric(MENU_PAD as i8, 4)).show(ui, |ui| ui.label(RichText::new(t().no_templates).color(theme::TEXT_DIM)));
+        }
+        let room = (ui.ctx().content_rect().height() - 220.0).max(2.0 * CONTROL_H);
+        egui::ScrollArea::vertical().max_height(room).min_scrolled_height(room).show(ui, |ui| {
+            for tpl in &p.templates {
+                let hover = RichText::new(format!("{}\n\n{}", tpl.name, tpl.command)).monospace();
+                if widgets::menu_row(ui, None, &menu_name(&tpl.name)).on_hover_text(hover).clicked() {
+                    events.push(Event::NewCard { at: None, project: Some(p.id.clone()), command: Some(tpl.command.clone()), setup: None, cwd: None });
+                    ui.close();
+                }
+            }
+        });
+        widgets::menu_rule(ui);
+        if widgets::menu_row(ui, None, t().edit_templates).clicked() {
+            self.edit_templates(p);
+            ui.close();
+        }
+    }
+}
+
+/// The new name typed, unless it is empty.
+fn rename_event(editing: Editing) -> Option<Event> {
+    let name = editing.text.trim().to_string();
+    (!name.is_empty()).then_some(Event::RenameProject(editing.id, name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wanted() -> Wanted {
+        Wanted { name: 300.0, typing: false, branch: Some([240.0, 90.0, 62.0]), folder: 250.0, terminal: 56.0 }
+    }
+
+    const LINKS: [f32; 3] = [66.0, 180.0, 320.0];
+
+    fn links(n: usize) -> f32 {
+        LINKS[n]
+    }
+
+    fn split(room: f32) -> usize {
+        LINKS.iter().rposition(|w| *w <= room).unwrap_or(0)
+    }
+
+    /// The room the parts take.
+    fn used(w: &Wanted, f: &Fit) -> f32 {
+        let branch = w.branch.map_or(0.0, |b| f.branch + if f.others { b[1] } else { 0.0 } + b[2] + GAP);
+        f.name + MENU_GAP + MORE_W + GAP + branch + f.folder.map_or(0.0, |t| folder_width(t) + GAP) + links(f.chips) + GAP + terminal_width(w.terminal, f.terminal_text, true)
+    }
+
+    #[test]
+    fn the_parts_give_way_in_order_and_always_fit() {
+        let w = wanted();
+        let full = fit(5000.0, &w, split, links);
+        assert_eq!(full, Fit { name: 300.0, alone: false, branch: 240.0, others: true, folder: Some(250.0), chips: 2, terminal_text: true });
+        let mut last = full.clone();
+        let mut gone: Vec<&str> = Vec::new();
+        for room in (310..5000).rev() {
+            let f = fit(room as f32, &w, split, links);
+            assert!(used(&w, &f) <= room as f32 + 0.01, "{room}: {f:?}");
+            for (what, hit) in [
+                ("folder", f.folder < last.folder && last.folder == full.folder),
+                ("branch", f.branch < last.branch && last.branch == full.branch),
+                ("links", f.chips < last.chips && last.chips == full.chips),
+                ("terminal", f.terminal_text != last.terminal_text),
+                ("others", f.others != last.others),
+                ("name", f.name < last.name && last.name == full.name),
+            ] {
+                if hit && !gone.contains(&what) {
+                    gone.push(what);
+                }
+            }
+            last = f;
+        }
+        assert_eq!(gone, ["folder", "branch", "links", "terminal", "others", "name"]);
+        assert!(last.name >= NAME_MIN && last.chips == 0, "{last:?}");
+    }
+
+    #[test]
+    fn without_git_there_is_no_room_kept_for_a_branch() {
+        let w = Wanted { branch: None, ..wanted() };
+        let f = fit(5000.0, &w, |_| 0, links);
+        assert_eq!((f.branch, f.others), (0.0, false));
+        assert!(used(&w, &f) < used(&wanted(), &fit(5000.0, &wanted(), |_| 0, links)));
+    }
+
+    #[test]
+    fn a_name_being_typed_keeps_a_usable_field() {
+        let w = Wanted { name: FIELD_W, typing: true, ..wanted() };
+        for room in 322..2000 {
+            let f = fit(room as f32, &w, split, links);
+            assert!(f.name >= FIELD_MIN, "{room}: {f:?}");
+            assert!(f.alone || used(&w, &f) <= room as f32 + 0.01, "{room}: {f:?}");
+        }
+        assert!(fit(322.0, &w, split, links).alone && !fit(900.0, &w, split, links).alone);
+    }
+}

@@ -1,25 +1,25 @@
 //! Worktrees: the git worktrees of the open group's repository, with the terminals living in
 //! each one. The agent lists them (`AgentEvent::Worktrees`, for every watched folder); this slice
 //! keeps the lists, tells which worktree each card's folder is in (`World::card_worktrees`, read
-//! by the card's branch badge) and draws a one-line strip under the toolbar when the open group's
-//! repository has more than its main checkout. Clicking a worktree's name there shows its changes
-//! in the changes panel (`Event::ViewWorktree`). The strip opens the cleanup window (`cleanup`),
-//! the only place that asks the agent to delete anything, always after a confirmation. The
-//! window follows the shown group (`World::space`): showing another one closes it. The
-//! new-worktree dialog (`create`) is also opened from the group's menus (`Event::NewWorktree`)
-//! since the strip is hidden while the repository has only its main checkout. What the
+//! by the card's branch badge) and draws the header's branch button, whose menu (`menu`) lists
+//! them. Clicking a worktree there shows its changes in the changes panel (`Event::ViewWorktree`).
+//! The menu opens the cleanup window (`cleanup`), the only place that asks the agent to delete
+//! anything, always after a confirmation. The window follows the shown group (`World::space`):
+//! showing another one closes it. The new-worktree dialog (`create`) is also opened from the
+//! group's menus (`Event::NewWorktree`). What the
 //! repository's recipe did to a worktree this app created is shown once it is there
 //! (`report_lines`); the recipe setup commands the user accepted are remembered in the app's
 //! config (`trust`).
 
 pub mod cleanup;
 pub mod create;
+pub mod menu;
 pub mod trust;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use egui::{Color32, Panel, RichText, ScrollArea, Ui};
+use egui::{Color32, RichText, ScrollArea};
 use protocol::{AgentCmd, AgentEvent, Problem, RecipeAction, RecipeReport, Worktree, WorktreeList, WorktreePlan};
 
 use cleanup::{CleanupWindow, Unattended};
@@ -27,12 +27,9 @@ use create::CreateDialog;
 use trust::Trust;
 
 use crate::shell::event::{Event, TaskWorktreeSpec};
-use crate::shell::fonts;
 use crate::shell::i18n::t;
-use crate::shell::icons::{self, Icon};
 use crate::shell::theme;
-use crate::shell::widgets;
-use crate::shell::world::{CardWorktree, ProjectId, World, unix_now};
+use crate::shell::world::{CardWorktree, ProjectId, World};
 
 const DIRTY: Color32 = theme::WARNING;
 const MERGED: Color32 = theme::RUNNING;
@@ -54,7 +51,7 @@ fn same_path(a: &str, b: &str) -> bool {
     a.trim_end_matches('/') == b.trim_end_matches('/')
 }
 
-/// What clicking a worktree's name in the strip shows in the changes panel: `None` for the
+/// What clicking a worktree in the branch menu shows in the changes panel: `None` for the
 /// worktree holding the group's folder (the panel's default), its folder otherwise.
 pub fn view_of(wt: &Worktree, list: &WorktreeList, group_cwd: Option<&str>) -> Option<String> {
     let home = group_cwd.and_then(|cwd| worktree_of(cwd, &list.worktrees));
@@ -414,7 +411,7 @@ impl Worktrees {
         let interrupted = self.interrupted.as_ref().filter(|i| &i.path == path);
         let mut open = true;
         // Centered near the top, like the cleanup window.
-        let at = ctx.content_rect().center_top() + egui::vec2(0.0, 80.0);
+        let at = ctx.content_rect().center_top() + egui::vec2(0.0, 96.0);
         let window = egui::Window::new(t().recipe_report_title).id(egui::Id::unique("recipe-report")).pivot(egui::Align2::CENTER_TOP).default_pos(at);
         window.collapsible(false).resizable(false).show(ctx, |ui| {
             ui.set_max_width(520.0);
@@ -457,106 +454,6 @@ impl Worktrees {
             self.report = None;
             self.interrupted = None;
         }
-    }
-
-    /// The open group's list, when its repository has more than its main checkout, or merged
-    /// branches to clean up (otherwise the card badges say all there is to say).
-    pub fn shown(&self, world: &World) -> Option<&WorktreeList> {
-        let id = world.space.as_deref().filter(|id| world.project(id).is_some())?;
-        self.list(id).filter(|l| l.worktrees.iter().filter(|w| !w.bare).count() > 1 || !l.merged_branches.is_empty())
-    }
-
-    /// One-line strip under the toolbar. Call after the toolbar, before the side panels.
-    pub fn ui(&mut self, ui: &mut Ui, world: &World, events: &mut Vec<Event>) {
-        let Some(list) = self.shown(world) else { return };
-        let worktrees: Vec<&Worktree> = list.worktrees.iter().filter(|w| !w.bare).collect();
-        let removable = cleanup::removable(list, world).len();
-        let mut open_cleanup = false;
-        let mut open_create = false;
-        Panel::top("worktrees").resizable(false).show(ui, |ui| {
-            // A floating scroll bar registers its drag area over the bottom of the content, which
-            // in this short strip is the lower half of its buttons: the bar gets its own room.
-            ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
-            // The title and the cleanup entry stay put, outside the scrolling part.
-            ui.horizontal(|ui| {
-                widgets::icon_label(ui, Icon::Branch, RichText::new((t().worktrees_title)(worktrees.len())).family(fonts::strong()), theme::TEXT_DIM)
-                    .on_hover_text(list.repo.as_deref().unwrap_or_default());
-                let color = if removable > 0 { MERGED } else { theme::TEXT_DIM };
-                let label = RichText::new((t().cleanup_button)(removable)).color(color);
-                open_cleanup = ui.small_button((icons::atom(Icon::Clean, widgets::ICON, Some(color)), label)).on_hover_text(t().cleanup_button_hint).clicked();
-                open_create = ui.small_button((icons::atom(Icon::Plus, widgets::ICON, None), t().new_worktree_button)).on_hover_text(t().new_worktree_hint).clicked();
-                ScrollArea::horizontal().id_salt("worktrees-strip").show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        for wt in worktrees {
-                            ui.separator();
-                            worktree_ui(ui, world, list, wt, events);
-                        }
-                    });
-                });
-            });
-        });
-        let project = list.key.clone();
-        if open_cleanup {
-            self.open_cleanup(&project, world);
-        }
-        if open_create {
-            self.open_create(world, &project);
-        }
-    }
-}
-
-fn worktree_ui(ui: &mut Ui, world: &World, list: &WorktreeList, wt: &Worktree, events: &mut Vec<Event>) {
-    let base = list.default_branch.as_deref().unwrap_or_default();
-    let name = if wt.main { t().main_checkout } else { folder_name(wt) };
-    let hover = match wt.last_commit {
-        Some(time) => format!("{}\n{}\n{}", wt.path, (t().last_commit)(&age(unix_now(), time)), t().show_worktree_changes),
-        None => format!("{}\n{}", wt.path, t().show_worktree_changes),
-    };
-    let view = view_of(wt, list, world.project(&list.key).and_then(|p| p.cwd.as_deref()));
-    let shown = view.as_deref() == world.viewed_worktrees.get(&list.key).map(String::as_str);
-    let text = RichText::new(name).family(fonts::strong()).color(theme::TEXT);
-    let button = egui::Button::selectable(shown, text).fill(if shown { theme::SURFACE_HI } else { Color32::TRANSPARENT });
-    if ui.add(button).on_hover_text(hover).clicked() {
-        events.push(Event::ViewWorktree(list.key.clone(), view));
-    }
-    widgets::icon_label(ui, Icon::Branch, RichText::new(wt.branch.as_deref().unwrap_or(t().detached_head)), theme::TEXT_DIM);
-    if wt.dirty == Some(true) {
-        widgets::mark(ui, icons::atom(Icon::Edit, widgets::ICON, Some(theme::TEXT)), t().worktree_dirty_hint);
-    }
-    if let (Some(ahead), Some(behind)) = (wt.ahead, wt.behind)
-        && (ahead, behind) != (0, 0)
-    {
-        ui.label(RichText::new(format!("↑{ahead} ↓{behind}")).color(theme::TEXT_DIM)).on_hover_text((t().ahead_behind_hint)(base));
-    }
-    // Commits of its own: the Changes panel reviews them (that slice handles the event).
-    if wt.ahead.is_some_and(|a| a > 0) && !wt.prunable {
-        let button = ui.add_enabled(!world.review_unsupported, egui::Button::new(t().review_button).small());
-        if button.on_hover_text(t().review_button_hint).on_disabled_hover_text(t().review_agent_too_old).clicked() {
-            events.push(Event::ReviewWorktree { project: list.key.clone(), path: wt.path.clone() });
-        }
-    }
-    if wt.merged == Some(true) {
-        widgets::icon_label(ui, Icon::Check, RichText::new(t().merged), MERGED).on_hover_text((t().merged_hint)(base));
-    }
-    if wt.locked {
-        let label = ui.label(RichText::new(t().locked).color(theme::TEXT_DIM));
-        if let Some(reason) = &wt.lock_reason {
-            label.on_hover_text(reason);
-        }
-    }
-    if wt.prunable {
-        ui.label(RichText::new(t().prunable).color(theme::TEXT_DIM)).on_hover_text(t().prunable_hint);
-    }
-    let mut any = false;
-    for card in world.cards.iter().filter(|c| world.card_worktrees.get(&c.id).is_some_and(|w| w.path == wt.path)) {
-        any = true;
-        widgets::mark(ui, widgets::status_atom(card.status()), card.status().map_or(t().no_status, |s| t().status(s)));
-        if ui.small_button(card.title()).on_hover_text(t().go_to_terminal).clicked() {
-            events.push(Event::FlyTo(card.id.clone()));
-        }
-    }
-    if !any {
-        ui.label(RichText::new(t().no_terminal_here).small().color(theme::TEXT_DIM));
     }
 }
 
@@ -726,16 +623,16 @@ mod tests {
     }
 
     #[test]
-    fn the_strip_shows_only_for_the_open_group_with_linked_worktrees() {
+    fn the_branch_button_is_for_the_open_group_in_git() {
         let (mut w, _) = world_with_cards(&[]);
         let mut s = Worktrees::default();
         s.handle(&Event::Agent(AgentEvent::Worktrees(list("p", shop()))), &mut w, &mut vec![]);
-        assert!(s.shown(&w).is_none(), "no open group");
+        assert!(s.open_list(&w).is_none(), "no open group");
         w.space = Some("p".into());
-        assert_eq!(s.shown(&w).map(|l| l.worktrees.len()), Some(3));
-        // Only the main checkout: nothing to show.
+        assert_eq!(s.open_list(&w).map(|l| l.worktrees.len()), Some(3));
+        // Only the main checkout: the way to a new worktree, and to what is left to clean up.
         s.handle(&Event::Agent(AgentEvent::Worktrees(list("p", vec![wt("/home/me/shop", true, Some("main"))]))), &mut w, &mut vec![]);
-        assert!(s.shown(&w).is_none());
+        assert_eq!(s.open_list(&w).map(|l| l.worktrees.len()), Some(1));
         // Outside git: the list is dropped.
         s.handle(&Event::Agent(AgentEvent::Worktrees(WorktreeList { key: "p".into(), repo: None, default_branch: None, worktrees: vec![], merged_branches: vec![] })), &mut w, &mut vec![]);
         assert!(s.list("p").is_none());

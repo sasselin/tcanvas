@@ -23,7 +23,6 @@ pub enum Icon {
     Update,
     Warning,
     Check,
-    Clean,
     Edit,
     Home,
     Up,
@@ -31,7 +30,7 @@ pub enum Icon {
 }
 
 impl Icon {
-    pub const ALL: [Icon; 22] = [
+    pub const ALL: [Icon; 21] = [
         Icon::Plus,
         Icon::Search,
         Icon::Changes,
@@ -49,7 +48,6 @@ impl Icon {
         Icon::Update,
         Icon::Warning,
         Icon::Check,
-        Icon::Clean,
         Icon::Edit,
         Icon::Home,
         Icon::Up,
@@ -189,11 +187,6 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             pen.dot(8.0, 11.2, STROKE / 2.0);
         }
         Icon::Check => pen.line(&[(3.0, 8.5), (6.5, 12.0), (13.0, 4.5)]),
-        Icon::Clean => {
-            pen.line(&[(2.8, 4.5), (13.2, 4.5)]);
-            pen.line(&[(6.3, 4.5), (6.3, 2.7), (9.7, 2.7), (9.7, 4.5)]);
-            pen.line(&[(4.2, 4.5), (4.9, 13.3), (11.1, 13.3), (11.8, 4.5)]);
-        }
         Icon::Edit => pen.closed(&[(3.0, 13.0), (3.6, 10.2), (10.8, 3.0), (13.0, 5.2), (5.8, 12.4)]),
         Icon::Home => {
             pen.line(&[(2.5, 8.0), (8.0, 3.0), (13.5, 8.0)]);

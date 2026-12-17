@@ -1,6 +1,12 @@
 //! Small shared UI components.
 
-use egui::{Align2, Atom, AtomExt as _, Button, Color32, CornerRadius, Id, Key, Modal, Modifiers, Painter, Pos2, Rect, Response, RichText, Stroke, StrokeKind, Ui, Vec2, WidgetAtom, WidgetInfo, vec2};
+use std::sync::Arc;
+
+use egui::text::{LayoutJob, TextWrapping};
+use egui::{
+    Align2, Atom, AtomExt as _, Button, Color32, CornerRadius, FontId, Frame, Galley, Id, Key, Margin, Modal, Modifiers, Painter, Popup, PopupCloseBehavior, Pos2, Rect, RectAlign, Response, RichText,
+    Sense, Stroke, StrokeKind, Ui, Vec2, WidgetAtom, WidgetInfo, pos2, vec2,
+};
 
 use protocol::{Priority, TermStatus};
 
@@ -131,10 +137,101 @@ pub fn warning(ui: &mut Ui, text: impl Into<RichText>, color: Color32) -> Respon
     icon_label(ui, Icon::Warning, text.into(), color)
 }
 
-/// A floating chip over the canvas: its background and its border.
-pub fn chip_frame(p: &Painter, rect: Rect, hot: bool) {
-    p.rect_filled(rect, CornerRadius::same(theme::RADIUS), if hot { theme::SURFACE_HI } else { theme::SURFACE });
-    p.rect_stroke(rect, CornerRadius::same(theme::RADIUS), Stroke::new(1.0, theme::LINE), StrokeKind::Inside);
+/// Height of the header's buttons and of the rows of their menus.
+pub const CONTROL_H: f32 = 32.0;
+/// Around the text of a menu's row, and the side of its icon.
+pub const MENU_PAD: f32 = 11.0;
+pub const MENU_ICON: f32 = 16.0;
+/// Between a button and its menu.
+const MENU_GAP: f32 = 6.0;
+
+/// One line of text, cut with an ellipsis past `width`.
+pub fn line(ui: &Ui, text: &str, font: FontId, color: Color32, width: f32) -> Arc<Galley> {
+    let mut job = LayoutJob::simple_singleline(text.to_owned(), font, color);
+    job.wrap = TextWrapping::truncate_at_width(width.max(0.0));
+    ui.painter().layout_job(job)
+}
+
+/// Width of a line of text.
+pub fn text_width(ui: &Ui, text: &str, font: &FontId) -> f32 {
+    ui.painter().layout_no_wrap(text.to_owned(), font.clone(), theme::TEXT).size().x
+}
+
+/// Draws a line of text of a row, its left end at `x`, centered on `y`: the font's line is a little
+/// low, the row's middle is the middle of its letters.
+pub fn text_at(ui: &Ui, x: f32, y: f32, galley: Arc<Galley>) {
+    let at = pos2(x, y - 1.0 - galley.size().y / 2.0);
+    ui.painter().galley(at, galley, theme::TEXT);
+}
+
+/// An icon of `side` points, its left end at `x`, centered on `y`.
+pub fn icon_at(ui: &Ui, x: f32, y: f32, side: f32, icon: Icon, color: Color32) {
+    icons::paint(ui.painter(), Rect::from_center_size(pos2(x + side / 2.0, y), Vec2::splat(side)), icon, color);
+}
+
+/// The background of a row: selected or hovered, with a ring when reached with the keyboard.
+pub fn row_background(ui: &Ui, resp: &Response, rect: Rect, on: bool) {
+    let corners = CornerRadius::same(theme::RADIUS);
+    if on || resp.hovered() || resp.context_menu_opened() {
+        ui.painter().rect_filled(rect, corners, theme::SURFACE_HI);
+    }
+    if resp.has_focus() {
+        ui.painter().rect_stroke(rect, corners, Stroke::new(1.5, theme::FOCUS), StrokeKind::Inside);
+    }
+}
+
+/// A button without a background until it is hovered, or its menu `open`: its area and its name.
+/// The caller draws what it shows. Its id is its own (`id`), wherever it moves.
+pub fn area_button(ui: &mut Ui, id: Id, size: Vec2, label: &str) -> Response {
+    let (_, rect) = ui.allocate_space(size);
+    let resp = named(ui.interact(rect, id, Sense::click()), label);
+    row_background(ui, &resp, rect, Popup::is_id_open(ui.ctx(), Popup::default_response_id(&resp)));
+    resp
+}
+
+/// The menu `button` opens, its content `width` points wide, under the button (lined up with its
+/// right end when `end`). A click inside does not close it: its rows do (`Ui::close`). Built with
+/// `menu_row`, `menu_title` and `menu_rule`.
+pub fn menu(button: &Response, width: f32, end: bool, content: impl FnOnce(&mut Ui)) {
+    let frame = Frame::popup(&button.ctx.global_style()).inner_margin(Margin::same(6));
+    let align = if end { RectAlign::BOTTOM_END } else { RectAlign::BOTTOM_START };
+    let width = width.min(button.ctx.content_rect().width() - 32.0);
+    Popup::menu(button).align(align).gap(MENU_GAP).width(width).frame(frame).close_behavior(PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+        ui.set_width(width);
+        ui.spacing_mut().item_spacing = Vec2::ZERO;
+        ui.style_mut().interaction.selectable_labels = false;
+        content(ui);
+    });
+}
+
+/// A row of a menu: an icon if any, then a text (cut when too long).
+pub fn menu_row(ui: &mut Ui, icon: Option<Icon>, text: &str) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), CONTROL_H), Sense::click());
+    let resp = named(resp, text);
+    row_background(ui, &resp, rect, false);
+    let (mut x, y) = (rect.min.x + MENU_PAD, rect.center().y);
+    if let Some(icon) = icon {
+        icon_at(ui, x, y, MENU_ICON, icon, theme::TEXT);
+        x += MENU_ICON + 7.0;
+    }
+    text_at(ui, x, y, line(ui, text, FontId::proportional(14.0), theme::TEXT, rect.max.x - MENU_PAD - x));
+    resp
+}
+
+/// The dimmed title of a part of a menu, with that much room above and below it.
+pub fn menu_title(ui: &mut Ui, text: &str, above: f32, below: f32) -> Response {
+    const LINE_H: f32 = 17.0;
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), above + LINE_H + below), Sense::hover());
+    resp.widget_info(|| WidgetInfo::labeled(egui::Role::Label, true, text));
+    let galley = line(ui, text, FontId::new(13.0, fonts::strong()), theme::TEXT_DIM, rect.width() - 2.0 * MENU_PAD);
+    text_at(ui, rect.min.x + MENU_PAD, rect.min.y + above + LINE_H / 2.0 + 1.0, galley);
+    resp
+}
+
+/// The line between two parts of a menu.
+pub fn menu_rule(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 13.0), Sense::hover());
+    ui.painter().rect_filled(Rect::from_center_size(rect.center(), vec2(rect.width(), 1.0)), CornerRadius::ZERO, theme::LINE);
 }
 
 /// "just now", "12 s ago", "3 min ago"…
@@ -293,6 +390,29 @@ pub fn elide_middle(s: &str, max: usize) -> String {
     format!("{}…{}", chars[..head].iter().collect::<String>(), chars[n - tail..].iter().collect::<String>())
 }
 
+/// `/home/me/code/api` -> `…/code/api`: keeps the end, which tells paths apart.
+pub fn elide_start(s: &str, max: usize) -> String {
+    let n = s.chars().count();
+    if n <= max {
+        return s.to_string();
+    }
+    format!("…{}", s.chars().skip(n + 1 - max.max(1)).collect::<String>())
+}
+
+/// `text` cut by `elide` (`elide_start`, `elide_middle`) to the most characters that fit in `width`.
+pub fn elide_to_width(text: &str, width: f32, elide: fn(&str, usize) -> String, measure: impl Fn(&str) -> f32) -> String {
+    if measure(text) <= width {
+        return text.to_string();
+    }
+    // Longest cut that fits (cutting more never makes it wider).
+    let (mut fits, mut over) = (3, text.chars().count());
+    while over > fits + 1 {
+        let max = (fits + over) / 2;
+        if measure(&elide(text, max)) <= width { fits = max } else { over = max }
+    }
+    elide(text, fits)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -319,5 +439,15 @@ mod tests {
         for s in [TermStatus::Exited(1), TermStatus::Dead] {
             assert!(matches!(mark(Some(s)).as_slice(), [Shape::Rect(r)] if r.fill == theme::FAILED), "{s:?}: a square");
         }
+    }
+
+    #[test]
+    fn a_long_text_is_cut_to_the_room_it_has() {
+        let wide = |s: &str| s.chars().count() as f32 * 10.0;
+        assert_eq!(elide_to_width("~/api", 50.0, elide_start, wide), "~/api", "it fits");
+        assert_eq!(elide_to_width("/home/me/code/api", 100.0, elide_start, wide), "…/code/api", "the end of a path");
+        assert_eq!(elide_to_width("feat/very-long-branch", 110.0, elide_middle, wide), "feat/…ranch", "both ends of a branch");
+        assert_eq!(elide_to_width("feat/very-long-branch", 5.0, elide_start, wide), "…ch", "never less than a few characters");
+        assert_eq!(elide_to_width("ab", 5.0, elide_middle, wide), "ab");
     }
 }
