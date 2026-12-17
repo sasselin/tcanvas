@@ -68,8 +68,9 @@ Cargo workspace (`Cargo.toml`, edition 2024, resolver 3):
 - `crates/app/src/features/<name>/` - one folder per feature (canvas, terminal_card, wires,
   projects, changes, filters, jump, notifications, persistence, agent_link, updates, shortcuts,
   `spaces` (one open project; `rail.rs`: the rail that lists them all), `worktrees` (branch
-  menu, create dialog, cleanup window, recipe trust), `tasks` (panel, editor, task start), `queue`
-  ("Your turn", drawn in the rail), ...). Review and merge live in `changes` (`review.rs`, `merge.rs`); command
+  menu, create dialog, cleanup window, recipe trust), `tasks` (list, editor, task start), `queue`
+  ("Your turn", drawn in the rail), `drawer` (the panel under the canvas, with the tabs Changes and
+  Tasks; `status_bar.rs`: the bar under it), ...). Review and merge live in `changes` (`review.rs`, `merge.rs`); command
   templates and quick messages in `projects`.
   A slice owns its state, UI, logic and its unit tests.
 - `crates/app/src/shell/` - shared plumbing only: `App`/`Config` (`mod.rs`, global
@@ -91,6 +92,9 @@ Cargo workspace (`Cargo.toml`, edition 2024, resolver 3):
     `TaskWorktreeFailed` (tasks <-> worktrees to start a task), then `NewTaskCard`
     (-> terminal_card).
   - `SetTaskStatus` (merge "move to done" -> tasks); `ShowTask` (queue, jump, spaces -> tasks).
+  - `ShowChanges`, `ShowTask`, `ToggleChanges`, `ToggleTasks` (anyone -> drawer, the only slice that
+    sets `World::changes_open` and `tasks_open`: at most one).
+  - `BorrowKeyboard`/`ReturnKeyboard` (a field outside any window, the drawer -> terminal_card).
   - `SendText`/`TextSendOutcome`: the only way to type into a terminal.
   - `World`: `card_worktrees` and `git_groups` (by worktrees), `card_tasks` and `task_lists` (by
     tasks), `queue` (by queue, read by jump), `review_unsupported` and
@@ -296,9 +300,22 @@ cargo build --release --target x86_64-pc-windows-gnu -p tcanvas   # Windows cros
   the list. What it lists is told there only: a project's bell rings for the rest (a long command
   that finished, `rail::rings`). Rows and buttons get their id from what they are about, so a click
   acts on the row pressed even if the rows moved since.
-- When a bar or panel changes the canvas' top or left edge, a view still framed by the app (a
-  space just opened, "show all") is framed again, at once; a view the user moved keeps the cards
-  where they are on screen (`canvas`: `Camera::follow_viewport`, `Canvas::viewport_changed`).
+- One status bar, 44 points high (`App::status_ui` sets the order, `drawer/status_bar.rs` `fit`
+  shares the room). Nothing shows there about the app itself while all is well; a problem shows with
+  its button, gathered with the others behind one button when the bar is narrow, never out of reach.
+  A status chip at zero hides unless it is filtered on, and while the pointer is over the chips
+  nothing moves them: which ones show, their widths and what is on their right stay as they were.
+  That is also why the filter's clear button is on their left.
+- One drawer, closed by default, one tab at a time (`drawer`). It always leaves 160 points to the
+  canvas; a room under 340 points is shared in half. Text typed in it is kept in its slice, whatever
+  the drawer does. What it draws goes in `Changes::body_ui` (list on the left, diff on the right, the
+  news of a merge above the diff) and `Tasks::body_ui`.
+- A field outside any window calls `widgets::borrow_keyboard`: the terminal loses the keyboard while
+  it is typed in, and Escape (or closing the drawer) gives it back, without reaching the terminal.
+- When the rail or the drawer takes or leaves room, a view still framed by the app (a space just
+  opened, "Fit") is framed again, at once; a view the user moved keeps the cards where they are on
+  screen, and so does any view when only the window is resized (`canvas`: `edge_moved`,
+  `Camera::follow_viewport`, `Canvas::viewport_changed`).
 - Global shortcuts are Ctrl+Shift+<key> (`GLOBAL` and `shortcut_of` in
   `features/shortcuts/keymap.rs`, which also feeds the shortcuts window: P, N, F, W, K, T (Tasks),
   Q (shows or hides "Your turn"), J (its next row), 0-9); digits use the physical key so they work on AZERTY
