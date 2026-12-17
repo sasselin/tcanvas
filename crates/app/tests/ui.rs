@@ -2305,6 +2305,48 @@ fn the_collapsed_rail_survives_a_restart() {
 }
 
 #[test]
+fn the_collapsed_rail_shows_the_open_project_among_many_waiting_ones() {
+    let dir = temp_dir("rail-squares-many");
+    let mut h = harness_in(&dir, Lang::En);
+    for n in 0..40 {
+        let x = n as f32 * 3000.0;
+        add_project(&mut h, &format!("p{n:02}"), Rect::from_min_size(pos2(x, 0.0), Vec2::new(1400.0, 500.0)));
+        let card = add_card(&mut h, &format!("claude {n}"), pos2(x + 20.0, 20.0));
+        h.state_mut().world.card_mut(&card).unwrap().project = Some(format!("p-p{n:02}"));
+        set_status(&mut h, &card, TermStatus::WaitingInput);
+    }
+    h.get_by_label("Collapse the rail").click();
+    steps(&mut h, 3);
+    h.state_mut().dispatch(vec![Event::EnterSpace("p-p35".into())]);
+    steps(&mut h, 30);
+    let square = h.get_by_label("Open project p35, waiting for input").rect();
+    let plus = h.get_by_label("Project").rect();
+    assert!(square.min.y > 60.0 && square.max.y <= plus.min.y, "{square:?} above {plus:?}");
+    // A project can be created from there too.
+    h.get_by_label("Project").click();
+    steps(&mut h, 3);
+    assert_eq!(h.state().world.projects.len(), 41);
+}
+
+#[test]
+fn a_terminal_row_opened_with_the_keyboard_gives_the_typing_to_its_terminal() {
+    let dir = temp_dir("rail-keyboard");
+    let mut h = harness_in(&dir, Lang::En);
+    three_projects(&mut h);
+    let card = add_card(&mut h, "shell", pos2(20.0, 20.0));
+    h.state_mut().dispatch(vec![Event::Unfocus]);
+    steps(&mut h, 3);
+    h.get_by_label_contains("Terminal shell").focus();
+    steps(&mut h, 2);
+    h.key_press(Key::Enter);
+    steps(&mut h, 45);
+    assert_eq!(h.state().world.focused.as_deref(), Some(card.as_str()));
+    h.event(egui::Event::Text("ls".into()));
+    steps(&mut h, 2);
+    assert_eq!(h.state().cards.written(&card), b"ls");
+}
+
+#[test]
 fn the_collapsed_rail_keeps_the_open_project_and_the_waiting_ones() {
     let dir = temp_dir("rail-squares");
     let mut h = harness_in(&dir, Lang::En);

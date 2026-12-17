@@ -91,9 +91,11 @@ pub fn listed(world: &World, list: RailList) -> Vec<usize> {
     (0..world.projects.len()).filter(|&i| list.holds(world, &world.projects[i])).collect()
 }
 
-/// The projects of the collapsed rail: those where something waits, and the open one.
+/// The projects the collapsed rail keeps: the open one, and those with something to look at (a
+/// question, an alert not looked at yet).
 pub fn collapsed_groups(world: &World) -> Vec<usize> {
-    (0..world.projects.len()).filter(|&i| world.space.as_ref() == Some(&world.projects[i].id) || waits(world, &world.projects[i])).collect()
+    let calls = |p: &Project| waits(world, p) || world.members(&p.id).any(rings);
+    (0..world.projects.len()).filter(|&i| world.space.as_ref() == Some(&world.projects[i].id) || calls(&world.projects[i])).collect()
 }
 
 /// Whether the rail shows collapsed: as chosen (`saved`), always in a narrow window.
@@ -255,7 +257,8 @@ fn project_menu(resp: &Response, world: &World, p: &Project, menu: GroupMenu<'_>
 /// Opens the project (or frames it again). The second click of a double-click does nothing: opening
 /// a project moves the rows below it, another one may be under the pointer by then.
 fn open_on_click(ui: &Ui, resp: &Response, p: &Project, events: &mut Vec<Event>) {
-    if resp.clicked() && !ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary)) {
+    let again = ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary) || i.pointer.button_triple_clicked(egui::PointerButton::Primary));
+    if resp.clicked() && !again {
         events.push(Event::EnterSpace(p.id.clone()));
     }
 }
@@ -269,6 +272,8 @@ pub struct Rail {
     expanded_narrow: bool,
     /// The open project and the list when that project was last scrolled into view.
     revealed: Option<(Option<ProjectId>, RailList)>,
+    /// The same for its square in the collapsed rail.
+    revealed_square: Option<Option<ProjectId>>,
 }
 
 impl Rail {
@@ -309,6 +314,7 @@ impl Rail {
         let state = (world.space.clone(), self.list);
         let reveal = self.revealed.as_ref() != Some(&state);
         self.revealed = Some(state);
+        self.revealed_square = None;
         ScrollArea::vertical().id_salt("rail-projects").auto_shrink(false).show(ui, |ui| {
             Frame::new().inner_margin(Margin { left: SIDE as i8, right: SIDE as i8, top: 0, bottom: SIDE as i8 }).show(ui, |ui| {
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
@@ -379,6 +385,8 @@ impl Rail {
     pub fn collapsed_ui(&mut self, ui: &mut Ui, world: &World, go_to: impl FnOnce(&mut Ui), menu: GroupMenu<'_>, events: &mut Vec<Event>) {
         // Expanded again: the open project comes into view.
         self.revealed = None;
+        let reveal = self.revealed_square.as_ref() != Some(&world.space);
+        self.revealed_square = Some(world.space.clone());
         ui.spacing_mut().item_spacing.y = GAP;
         ui.vertical_centered(|ui| {
             ui.add_space(SIDE);
@@ -387,6 +395,9 @@ impl Rail {
             // The "Your turn" count goes here.
             let shown = collapsed_groups(world);
             if world.projects.is_empty() {
+                if button(ui, Icon::Plus, t().new_project_button, false, vec2(SQUARE, 34.0)).on_hover_text(t().new_project_hint).clicked() {
+                    events.push(Event::NewProject);
+                }
                 return;
             }
             // The dot of the first square sticks out of it: the list starts a little above.
@@ -395,7 +406,8 @@ impl Rail {
             ui.painter().rect_filled(rule, CornerRadius::ZERO, theme::LINE);
             let others = world.projects.len() - shown.len();
             ui.spacing_mut().item_spacing.y = GAP;
-            let room = ui.available_height() - if others > 0 { 34.0 + GAP } else { 0.0 };
+            // "+N" and the new project button stay under the squares.
+            let room = ui.available_height() - (34.0 + GAP) * if others > 0 { 2.0 } else { 1.0 };
             let now = unix_now();
             ScrollArea::vertical().id_salt("rail-squares").max_height(room).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
                 ui.vertical_centered(|ui| {
@@ -404,7 +416,11 @@ impl Rail {
                     for n in shown {
                         let p = &world.projects[n];
                         let marks = marks(world, p, now);
-                        let resp = square(ui, p, n, world.space.as_ref() == Some(&p.id), marks);
+                        let open = world.space.as_ref() == Some(&p.id);
+                        let resp = square(ui, p, n, open, marks);
+                        if open && reveal {
+                            resp.scroll_to_me(None);
+                        }
                         open_on_click(ui, &resp, p, events);
                         project_menu(&resp, world, p, &mut *menu, events);
                     }
@@ -416,6 +432,9 @@ impl Rail {
                 if widgets::named(more, &(t().hidden_projects_a11y)(others)).on_hover_text(t().expand_rail).clicked() {
                     events.push(Event::ToggleRail);
                 }
+            }
+            if button(ui, Icon::Plus, t().new_project_button, false, vec2(SQUARE, 34.0)).on_hover_text(t().new_project_hint).clicked() {
+                events.push(Event::NewProject);
             }
         });
     }
@@ -477,14 +496,17 @@ fn card_row(ui: &mut Ui, c: &Card, events: &mut Vec<Event>) -> Rect {
         text_at(ui, x, y, line(ui, &title, FontId::proportional(14.0), theme::TEXT_DIM, right - x));
     }
     let hint = std::iter::once(title.as_str()).chain(words).collect::<Vec<_>>().join(" · ");
-    if resp.on_hover_text(format!("{hint}\n{}", t().go_to_terminal)).clicked() {
+    let resp = resp.on_hover_text(format!("{hint}\n{}", t().go_to_terminal));
+    if resp.clicked() {
+        // Reached with Tab and Enter: the keyboard goes to the terminal, not to the row.
+        resp.surrender_focus();
         events.push(Event::FlyTo(c.id.clone()));
     }
     rect
 }
 
 /// A project in the collapsed rail: its place in the list over its color, ringed when open, with a
-/// dot when something waits in it.
+/// dot when something waits in it, a bell for an alert not looked at.
 fn square(ui: &mut Ui, p: &Project, n: usize, open: bool, marks: Marks) -> Response {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(SQUARE), Sense::hover());
     let resp = ui.interact(rect, Id::unique(("rail-square", &p.id)), Sense::click());
@@ -500,10 +522,13 @@ fn square(ui: &mut Ui, p: &Project, n: usize, open: bool, marks: Marks) -> Respo
     painter.rect_filled(bar, CornerRadius::same(2), theme::rgb(p.color));
     let number = line(ui, &(n + 1).to_string(), FontId::new(14.0, fonts::strong()), theme::TEXT, SQUARE);
     painter.galley(rect.center() - number.size() / 2.0, number, theme::TEXT);
+    let at = rect.right_top() + vec2(-4.5, 4.5);
     if marks.waiting {
-        let at = rect.right_top() + vec2(-4.5, 4.5);
         painter.circle_filled(at, 7.5, theme::SURFACE);
         widgets::status_mark(painter, at, 11.0, Some(TermStatus::WaitingInput));
+    } else if marks.calling {
+        painter.circle_filled(at, 8.5, theme::SURFACE);
+        icons::paint(painter, Rect::from_center_size(at, Vec2::splat(13.0)), Icon::Bell, theme::WARNING);
     }
     resp.on_hover_text(row_hint(&p.name, marks, n, false))
 }
@@ -652,6 +677,10 @@ mod tests {
         assert_eq!(collapsed_groups(&w), [0, 2]);
         w.space = Some("db".into());
         assert_eq!(collapsed_groups(&w), [2]);
+        // A command that failed or finished, not looked at yet.
+        card(&mut w, "api", None, TermStatus::Exited(1));
+        w.cards.last_mut().unwrap().attention = true;
+        assert_eq!(collapsed_groups(&w), [1, 2]);
     }
 
     #[test]
