@@ -8239,9 +8239,13 @@ fn problems_stay_within_reach_in_a_narrow_window() {
         for pair in parts.windows(2) {
             assert!(pair[0].1.max.x <= pair[1].1.min.x, "{width}: {} over {}", pair[0].0, pair[1].0);
         }
-        for name in ["Changements 2", "Tâches 4", "Agrandir le panneau", "Fermer le panneau", "Tout voir", "Effacer le filtre (6/6)"] {
+        // The settings' gear never scrolls away; at the narrowest width the bar scrolls and "Fit" is
+        // the first part it hides.
+        for name in ["Changements 2", "Tâches 4", "Agrandir le panneau", "Fermer le panneau", "Effacer le filtre (6/6)", "Réglages"] {
             assert!(parts.iter().any(|(n, _)| n == name), "{width}: {name} missing: {parts:?}");
         }
+        assert!(width < 1400.0 || parts.iter().any(|(n, _)| n == "Tout voir"), "{width}: Fit missing: {parts:?}");
+        assert_eq!(parts.last().map(|(n, _)| n.as_str()), Some("Réglages"), "{width}: the gear at the right end");
         if h.query_by_label("3 problèmes").is_some() {
             assert!(width < 2000.0);
             h.get_by_label("3 problèmes").click();
@@ -8274,22 +8278,28 @@ fn the_status_chips_scroll_when_the_bar_is_too_narrow() {
     }
     h.set_size(Vec2::new(640.0, 700.0));
     steps(&mut h, 3);
-    let fit = widget_rect(&h, "Tout voir");
-    let inside = |h: &Harness<'_, App>| widget_rect(h, "1 arrêté").max.x <= widget_rect(h, "Tout voir").min.x;
+    // "Fit" went first to leave them room; the settings' gear stays on their right.
+    assert!(h.query_by_label("Tout voir").is_none());
+    let gear = widget_rect(&h, "Réglages");
+    let inside = |h: &Harness<'_, App>| widget_rect(h, "1 arrêté").max.x <= widget_rect(h, "Réglages").min.x;
     assert!(!inside(&h), "the last chip is further right");
     let over = widget_rect(&h, "1 en attente").center();
     let cam = h.state().world.camera;
     wheel_at(&mut h, over, -3000.0);
     assert!(inside(&h), "the wheel brings it");
-    assert_eq!((h.state().world.camera, widget_rect(&h, "Tout voir")), (cam, fit));
-    // The rail expanded in that window leaves no room at all: the whole bar scrolls.
+    assert_eq!((h.state().world.camera, widget_rect(&h, "Réglages")), (cam, gear));
+    // The rail expanded in that window leaves even less room: the wheel still brings the last chip,
+    // and the gear stays.
     h.get_by_label("Déplier la colonne").click();
     h.state_mut().dispatch(vec![Event::ShowChanges]);
     steps(&mut h, 4);
     let bar = Rect::from_min_max(pos2(288.0, 656.0), pos2(640.0, 700.0));
     assert!(bar.contains_rect(widget_rect(&h, "Changements 2")));
-    wheel_at(&mut h, bar.center(), -3000.0);
-    assert!(bar.contains_rect(widget_rect(&h, "Tout voir")), "{:?}", widget_rect(&h, "Tout voir"));
+    // Between the filter's button and the gear: the chips, in less room.
+    let over = pos2((widget_rect(&h, "Filtrer les terminaux").max.x + widget_rect(&h, "Réglages").min.x) / 2.0, bar.center().y);
+    wheel_at(&mut h, over, -3000.0);
+    assert!(bar.contains_rect(widget_rect(&h, "1 arrêté")), "{:?}", widget_rect(&h, "1 arrêté"));
+    assert!(bar.contains_rect(widget_rect(&h, "Réglages")), "the gear never scrolls away");
 }
 
 #[test]
@@ -9558,4 +9568,112 @@ fn a_reply_in_english() {
     h.state_mut().dispatch(vec![Event::AgentLost]);
     steps(&mut h, 2);
     assert!(h.query_by_label("Send again").is_some());
+}
+
+/// What the settings window holds, from the world.
+fn settings_of(h: &Harness<'_, App>) -> tcanvas::features::settings::Settings {
+    h.state().world.settings
+}
+
+#[test]
+fn the_gear_opens_the_settings_and_every_change_is_saved() {
+    use egui::accesskit::Role;
+    use tcanvas::features::settings::{MinTile, Placement, Settings};
+    let dir = temp_dir("settings");
+    let mut h = harness(&dir);
+    let card = add_card(&mut h, "server", Pos2::ZERO);
+    h.state_mut().dispatch(vec![Event::FocusCard(card.clone())]);
+    steps(&mut h, 2);
+    assert_eq!(settings_of(&h), Settings::default());
+    h.get_by_label("Réglages").click();
+    steps(&mut h, 3);
+    assert!(h.state().settings_open());
+    assert_eq!(h.get_all_by_label("Disposition").count(), 2, "its one section, and its title");
+    // The window keeps the keyboard from the terminal.
+    h.event(egui::Event::Text("x".into()));
+    steps(&mut h, 2);
+    assert!(h.state().cards.written(&card).is_empty(), "nothing typed in the terminal");
+    // Each setting, one after the other.
+    h.get_by_label("Grille égale").click();
+    steps(&mut h, 2);
+    assert_eq!(settings_of(&h).placement, Placement::Grid);
+    h.get_by_label("Choisir à chaque fois").click();
+    steps(&mut h, 2);
+    assert_eq!(settings_of(&h).placement, Placement::Ask);
+    h.get_by_role(Role::Slider).set_value_accesskit(70.0);
+    steps(&mut h, 2);
+    assert_eq!(settings_of(&h).keep, 0.70);
+    h.get_by_label("Place gardée par le terminal divisé : 70 %");
+    h.get_by_label("Texte plus grand en plein écran").click();
+    steps(&mut h, 2);
+    assert!(!settings_of(&h).larger_text_in_full_screen);
+    combo(&h, "80 colonnes × 20 lignes").click();
+    steps(&mut h, 2);
+    h.get_by_label("100 colonnes × 25 lignes").click();
+    steps(&mut h, 2);
+    assert_eq!(settings_of(&h).min_tile, MinTile::Large);
+    let chosen = Settings { placement: Placement::Ask, keep: 0.70, larger_text_in_full_screen: false, min_tile: MinTile::Large };
+    assert_eq!(settings_of(&h), chosen);
+    // Closed: the terminal has the keyboard again.
+    h.get_by_label("Fermer les réglages").click();
+    steps(&mut h, 2);
+    assert!(!h.state().settings_open());
+    h.event(egui::Event::Text("ls".into()));
+    steps(&mut h, 2);
+    assert_eq!(h.state().cards.written(&card), b"ls");
+    // After a restart.
+    h.state_mut().save_now();
+    drop(h);
+    let h = harness(&dir);
+    assert_eq!(settings_of(&h), chosen, "kept in layout.json");
+}
+
+#[test]
+fn escape_closes_the_settings_without_reaching_the_terminal() {
+    let dir = temp_dir("settings-escape");
+    let mut h = harness(&dir);
+    let card = add_card(&mut h, "server", Pos2::ZERO);
+    h.state_mut().dispatch(vec![Event::FocusCard(card.clone())]);
+    steps(&mut h, 2);
+    h.state_mut().dispatch(vec![Event::OpenSettings]);
+    steps(&mut h, 2);
+    assert!(h.state().settings_open());
+    h.key_press(Key::Escape);
+    steps(&mut h, 2);
+    assert!(!h.state().settings_open());
+    assert!(h.state().cards.written(&card).is_empty(), "nothing interrupted");
+}
+
+#[test]
+fn the_settings_window_in_english() {
+    use tcanvas::features::settings::Placement;
+    let dir = temp_dir("settings-en");
+    let mut h = harness_in(&dir, Lang::En);
+    steps(&mut h, 2);
+    h.get_by_label("Settings").click();
+    steps(&mut h, 3);
+    h.get_by_label("Where a new terminal goes");
+    h.get_by_label("Room kept by the terminal that is split: 60 %");
+    h.get_by_label("Smallest tile before a new terminal becomes a tab");
+    combo(&h, "80 columns × 20 rows");
+    h.get_by_label("Even grid").click();
+    steps(&mut h, 2);
+    assert_eq!(settings_of(&h).placement, Placement::Grid);
+}
+
+#[test]
+fn the_gear_stays_in_reach_in_a_narrow_window() {
+    let dir = temp_dir("settings-narrow");
+    let mut h = harness(&dir);
+    for (k, name) in ["api", "web", "db", "worker"].iter().enumerate() {
+        add_card(&mut h, name, pos2(600.0 * k as f32, 0.0));
+    }
+    h.state_mut().agent_failed("no wsl");
+    h.set_size(Vec2::new(700.0, 600.0));
+    steps(&mut h, 4);
+    let gear = h.get_by_label("Réglages").rect();
+    assert!(h.ctx.content_rect().contains_rect(gear), "{gear:?}");
+    h.get_by_label("Réglages").click();
+    steps(&mut h, 3);
+    assert!(h.state().settings_open());
 }

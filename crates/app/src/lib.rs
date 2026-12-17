@@ -11,10 +11,12 @@ pub mod features {
     pub mod persistence;
     pub mod projects;
     pub mod queue;
+    pub mod settings;
     pub mod shortcuts;
     pub mod spaces;
     pub mod tasks;
     pub mod terminal_card;
+    pub mod tiles;
     pub mod updates;
     pub mod wires;
     pub mod worktrees;

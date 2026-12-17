@@ -1,8 +1,10 @@
 //! The status bar, under the canvas and the drawer: the drawer's tabs and the text filter on the
-//! left; the status chips, "Fit" and what is wrong with the app itself on the right. The shell lays
-//! it out (`App::status_ui`): each slice says how wide its part is, `fit` shares the room, each
-//! slice draws its part. The filter and the chips come from `filters`, the problems from
-//! `agent_link` and `persistence`, the rest from here.
+//! left; the status chips, "Fit" and what is wrong with the app itself on the right, then the gear of
+//! the settings at the right end. The shell lays it out (`App::status_ui`): the gear's spot is taken
+//! first (`take_right`), so it is never out of reach; each slice says how wide its part is, `fit`
+//! shares the rest of the room, each slice draws its part. The filter and the chips come from
+//! `filters`, the problems from `agent_link` and `persistence`, the gear from `settings`, the rest
+//! from here.
 
 use egui::{Align, Frame, Id, Layout, Panel, Popup, Rect, RichText, Sense, Ui, UiBuilder, pos2, vec2};
 
@@ -59,6 +61,8 @@ pub struct Fit {
     pub filter: bool,
     pub clear: bool,
     pub fit: bool,
+    /// "Fit" shows at all: the last to go before the bar scrolls, the shortcut does the same.
+    pub fit_shown: bool,
     pub problems: bool,
     /// Less than they want: they scroll.
     pub chips: f32,
@@ -67,16 +71,21 @@ pub struct Fit {
 }
 
 impl Fit {
-    const FULL: Fit = Fit { tabs: true, controls: true, filter: true, clear: true, fit: true, problems: true, chips: f32::INFINITY, scroll: false };
+    const FULL: Fit = Fit { tabs: true, controls: true, filter: true, clear: true, fit: true, fit_shown: true, problems: true, chips: f32::INFINITY, scroll: false };
 
     /// Everything but the chips.
     fn taken(&self, w: &Wanted) -> f32 {
-        [w.tabs.get(self.tabs), w.controls.get(self.controls), w.filter.get(self.filter), w.clear.get(self.clear), w.fit.get(self.fit), w.problems.get(self.problems)]
+        [w.tabs.get(self.tabs), w.controls.get(self.controls), w.filter.get(self.filter), w.clear.get(self.clear), self.fit_width(w), w.problems.get(self.problems)]
             .into_iter()
             .filter(|part| *part > 0.0)
             .map(|part| part + GAP)
             .sum::<f32>()
             + MIDDLE
+    }
+
+    /// The width of "Fit" (0: hidden).
+    pub fn fit_width(&self, w: &Wanted) -> f32 {
+        if self.fit_shown { w.fit.get(self.fit) } else { 0.0 }
     }
 
     /// The width of the whole bar, when it scrolls (0: it does not).
@@ -87,10 +96,10 @@ impl Fit {
 
 /// Shares `room` between the parts. In order, until it all fits: the clear button, the filter's
 /// field, "Enlarge" and "Close", the problems (gathered behind one button), the tabs and "Fit" get
-/// shorter; then the chips scroll.
+/// shorter, then "Fit" goes; then the chips scroll.
 pub fn fit(room: f32, w: &Wanted) -> Fit {
     let mut f = Fit::FULL;
-    let shorten: [fn(&mut Fit); 6] = [|f| f.clear = false, |f| f.filter = false, |f| f.controls = false, |f| f.problems = false, |f| f.tabs = false, |f| f.fit = false];
+    let shorten: [fn(&mut Fit); 7] = [|f| f.clear = false, |f| f.filter = false, |f| f.controls = false, |f| f.problems = false, |f| f.tabs = false, |f| f.fit = false, |f| f.fit_shown = false];
     for give in shorten {
         if f.taken(w) + w.chips <= room {
             break;
@@ -127,6 +136,14 @@ pub fn place(bar: Rect, x: &mut f32, width: f32) -> Rect {
     rect
 }
 
+/// The spot of a part `width` wide at the right end of `bar`, kept out of what `fit` shares: the rest
+/// of the bar, then that spot.
+pub fn take_right(bar: Rect, width: f32) -> (Rect, Rect) {
+    let spot = Rect::from_min_size(pos2(bar.max.x - width, bar.center().y - BAR_H / 2.0), vec2(width, BAR_H));
+    let rest = Rect::from_min_max(bar.min, pos2((spot.min.x - GAP).max(bar.min.x), bar.max.y));
+    (rest, spot)
+}
+
 /// Where the parts on the right go.
 pub struct Spots {
     pub clear: Rect,
@@ -146,7 +163,7 @@ pub fn right_spots(bar: Rect, w: &Wanted, f: &Fit) -> Spots {
         rect
     };
     let problems = take(w.problems.get(f.problems)).min.x;
-    Spots { fit: take(w.fit.get(f.fit)), chips: take(f.chips.min(w.chips)), clear: take(w.clear.get(f.clear)), problems }
+    Spots { fit: take(f.fit_width(w)), chips: take(f.chips.min(w.chips)), clear: take(w.clear.get(f.clear)), problems }
 }
 
 /// Draws the bar in `area`, or in a row `needed` wide that scrolls with the wheel when `area` is too
@@ -353,17 +370,28 @@ mod tests {
     #[test]
     fn the_parts_get_shorter_one_after_the_other_then_the_chips_scroll() {
         let w = wanted();
-        let short = |f: &Fit| [f.clear, f.filter, f.controls, f.problems, f.tabs, f.fit].iter().filter(|full| !**full).count();
+        let short = |f: &Fit| [f.clear, f.filter, f.controls, f.problems, f.tabs, f.fit, f.fit_shown].iter().filter(|full| !**full).count();
         let mut last = 0;
-        for room in (560..1600).rev() {
+        // "Fit" (32 short) goes last: 36 points less than without it.
+        for room in (524..1600).rev() {
             let f = fit(room as f32, &w);
             assert!(width(&f, &w) <= room as f32 && !f.scroll, "{room}: {f:?}");
             assert!(short(&f) >= last, "{room}: less room, more text: {f:?}");
             last = short(&f);
-            assert!(f.chips == w.chips || last == 6, "{room}: everything else is short before the chips scroll");
+            assert!(f.chips == w.chips || last == 7, "{room}: everything else is short or gone before the chips scroll");
         }
-        assert_eq!(last, 6);
-        assert!(fit(550.0, &w).scroll, "no room left at all");
+        assert_eq!(last, 7);
+        assert!(fit(514.0, &w).scroll, "no room left at all");
+    }
+
+    #[test]
+    fn the_settings_spot_is_taken_at_the_right_end_first() {
+        let bar = Rect::from_min_max(pos2(10.0, 0.0), pos2(810.0, 44.0));
+        let (rest, spot) = take_right(bar, 32.0);
+        assert_eq!((spot.max.x, spot.width(), spot.height(), spot.center().y), (810.0, 32.0, BAR_H, 22.0));
+        assert_eq!((rest.min.x, rest.max.x), (10.0, 810.0 - 32.0 - GAP));
+        let (rest, spot) = take_right(Rect::from_min_max(pos2(10.0, 0.0), pos2(30.0, 44.0)), 32.0);
+        assert!(rest.width() == 0.0 && spot.max.x == 30.0, "a bar narrower than it still shows it");
     }
 
     #[test]

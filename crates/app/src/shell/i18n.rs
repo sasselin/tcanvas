@@ -1396,6 +1396,28 @@ pub struct Texts {
     pub recipe_interrupted_setup: &'static str,
     pub recipe_interrupted_command: &'static str,
     pub recipe_interrupted_copy: &'static str,
+    /// The gear of the status bar, and the title of the window it opens.
+    pub settings_a11y: &'static str,
+    pub settings_close: &'static str,
+    /// The window's one section, and what its side list says under it.
+    pub settings_layout: &'static str,
+    pub settings_more_sections: &'static str,
+    /// Where a new terminal goes: the title, then each choice and its help line.
+    pub settings_placement: &'static str,
+    pub settings_split: &'static str,
+    pub settings_split_help: &'static str,
+    pub settings_grid: &'static str,
+    pub settings_grid_help: &'static str,
+    pub settings_ask: &'static str,
+    pub settings_ask_help: &'static str,
+    /// The share the split terminal keeps, in percent; then the slider's name.
+    pub settings_keep: fn(u32) -> String,
+    pub settings_keep_a11y: &'static str,
+    pub settings_larger_text: &'static str,
+    pub settings_larger_text_help: &'static str,
+    pub settings_min_tile: &'static str,
+    /// Columns, rows.
+    pub settings_min_tile_size: fn(u32, u32) -> String,
 }
 
 pub const EN: Texts = Texts {
@@ -2361,6 +2383,23 @@ pub const EN: Texts = Texts {
     recipe_interrupted_setup: "Setup command (not run):",
     recipe_interrupted_command: "Command (not run):",
     recipe_interrupted_copy: "Copy",
+    settings_a11y: "Settings",
+    settings_close: "Close the settings",
+    settings_layout: "Layout",
+    settings_more_sections: "More sections will come here.",
+    settings_placement: "Where a new terminal goes",
+    settings_split: "Split the active terminal",
+    settings_split_help: "Along its longer side. The other tiles do not move.",
+    settings_grid: "Even grid",
+    settings_grid_help: "Every tile is rebuilt into a grid when one is added or closed.",
+    settings_ask: "Choose each time",
+    settings_ask_help: "Zones show over the active terminal: left, right, above, below, or a tab.",
+    settings_keep: |n| format!("Room kept by the terminal that is split: {n} %"),
+    settings_keep_a11y: "Room kept by the terminal that is split",
+    settings_larger_text: "Larger text in full screen",
+    settings_larger_text_help: "Keeps about as many columns as in the tile. Ctrl+wheel still sets the size.",
+    settings_min_tile: "Smallest tile before a new terminal becomes a tab",
+    settings_min_tile_size: |cols, rows| format!("{cols} columns × {rows} rows"),
 };
 
 pub const FR: Texts = Texts {
@@ -3342,6 +3381,23 @@ pub const FR: Texts = Texts {
     recipe_interrupted_setup: "Commande de préparation (non lancée) :",
     recipe_interrupted_command: "Commande (non lancée) :",
     recipe_interrupted_copy: "Copier",
+    settings_a11y: "Réglages",
+    settings_close: "Fermer les réglages",
+    settings_layout: "Disposition",
+    settings_more_sections: "D'autres sections viendront ici.",
+    settings_placement: "Où va un nouveau terminal",
+    settings_split: "Diviser le terminal actif",
+    settings_split_help: "Le long de son côté le plus long. Les autres tuiles ne bougent pas.",
+    settings_grid: "Grille égale",
+    settings_grid_help: "Toutes les tuiles sont refaites en grille quand on en ajoute ou en ferme une.",
+    settings_ask: "Choisir à chaque fois",
+    settings_ask_help: "Des zones s'affichent sur le terminal actif : à gauche, à droite, au-dessus, en dessous, ou un onglet.",
+    settings_keep: |n| format!("Place gardée par le terminal divisé : {n} %"),
+    settings_keep_a11y: "Place gardée par le terminal divisé",
+    settings_larger_text: "Texte plus grand en plein écran",
+    settings_larger_text_help: "Garde à peu près autant de colonnes que dans la tuile. Ctrl+molette règle toujours la taille.",
+    settings_min_tile: "Plus petite tuile avant qu'un nouveau terminal devienne un onglet",
+    settings_min_tile_size: |cols, rows| format!("{cols} colonnes × {rows} lignes"),
 };
 
 #[cfg(test)]

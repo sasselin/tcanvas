@@ -369,4 +369,8 @@ pub enum Event {
     ShowReleaseNotes,
     /// Opens the "Keyboard shortcuts" window.
     ShowShortcuts,
+    /// Opens the "Settings" window.
+    OpenSettings,
+    /// The app's settings changed (by settings).
+    SetSettings(crate::features::settings::Settings),
 }

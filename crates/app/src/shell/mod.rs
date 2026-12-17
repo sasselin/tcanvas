@@ -29,6 +29,7 @@ use crate::features::notifications::Notifications;
 use crate::features::persistence::{self, Persistence};
 use crate::features::projects::{Projects, header};
 use crate::features::queue::Queue;
+use crate::features::settings::SettingsWindow;
 use crate::features::shortcuts::Shortcuts;
 use crate::features::shortcuts::keymap::{Shortcut, shortcut_of};
 use crate::features::spaces::{Spaces, rail};
@@ -72,6 +73,7 @@ pub struct App {
     jump: Jump,
     pub queue: Queue,
     shortcuts_help: Shortcuts,
+    settings: SettingsWindow,
     notifications: Notifications,
     agent: AgentLink,
     persistence: Persistence,
@@ -109,6 +111,7 @@ impl App {
             jump: Jump::default(),
             queue: Queue::default(),
             shortcuts_help: Shortcuts::default(),
+            settings: SettingsWindow::default(),
             notifications: Notifications::new(ctx.clone(), config.os_toasts),
             agent: AgentLink::new(ctx.clone(), config.agent),
             updates: Updates::new(ctx.clone(), &config.config_dir, version::current(), config.update_check),
@@ -141,6 +144,10 @@ impl App {
         self.shortcuts_help.is_open()
     }
 
+    pub fn settings_open(&self) -> bool {
+        self.settings.is_open()
+    }
+
     /// Commands addressed to the agent while it is disabled (tests).
     pub fn agent_sent(&self) -> &[protocol::AgentCmd] {
         self.agent.sent()
@@ -161,6 +168,7 @@ impl App {
             || Popup::is_any_open(ctx)
             || self.jump.is_open()
             || self.shortcuts_help.is_open()
+            || self.settings.is_open()
             || self.cards.has_dialog()
             || self.projects.has_dialog()
             || self.wires.has_dialog()
@@ -173,6 +181,7 @@ impl App {
     fn dialog_open(&self) -> bool {
         self.jump.is_open()
             || self.shortcuts_help.is_open()
+            || self.settings.is_open()
             || self.cards.has_dialog()
             || self.projects.has_dialog()
             || self.worktrees.has_dialog()
@@ -312,6 +321,7 @@ impl App {
         self.notifications.ui(&ctx, &self.world, self.canvas.viewport(), &mut events);
         self.updates.dialogs(&ctx);
         self.shortcuts_help.ui(&ctx);
+        self.settings.ui(&ctx, &self.world, &mut events);
         // A terminal asked for by hand gets the keyboard, even from a reply (its draft is kept); those
         // that open by themselves (a worktree or a task ready) come from `dispatch`, or as tasks.
         if events.iter().any(|ev| matches!(ev, Event::NewCard { .. })) {
@@ -429,16 +439,19 @@ impl App {
 
     /// The status bar (the order is set here, each slice draws its part in the room
     /// `status_bar::fit` gives it): the drawer's tabs and the search on the left; the filter's clear
-    /// button, the status chips, "Fit" and what is wrong on the right.
+    /// button, the status chips, "Fit" and what is wrong on the right; the settings' gear at the right
+    /// end, outside that room: never out of reach.
     fn status_ui(&mut self, ui: &mut Ui, events: &mut Vec<Event>) {
-        let Self { world, filters, drawer, agent, changes, tasks, persistence, .. } = self;
+        let Self { world, filters, drawer, agent, changes, tasks, persistence, settings, .. } = self;
         let world: &World = world;
         let mut problems = agent.notices();
         problems.extend(persistence.notice());
         let tabs = [changes.tab_label(world), tasks.tab_label(world)];
         let widths = |(full, short): (f32, f32)| Widths { full, short };
         let clicked = status_bar::panel().show(ui, |ui| {
-            let area = ui.max_rect().shrink2(egui::vec2(status_bar::SIDE, 0.0));
+            let bar = ui.max_rect().shrink2(egui::vec2(status_bar::SIDE, 0.0));
+            let (area, gear) = status_bar::take_right(bar, SettingsWindow::button_width(ui));
+            settings.button_ui(ui, gear, events);
             let hold = filters.chips_aimed_at(ui.ctx());
             let chips = filters.chips_width(ui, world, hold);
             let parts = Wanted {
@@ -461,7 +474,9 @@ impl App {
                 let spots = status_bar::right_spots(area, &wanted, &now.fit);
                 filters.clear_ui(ui, world, spots.clear, now.fit.clear, events);
                 filters.chips_ui(ui, world, spots.chips, events);
-                filters.fit_ui(ui, world, spots.fit, now.fit.fit, events);
+                if now.fit.fit_shown {
+                    filters.fit_ui(ui, world, spots.fit, now.fit.fit, events);
+                }
                 status_bar::problems_ui(ui, area, spots.problems, &now.problems, now.fit.problems)
             })
         });
@@ -502,6 +517,7 @@ impl App {
             self.queue.handle(&ev, w);
             self.updates.handle(&ev);
             self.shortcuts_help.handle(&ev);
+            self.settings.handle(&ev, w);
             queue.extend(out);
         }
         self.world.refit_projects();

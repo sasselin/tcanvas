@@ -27,10 +27,11 @@ pub enum Icon {
     Home,
     Up,
     Fold,
+    Gear,
 }
 
 impl Icon {
-    pub const ALL: [Icon; 21] = [
+    pub const ALL: [Icon; 22] = [
         Icon::Plus,
         Icon::Search,
         Icon::Changes,
@@ -52,6 +53,7 @@ impl Icon {
         Icon::Home,
         Icon::Up,
         Icon::Fold,
+        Icon::Gear,
     ];
 }
 
@@ -195,6 +197,14 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
         Icon::Up => {
             pen.line(&[(8.0, 13.0), (8.0, 3.2)]);
             pen.line(&[(4.0, 7.0), (8.0, 3.0), (12.0, 7.0)]);
+        }
+        Icon::Gear => {
+            pen.circle(8.0, 8.0, 4.3);
+            pen.circle(8.0, 8.0, 1.8);
+            for k in 0..8 {
+                let (sin, cos) = (k as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+                pen.line(&[(8.0 + 4.3 * cos, 8.0 + 4.3 * sin), (8.0 + 6.4 * cos, 8.0 + 6.4 * sin)]);
+            }
         }
     }
 }

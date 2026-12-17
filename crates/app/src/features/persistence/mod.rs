@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use crate::features::settings::Settings;
 use crate::shell::i18n::t;
 use crate::shell::theme;
 use crate::shell::widgets::Notice;
@@ -45,6 +46,9 @@ pub struct LayoutFile {
     pub changes_wrap: bool,
     #[serde(default)]
     pub diff_side_by_side: bool,
+    /// The app's settings (missing from older files: the defaults).
+    #[serde(default, skip_serializing_if = "Settings::is_default")]
+    pub settings: Settings,
 }
 
 /// `%APPDATA%\tcanvas\config` on Windows, `~/.config/tcanvas` on Linux.
@@ -104,6 +108,7 @@ impl Persistence {
                 world.changes_list_width = file.changes_list_width;
                 world.changes_wrap = file.changes_wrap;
                 world.diff_side_by_side = file.diff_side_by_side;
+                world.settings = file.settings;
                 for mut card in file.cards {
                     // Version 1: a card belonged to the frame containing its center.
                     if file.version < 2 {
@@ -154,6 +159,7 @@ impl Persistence {
             changes_list_width: world.changes_list_width,
             changes_wrap: world.changes_wrap,
             diff_side_by_side: world.diff_side_by_side,
+            settings: world.settings,
         };
         match write_atomic(&self.path, &serde_json::to_vec_pretty(&file).expect("layout serializes")) {
             Ok(()) => {
@@ -189,6 +195,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::features::settings::{MinTile, Placement};
     use crate::shell::world::{CommandTemplate, QuickMessage, RECOVERED_PROJECT};
     use egui::{Pos2, Rect, Vec2, pos2};
 
@@ -254,6 +261,7 @@ mod tests {
         w.changes_list_width = Some(260.0);
         w.changes_wrap = true;
         w.diff_side_by_side = true;
+        w.settings = Settings { placement: Placement::Ask, keep: 0.7, larger_text_in_full_screen: false, min_tile: MinTile::Large };
         w
     }
 
@@ -282,6 +290,7 @@ mod tests {
         assert!(loaded.tasks_open && !loaded.changes_open);
         assert_eq!((loaded.drawer_height, loaded.changes_list_width, loaded.changes_wrap), (Some(412.5), Some(260.0), true));
         assert!(loaded.diff_side_by_side);
+        assert_eq!(loaded.settings, w.settings, "the settings are kept");
         assert!(!dir.join("layout.json.tmp").exists());
         fs::remove_dir_all(dir).unwrap();
     }
@@ -377,6 +386,23 @@ mod tests {
         }
     }
 
+    /// Settings this version cannot read in full (a newer app's choice, a hand edit): what it can
+    /// read is kept, the rest takes its default, and the layout loads.
+    #[test]
+    fn settings_it_cannot_read_take_their_defaults_and_the_layout_loads() {
+        let dir = temp_dir("odd-settings");
+        fs::create_dir_all(&dir).unwrap();
+        let json = r#"{"version":2,"camera":{"center":{"x":0.0,"y":0.0},"zoom":1.0},"cards":[],"projects":[],"wires":[],
+            "settings":{"placement":"spiral","keep":0.66,"larger_text_in_full_screen":false,"min_tile":"small","later":1}}"#;
+        fs::write(dir.join("layout.json"), json).unwrap();
+        let mut w = World::default();
+        let mut p = Persistence::new(&dir);
+        p.load(&mut w);
+        assert_eq!(p.last_error, None);
+        assert_eq!(w.settings, Settings { placement: Placement::Split, keep: 0.65, larger_text_in_full_screen: false, min_tile: MinTile::Small });
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     /// A layout written before command templates: groups load without any, and a group without
     /// templates is saved as before (no new field).
     #[test]
@@ -398,9 +424,11 @@ mod tests {
         assert_eq!(w.projects[0].worktree_location, None, "worktrees go to the default location");
         assert_eq!((w.drawer_height, w.changes_list_width, w.changes_wrap), (None, None, false), "the drawer has its default sizes");
         assert!(!w.diff_side_by_side, "diffs stay in one column");
+        assert_eq!(w.settings, Settings::default(), "the settings have their defaults");
         p.save_now(&w);
         let saved = fs::read_to_string(dir.join("layout.json")).unwrap();
         assert!(!saved.contains("templates") && !saved.contains("messages") && !saved.contains("worktree_location"), "{saved}");
+        assert!(!saved.contains("settings"), "default settings are not written: {saved}");
         fs::remove_dir_all(dir).unwrap();
     }
 

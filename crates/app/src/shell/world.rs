@@ -338,6 +338,8 @@ pub struct World {
     pub changes_wrap: bool,
     /// Diffs show the old text next to the new one, where the drawer is wide enough (saved).
     pub diff_side_by_side: bool,
+    /// The app's settings (saved; only the `settings` slice changes them).
+    pub settings: crate::features::settings::Settings,
     /// Last file modification seen in each project's linked folder (Unix seconds).
     pub file_activity: BTreeMap<ProjectId, u64>,
     /// Number of uncommitted files in each project's linked folder.
