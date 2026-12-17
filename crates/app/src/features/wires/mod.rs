@@ -103,6 +103,7 @@ impl Wires {
             widgets::text_at(ui, x + NAME_X, y, widgets::line(ui, &other.name, font(), theme::TEXT, width - NAME_X - PAD + 1.0));
             let resp = resp.on_hover_text((t().linked_group_hint)(&other.name));
             if resp.clicked() {
+                resp.surrender_focus();
                 events.push(Event::EnterSpace(other.id.clone()));
             }
             resp.context_menu(|ui| match world.linked_through(&open.id, &other.id) {
@@ -135,7 +136,9 @@ impl Wires {
         let link = widgets::area_button(ui, Id::unique(("link-button", &open.id)), vec2(ADD_W, CONTROL_H), t().link_project);
         widgets::icon_at(ui, link.rect.center().x - MENU_ICON / 2.0, link.rect.center().y, MENU_ICON, Icon::Plus, theme::TEXT_DIM);
         let under = link.rect.left_bottom() + vec2(0.0, 4.0);
-        if link.on_hover_text(t().link_project_hint).clicked() {
+        let link = link.on_hover_text(t().link_project_hint);
+        if link.clicked() {
+            link.surrender_focus();
             self.list = Some(LinkList { project: open.id.clone(), at: under, query: String::new(), selected: 0 });
         }
     }
