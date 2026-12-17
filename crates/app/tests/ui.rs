@@ -710,8 +710,8 @@ fn a_row_dragged_to_the_edge_scrolls_a_long_list() {
 #[test]
 fn right_clicking_a_row_offers_the_group_menu_and_the_sort() {
     for (lang, entries, sort) in [
-        (Lang::Fr, ["Nouveau terminal ici", "Renommer (double-clic sur le titre)", "Dossier lié…", "Fermer le projet et ses terminaux…"], "Trier les groupes de A à Z"),
-        (Lang::En, ["New terminal here", "Rename (double-click the title)", "Linked folder…", "Close the project and its terminals…"], "Sort groups A to Z"),
+        (Lang::Fr, ["Nouveau terminal ici", "Renommer (double-clic sur le titre)", "Dossier lié…", "Fermer le projet et ses terminaux…"], "Trier les projets de A à Z"),
+        (Lang::En, ["New terminal here", "Rename (double-click the title)", "Linked folder…", "Close the project and its terminals…"], "Sort projects A to Z"),
     ] {
         let dir = temp_dir(&format!("project-row-menu-{lang:?}"));
         let mut h = harness_in(&dir, lang);
@@ -4678,7 +4678,7 @@ fn a_group_without_a_folder_has_no_task_list() {
     let id = add_project(&mut h, "draft", Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 500.0)));
     h.state_mut().dispatch(vec![Event::EnterSpace(id), Event::ToggleTasks]);
     steps(&mut h, 3);
-    assert!(h.query_by_label("Ce groupe n'est relié à aucun dossier : il n'a pas de liste de tâches. Reliez-le au dossier de son projet pour y garder des tâches.").is_some());
+    assert!(h.query_by_label("Ce projet n'est relié à aucun dossier : il n'a pas de liste de tâches. Reliez-le à son dossier pour y garder des tâches.").is_some());
     assert!(!h.state().agent_sent().iter().any(|c| matches!(c, protocol::AgentCmd::WatchTasks { .. })), "nothing to follow");
 }
 
@@ -6320,7 +6320,7 @@ fn start_says_why_it_cannot_go_and_resume_reopens_a_closed_card() {
     steps(&mut h, 2);
     row_button(&h, "Customer search", "Démarrer").click();
     steps(&mut h, 3);
-    assert!(h.query_by_label("Pas de dépôt git : la commande tourne dans le dossier du groupe /home/me/notes, sans worktree ni branche.").is_some());
+    assert!(h.query_by_label("Pas de dépôt git : la commande tourne dans le dossier du projet /home/me/notes, sans worktree ni branche.").is_some());
 }
 
 #[test]
@@ -6331,7 +6331,7 @@ fn starting_a_task_in_english() {
     row_button(&h, "Invoice PDF", "Start").click();
     steps(&mut h, 3);
     answer_plan(&mut h, |_| {});
-    for label in ["Start task #k3f", "New worktree on the new branch task/invoice-pdf-k3f, from main", "Command: Claude", "Prompt the agent receives", "Task settings of this group", "Start task"] {
+    for label in ["Start task #k3f", "New worktree on the new branch task/invoice-pdf-k3f, from main", "Command: Claude", "Prompt the agent receives", "Task settings of this project", "Start task"] {
         assert!(h.query_by_label(label).is_some(), "{label} missing");
     }
     h.get_by_label("Cancel").click();

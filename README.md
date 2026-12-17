@@ -37,12 +37,12 @@ also keeps the **worktrees** your agents work in, a **task list** they can read 
   written in each, the terminals of the open one, and chips to keep only the projects with an agent
   at work or with changes. It collapses to the projects where something waits.
 - **Terminals that never overlap**: the one you drop keeps its place, its neighbors move aside.
-- **Linked folder**: new terminals in a group open in its folder, picked with a WSL folder browser.
+- **Linked folder**: new terminals in a project open in its folder, picked with a WSL folder browser.
 - **Live changes**: modified files, their diffs against `HEAD` with line numbers, in one column or
   side by side, and the branch's recent commits, file by file.
-- **A whole canvas per group**: one header above it holds all that is about the open project (its
+- **A whole canvas per project**: one header above it holds all that is about the open project (its
   name and menu, branch and worktrees, folder, linked projects, new terminal), and terminals stay
-  in the group wherever they are dropped.
+  in the project wherever they are dropped.
 - **Status and notifications**: waiting for input, failed, long command finished,
   terminal stopped, as in-app toasts, desktop notifications when the window is in the background
   (Windows toasts, D-Bus on Linux) and a pulsing border on the card.
@@ -57,10 +57,10 @@ also keeps the **worktrees** your agents work in, a **task list** they can read 
   A terminal whose session ended offers **Restart** or **Remove**.
 - **Coding agents at a glance**: with the hooks installed, a coding agent's card shows its last
   prompt in its title bar, and says when the agent waits for you.
-- **Commands and messages**: per group, command templates that open a terminal running a command,
+- **Commands and messages**: per project, commands that open a terminal running them,
   and quick messages typed into a terminal from its menu.
 - **Worktrees**: the header's branch menu lists the open repository's worktrees and the terminals
-  in each; cards show their branch; create a worktree from a group, with a per-repository recipe
+  in each; cards show their branch; create a worktree from a project, with a per-repository recipe
   (`.tcanvas.toml`), and clean up merged ones.
 - **Tasks**: a task list per project, kept outside the repository, that coding agents can read
   and add to; **Start** runs a task in its own worktree with a coding agent, and its status follows
@@ -70,7 +70,7 @@ also keeps the **worktrees** your agents work in, a **task list** they can read 
   from its row.
 - **Review and merge**: review a whole branch against its base, then merge it from the app,
   prepared aside and applied by a fast-forward. Nothing is ever pushed.
-- **Persistent layout**: cards, groups, links, the open project and the view are saved.
+- **Persistent layout**: cards, projects, links, the open project and the view are saved.
 - **Updates from the app**: a new release shows a toast and an **Update** button with its
   release notes; one click downloads it, checks it against `SHA256SUMS`, swaps the binaries and
   restarts (terminals keep running). After an update, "What's new" lists the changes. Click the
@@ -79,7 +79,7 @@ also keeps the **worktrees** your agents work in, a **task list** they can read 
 
 ![A project's space: the rail with every project, Claude Code asking before running the tests, and its header with the branch, the folder and the linked projects](docs/screenshots/project.png)
 
-![Linking a folder to a new group: the WSL folder browser, git repositories marked](docs/screenshots/folder.png)
+![Linking a folder to a new project: the WSL folder browser, git repositories marked](docs/screenshots/folder.png)
 
 ![The "Changes" panel: uncommitted files, a live diff and the recent commits](docs/screenshots/changes.png)
 
@@ -197,16 +197,16 @@ coding agent hooks), `tcanvas-agent hooks [bash|zsh]` (print the hooks without i
 | Double-click on empty canvas | New terminal here, in the open project (without any project, one is created for it) |
 | **Terminal** at the right of the header · big button in the middle of an empty project | New terminal in the open project (in its linked folder), placed next to the others (`Ctrl+Shift+N`) |
 | Arrow next to **Terminal** | **Terminal in a worktree…** (git folders), one of the project's commands, **Edit commands…** |
-| **Project** at the bottom of the rail | New empty project (group), opened and ready to be named |
+| **Project** at the bottom of the rail | New empty project, opened and ready to be named |
 | Drag empty canvas · middle-click drag | Pan the view (closed hand) |
 | **Hold Shift** · Shift + drag | Hand tool: pan from anywhere, even over a terminal |
 | Mouse wheel · Ctrl + wheel | Scroll · zoom around the cursor |
 | Click a card | Give it the keyboard (a zoomed-out preview card flies in so you can type) |
 | Drag the title bar · bottom-right corner | Move · resize (the terminal follows) |
-| Right-click the title bar → **Move to** | Send the terminal to another group |
+| Right-click the title bar → **Move to** | Send the terminal to another project |
 | Double-click the title bar | Center and zoom on the card |
 | Cross on the title bar | Close the terminal after confirmation: the shell and **all** its processes |
-| Right-click the title bar | Rename, center and zoom, move to, **send a message** (the group's quick messages), close |
+| Right-click the title bar | Rename, center and zoom, move to, **send a message** (the project's quick messages), close |
 | Right-click inside a terminal · Alt + right-click | Paste · tmux's own menu |
 | **Branch button** in the header (git folders) | Menu of the repository's worktrees: a worktree shows its changes, a terminal goes to it, **Review** reviews that branch; then **New worktree…** and **Clean up worktrees…**. A blue dot: another worktree has commits to review, or something can be cleaned up |
 | Link button (a plus) after the linked projects in the header | **Link** the open project to another one, picked in a searchable list (arrows, Enter, Esc) |
@@ -214,7 +214,7 @@ coding agent hooks), `tcanvas-agent hooks [bash|zsh]` (print the hooks without i
 | **+N** after the linked projects | Menu of the others: click one to open it, its cross removes the link |
 | Click the minimap | Go there |
 | Project name in the header: **double-click** · right-click, or the **...** button | **rename in place** (Enter or a click elsewhere confirms, Esc cancels) · menu: new terminal here, new worktree (git folders), rename, linked folder, color, **close the project** and all its terminals, after confirmation (lists the running commands) |
-| Folder in the header | **Link a folder**: a picker that browses WSL (breadcrumb, home and parent folder, recent folders, filter, git marker, editable path), opened on the folder of one of the group's terminals; **Unlink** removes it |
+| Folder in the header | **Link a folder**: a picker that browses WSL (breadcrumb, home and parent folder, recent folders, filter, git marker, editable path), opened on the folder of one of the project's terminals; **Unlink** removes it |
 | **Changes n** · **Tasks n**, at the bottom | Open the panel above the status bar on the changed files, the recent commits and their diffs, live · on the project's tasks (`Ctrl+Shift+T`). One at a time; click again, or **Close**, to close it |
 | The panel's top edge: drag it · **double-click** it | Resize it (kept after a restart) · back to the default size. **Enlarge** gives it most of the room. It always leaves some to the canvas |
 | Changes panel: drag the line between the list and the diff · **double-click** it | Resize them · back to the default size (kept after a restart) |
@@ -227,7 +227,7 @@ coding agent hooks), `tcanvas-agent hooks [bash|zsh]` (print the hooks without i
 | *n* **waiting**, *n* **idle**... at the bottom · Ctrl+click | Show only the terminals in that status · add it to the filter |
 | **Fit** at the bottom | Frame the whole open project, or the filter's matches (`Ctrl+Shift+0`) |
 | A project in the rail | **Open that project alone**, framed and centered in one click (again: frame it again); the other projects are hidden. Amber disc: something waits for you there, green disc: something runs, bell: a long command finished and you have not looked at it yet, pencil: files are being written there |
-| Drag a project in the rail · right-click | Move it (and its `Ctrl+Shift+1`…`9`) · the group's menu, and **sort** them all by name |
+| Drag a project in the rail · right-click | Move it (and its `Ctrl+Shift+1`…`9`) · the project's menu, and **sort** them all by name |
 | A terminal under the open project in the rail | Go to it |
 | **All** · **Agents** · **Modified** in the rail | List every project · those where a coding agent works or waits · those whose linked folder has changes |
 | Rail button (top of the rail) | Collapse or expand the rail (kept after a restart). Collapsed: the count of "Your turn" (click: go to the next row) and one square per project where something waits, plus the open one; **+N** expands it. A window under 1000 points wide shows it collapsed, and it can still be expanded there |
@@ -284,7 +284,7 @@ view. Other terminals are dimmed, never hidden.
 to B and B to C, A offers both B and C. C then depends on the link with B; give A its own link to
 C to keep it.
 
-**Linked folder and changes**: new terminals in a linked group open in its folder. The agent scans
+**Linked folder and changes**: new terminals in a linked project open in its folder. The agent scans
 the folder every 2 s (`git status` + `git diff HEAD`, untracked files included, without ever
 locking the index). The **Changes** panel lists uncommitted files, most recent first, with
 `+/−` counts; files touched in the last few seconds are highlighted. Below them, the branch's
@@ -308,7 +308,7 @@ notification, Windows toast or D-Bus on Linux, when the window is in the backgro
 terminal waits for an answer (`[y/N]`,
 `password:`…), fails (exit code ≠ 0, except Ctrl+C), finishes a command that took more than 30 s,
 or stops. Nothing if you are already looking at that terminal. In-app notices also confirm a
-copy, or that a terminal moved to another group (click: go there), without any alert.
+copy, or that a terminal moved to another project (click: go there), without any alert.
 
 The icon (`assets/icon.svg`, with an `icon-small.svg` variant for 16–32 px) is embedded in the
 Windows exe (`crates/app/build.rs`, `embed-resource` + mingw-w64's `windres`) and in the window.
@@ -322,11 +322,11 @@ Coding agents work best on their own branch, in their own folder. tcanvas keeps 
 is, and lets you review and merge what they did. Everything here is local: nothing is pushed or
 fetched.
 
-### Command templates and quick messages
+### Project commands and quick messages
 
-The arrow next to the **Terminal** button opens a terminal that runs one of the group's
-**command templates** (`claude`, `npm run dev`...): the command runs once, through your shell, in
-the group's folder, and the shell stays when it ends. **Quick messages** are a group's canned
+The arrow next to the **Terminal** button opens a terminal that runs one of the project's
+**commands** (`claude`, `npm run dev`...): the command runs once, through your shell, in
+the project's folder, and the shell stays when it ends. **Quick messages** are a project's canned
 texts ("Commit your changes with a clear message"): right-click a terminal's title bar, **Send a
 message**, and the text is typed into that terminal as one paste, followed by Enter if the message
 asks for it.
@@ -335,7 +335,7 @@ asks for it.
 
 ![The branch menu: each worktree of the repository with its branch, ahead/behind counts and its terminals; the cards show their branch](docs/screenshots/worktrees.png)
 
-When the open group's folder is in a git repository, the header shows its branch and how many other
+When the open project's folder is in a git repository, the header shows its branch and how many other
 worktrees there are. The menu of that button lists them: branch, folder, uncommitted changes (a
 pencil), commits ahead of and behind the default branch (↑↓), **merged**, **locked**, **missing**,
 and the terminals working in each (click one to go there). The one the Changes panel shows is marked.
@@ -344,8 +344,8 @@ shows its branch in a badge (with the worktree's folder when it is not the main 
 
 - **New worktree…** (in that menu and the project's, **Terminal in a worktree…** in the arrow's) creates a worktree on
   a new or an existing branch, from the default branch or another base, in
-  `.claude/worktrees/<name>` by default (the location is editable and kept per group), applies the
-  repository's recipe (below) and opens a terminal there, a shell or one of the group's templates.
+  `.claude/worktrees/<name>` by default (the location is editable and kept per project), applies the
+  repository's recipe (below) and opens a terminal there, a shell or one of the project's commands.
   When git does not ignore that folder, the dialog offers to add it to `.git/info/exclude`.
 - **Clean up worktrees…** lists what can go: worktrees whose branch is merged into the default branch, with
   no uncommitted or untracked change, no terminal and no program running in them, and merged
@@ -407,7 +407,7 @@ created, without it.
 
 ![The Tasks panel of a project: tasks by status, priorities, a task waiting for another, ready ones, notes](docs/screenshots/tasks.png)
 
-**Tasks** at the bottom (`Ctrl+Shift+T`) opens the task list of the open group's project: a
+**Tasks** at the bottom (`Ctrl+Shift+T`) opens the task list of the open project: a
 title, a Markdown description, a priority, notes (yours or an agent's) and the tasks it waits for,
 sorted by status: inbox, to do, active, review, done, canceled. A task whose dependencies are all
 done is marked **ready**. Type a title in the panel to add a task to the inbox.
@@ -428,11 +428,11 @@ project's open tasks, and Claude Code and Codex get a skill describing these com
 ![Starting a task: a new worktree on its own branch, and the command that starts the coding agent with the task as its prompt](docs/screenshots/task-start.png)
 
 **Start** on a task creates its worktree on a new branch (`task/<title>-<ref>`, from the default
-branch; the prefix is a group setting), applies the recipe, and opens a card there that runs the
-group's **task command**: the command template ticked **Starts the group's tasks**, chosen the
+branch; the prefix is a project setting), applies the recipe, and opens a card there that runs the
+project's **task command**: the project command ticked **Starts the project's tasks**, chosen the
 first time. A confirmation shows the branch, the folder, the command and the prompt the agent
-receives (it can be skipped for the group, except when a dependency is not finished). Outside git,
-the command runs in the group's folder. The task's card shows the task in its title bar; the
+receives (it can be skipped for the project, except when a dependency is not finished). Outside git,
+the command runs in the project's folder. The task's card shows the task in its title bar; the
 task's row offers **Go to**, or **Resume** once the card is closed. Cards that start tasks need a
 bash or zsh login shell.
 
@@ -498,7 +498,7 @@ listed apart: they are not part of the branch.
 
 **Merge…** merges the reviewed branch into its base, after a confirmation that says what will
 happen. Choose a merge commit, a fast-forward when possible, a squash into one commit (with its
-message) or a rebase then fast-forward; the choice is remembered per group.
+message) or a rebase then fast-forward; the choice is remembered per project.
 
 - The result is **prepared aside**, in a private worktree of the agent; your worktrees are not
   touched while it is built. Only at the end is the base moved to it, in the worktree that has the
@@ -586,8 +586,8 @@ cargo clippy --workspace --all-targets
 
 The end-to-end test opens a real terminal, types into it, checks the
 "waiting for input" status and the notification, **closes and reopens the app** and checks that it is the same shell, then closes
-the terminal. It also links a group to a temporary git repository, checks that a terminal from
-the group opens there and that a file written from that terminal shows up in the changes. Other
+the terminal. It also links a project to a temporary git repository, checks that a terminal from
+the project opens there and that a file written from that terminal shows up in the changes. Other
 end-to-end tests start a card with a command, send text to a session, apply a worktree recipe and
 start a task in its own worktree. They use a throwaway tmux server, throwaway git repositories and
 a scratch home, and never touch your sessions, repositories or settings.

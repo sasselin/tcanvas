@@ -640,7 +640,7 @@ mod tests {
         w.cards[0].name = Some("n".repeat(200));
         assert!(row_hint(&w, &asks, "2 h").starts_with(&format!("{} · shop", "n".repeat(200))), "whole on hover");
         asks.project = None;
-        assert!(row_name(&w, &asks, "2 h").contains("no group"));
+        assert!(row_name(&w, &asks, "2 h").contains("no project"));
         let mut review = task_row(QueueKind::Review, Some("a"));
         assert_eq!(row_name(&w, &review, "1 h"), "#k3f Invoice PDF, shop, to review, 1 h");
         (review.card_alert, review.status) = (true, Some(TermStatus::Exited(1)));
