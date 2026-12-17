@@ -84,7 +84,7 @@ fn kind_color(entry: &QueueEntry) -> Color32 {
         QueueKind::Waiting | QueueKind::Alert => theme::status_color(entry.status),
         // A review whose card failed or stopped unseen: the card's color.
         QueueKind::Review if entry.card_alert => theme::status_color(entry.status),
-        QueueKind::Review => theme::status_color(Some(TermStatus::Stalled)),
+        QueueKind::Review => theme::WARNING,
         QueueKind::Ready => theme::TEXT,
     }
 }

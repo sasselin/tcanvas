@@ -27,7 +27,6 @@ pub fn branch_name_valid(name: &str) -> bool {
 pub const TMUX_SOCKET: &str = "tcanvas";
 /// Prefix of the tmux sessions managed by the canvas.
 pub const SESSION_PREFIX: &str = "tc_";
-pub const DEFAULT_STALL_SECS: u64 = 60;
 
 /// Effective tmux socket: `TCANVAS_TMUX_SOCKET` lets tests use a throwaway server.
 pub fn tmux_socket() -> String {
@@ -39,10 +38,9 @@ pub fn tmux_socket() -> String {
 pub enum TermStatus {
     /// The shell is waiting for a command.
     Idle,
-    /// A command is running and producing output (or a full-screen app is open).
+    /// A command is running, even silent for a long time (an idle server), or a full-screen
+    /// app is open.
     Running,
-    /// A command is running but no longer prints anything and uses no CPU.
-    Stalled,
     /// The last line looks like a question (`[y/N]`, `password:`…).
     WaitingInput,
     /// The last command failed with this code.
@@ -710,9 +708,12 @@ pub enum KeepReason {
     /// Its folder is missing right now: prune it instead.
     Missing,
     Locked,
-    /// Not fully merged into the default branch (or unknown: detached head, a branch that never
-    /// moved since it was created, no default branch).
+    /// Not fully merged into the default branch (or unknown: detached head, no default branch).
     NotMerged,
+    /// Its branch has no commit of its own yet: created on a commit the default branch already
+    /// has, and never moved since (`Worktree::new_branch`). git would call it merged, but it is
+    /// most likely a worktree just made for work that has not started.
+    NewBranch,
     /// Its branch's reflog, or its own HEAD reflog, names commits the default branch does not
     /// have: removing it (or deleting the branch) would drop the last reference to them.
     ReflogCommits,
@@ -794,6 +795,8 @@ pub fn keep_reason(wt: &Worktree, usage: &Usage) -> Option<KeepReason> {
         KeepReason::Missing
     } else if wt.locked {
         KeepReason::Locked
+    } else if wt.merged != Some(true) && wt.new_branch {
+        KeepReason::NewBranch
     } else if wt.merged != Some(true) {
         KeepReason::NotMerged
     } else if wt.reflog_commits {
@@ -1387,6 +1390,11 @@ pub struct Worktree {
     /// when that could not be checked.
     #[serde(default)]
     pub reflog_commits: bool,
+    /// Its branch has no commit of its own (nothing ahead of the default branch) and has not
+    /// moved since it was created (a single entry in its reflog): just created on a commit the
+    /// default branch already has. `merged` is then `None`. `false` from an older agent.
+    #[serde(default)]
+    pub new_branch: bool,
     /// Changes when what is not committed in it changes (a fingerprint of its status and of the
     /// listed files' times; `None`: not known).
     #[serde(default)]
@@ -2103,10 +2111,6 @@ pub enum AgentEvent {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 #[serde(tag = "type")]
 pub enum AgentCmd {
-    SetStall {
-        session: String,
-        secs: u64,
-    },
     Kill {
         session: String,
     },
@@ -2435,6 +2439,7 @@ mod tests {
             reflog_commits: false,
             status_mark: None,
             branch_deletable: false,
+            new_branch: false,
         }
     }
 
@@ -2471,6 +2476,12 @@ mod tests {
         // ... and no `branch_deletable`.
         let old = r#"{"path":"/x","head":null,"branch":null,"detached":false,"main":true,"bare":false,"locked":false,"lock_reason":null,"prunable":false,"dirty":null,"ahead":null,"behind":null,"merged":null,"last_commit":null}"#;
         assert!(!decode::<Worktree>(old).unwrap().branch_deletable);
+        // ... and no `new_branch`: such a worktree is kept as not merged, as before.
+        let old = decode::<Worktree>(&old.replace(r#""main":true"#, r#""main":false"#).replace(r#""branch":null"#, r#""branch":"fresh""#).replace(r#""ahead":null"#, r#""ahead":0"#)).unwrap();
+        assert!(!old.new_branch);
+        assert_eq!(keep_reason(&old, &Usage::default()), Some(KeepReason::NotMerged));
+        let fresh = Worktree { main: false, branch: Some("fresh".into()), new_branch: true, ..worktree("/home/me/shop-fresh") };
+        assert_eq!(decode::<Worktree>(&encode(&fresh)).unwrap(), fresh);
     }
 
     #[test]
@@ -2511,6 +2522,7 @@ mod tests {
             KeepReason::Missing,
             KeepReason::Locked,
             KeepReason::NotMerged,
+            KeepReason::NewBranch,
             KeepReason::Dirty,
             KeepReason::NotChecked,
             KeepReason::ReflogCommits,
@@ -2543,6 +2555,12 @@ mod tests {
             let ev = AgentEvent::Error { problem };
             assert_eq!(decode::<AgentEvent>(&encode(&ev)).unwrap(), ev);
         }
+        // The new reason travels by name; a refusal from an older agent (which says "not
+        // merged" for a branch with no commit of its own) still decodes.
+        let new = encode(&AgentEvent::Error { problem: Problem::WorktreeKept { path: "/w".into(), reason: KeepReason::NewBranch } });
+        assert!(new.contains(r#""reason":"NewBranch""#), "{new}");
+        let old = new.replace("NewBranch", "NotMerged");
+        assert_eq!(decode::<AgentEvent>(&old).unwrap(), AgentEvent::Error { problem: Problem::WorktreeKept { path: "/w".into(), reason: KeepReason::NotMerged } });
     }
 
     #[test]
@@ -2557,6 +2575,10 @@ mod tests {
             (Worktree { locked: true, ..safe.clone() }, KeepReason::Locked),
             (Worktree { merged: Some(false), ..safe.clone() }, KeepReason::NotMerged),
             (Worktree { merged: None, ..safe.clone() }, KeepReason::NotMerged),
+            // Nothing ahead, never moved: no commit of its own yet, whatever else holds it.
+            (Worktree { merged: None, new_branch: true, ..safe.clone() }, KeepReason::NewBranch),
+            (Worktree { merged: None, new_branch: true, dirty: Some(true), ..safe.clone() }, KeepReason::NewBranch),
+            (Worktree { merged: None, new_branch: true, locked: true, ..safe.clone() }, KeepReason::Locked),
             (Worktree { dirty: Some(true), ..safe.clone() }, KeepReason::Dirty),
             (Worktree { reflog_commits: true, status_mark: None, ..safe.clone() }, KeepReason::ReflogCommits),
             (Worktree { dirty: None, ..safe.clone() }, KeepReason::NotChecked),
@@ -2620,7 +2642,7 @@ mod tests {
 
     #[test]
     fn roundtrip_cmd() {
-        let cmd = AgentCmd::SetStall { session: "tc_x".into(), secs: 5 };
+        let cmd = AgentCmd::Kill { session: "tc_x".into() };
         assert_eq!(decode::<AgentCmd>(&encode(&cmd)).unwrap(), cmd);
         assert_eq!(decode::<AgentCmd>(&encode(&AgentCmd::InstallHooks)).unwrap(), AgentCmd::InstallHooks);
     }

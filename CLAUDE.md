@@ -248,9 +248,14 @@ cargo build --release --target x86_64-pc-windows-gnu -p tcanvas   # Windows cros
 - Copy/paste: **Ctrl+Shift+C** (selection is already copied by tmux on mouse release; must
   not send ^C) and **Ctrl+Shift+V** / **right-click** to paste (`terminal_card/input.rs`
   `clip_action`, `terminal_card/clipboard.rs` via `arboard`).
-- **Alt+right-click** goes to tmux (its menu); wires link **groups**, not terminals: **Alt+drag**
-  from a group's label onto another group (Alt+click in a card goes to the terminal);
+- **Alt+right-click** goes to tmux (its menu), and Alt+click to the terminal;
   Shift+click belongs to the hand tool (pans the view), not the terminal.
+- One project is always open; no view shows several. Wires link **groups**, not terminals, from
+  inside the open one: the **⇄ +** button under its label adds a link, right-click on a chip
+  removes it. A terminal always belongs to a group (`World::recover_cards`).
+- **The "Keyboard shortcuts" window (`shortcuts/keymap.rs`, `sections()`) and the README tables
+  list every shortcut and mouse gesture**: any change that adds, removes or alters one updates
+  both in the same PR, including the wording of the rows around it.
 - When a bar or panel changes the canvas' top or left edge, a view still framed by the app (a
   space just opened, "show all") is framed again, at once; a view the user moved keeps the cards
   where they are on screen (`canvas`: `Camera::follow_viewport`, `Canvas::viewport_changed`).
