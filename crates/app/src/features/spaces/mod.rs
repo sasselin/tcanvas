@@ -5,6 +5,7 @@
 use egui::scroll_area::{ScrollBarVisibility, ScrollSource};
 use egui::{Align, Button, Color32, CursorIcon, Layout, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, Ui, Vec2};
 
+use crate::features::canvas::{FIT_MARGIN, FIT_MAX_ZOOM};
 use crate::shell::event::Event;
 use crate::shell::i18n::t;
 use crate::shell::theme;
@@ -91,7 +92,7 @@ pub fn enter(world: &mut World, target: &str, vp: Rect) -> bool {
     }
     world.space = Some(target.to_string());
     if let Some(r) = space_bounds(world) {
-        world.camera = Camera::fitting(r, vp, 60.0, 1.0);
+        world.camera = Camera::fitting(r, vp, FIT_MARGIN, FIT_MAX_ZOOM);
     }
     let focused_hidden = world.focused.as_deref().and_then(|id| world.card(id)).is_some_and(|c| !world.shows_card(c));
     if focused_hidden {
