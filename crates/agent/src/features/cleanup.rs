@@ -536,6 +536,7 @@ mod tests {
             branch_deletable: true,
             reflog_commits: false,
             new_branch: false,
+            status_mark: None,
         }
     }
 

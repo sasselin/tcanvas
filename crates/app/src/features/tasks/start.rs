@@ -740,6 +740,7 @@ mod tests {
             branch_deletable: false,
             reflog_commits: false,
             new_branch: false,
+            status_mark: None,
         }
     }
 
