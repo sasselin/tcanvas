@@ -241,6 +241,18 @@ fn text_is_pasted_through_tmux() {
         assert_eq!(agent.sent(4, session(), "echo vi >> cm.txt", true), None);
         server.wait_file("cm.txt", "kept\nscrolled\nvi\n");
 
+        // Several lines, scrolled up: one input all the same (tmux brackets no paste in copy mode).
+        server.tmux(&["set", "-g", "mode-keys", "emacs"]);
+        server.wait("the prompt", |s| s.prompts() > 0);
+        thread::sleep(Duration::from_millis(300));
+        let before = server.prompts();
+        server.tmux(&["copy-mode", "-t", "=tc_a:"]);
+        assert_eq!(agent.sent(40, session(), "echo 1 >> up.txt\necho 2 >> up.txt", true), None);
+        server.wait_file("up.txt", "1\n2\n");
+        server.wait("the next prompt", |s| s.prompts() > before);
+        thread::sleep(Duration::from_millis(500));
+        assert_eq!((server.prompts(), server.mode("tc_a")), (before + 1, "0".into()), "{name}: one input, not one per line");
+
         // 3. `cat` (no bracketed paste): each line once, as typed lines.
         let before = server.prompts();
         assert_eq!(agent.sent(5, session(), "cat > cat.txt", true), None);
