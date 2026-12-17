@@ -10,7 +10,8 @@
 //! window in between: `paste-buffer` into a dead pane crashes the whole tmux server (tmux 3.2a),
 //! and keys sent to a pane showing a tmux screen act on that screen. A pane in copy mode (or view
 //! mode) still gets the paste, as is; copy mode is left only before the Enter, by the same
-//! command that presses it.
+//! command that presses it. Except for a text of several lines: tmux brackets no paste in copy
+//! mode, and each line would be submitted on its own. Copy mode is left before that paste.
 //!
 //! A text sent `only_if_ready` is a message for a coding agent: it must reach neither a question
 //! the agent asks (an Enter there usually means "Yes") nor the shell the agent left. Both are
@@ -297,10 +298,20 @@ fn guarded(session: &str, ready: Option<&ReadyPane>, cleanup: &str, act: &str) -
     ["if-shell", "-F", "-t", &t, &format!("#{{!=:#{{session_name}},{session}}}"), &format!("{cleanup}display-message -p tcanvas-gone"), &inner].map(String::from).to_vec()
 }
 
-/// The paste: `paste-buffer -p -d` (the buffer goes once pasted, or is deleted on refusal).
-pub fn paste_command(session: &str, buffer: &str, ready: Option<&ReadyPane>) -> Vec<String> {
+/// The paste: `paste-buffer -p -d` (the buffer goes once pasted, or is deleted on refusal). `lines`:
+/// the text has several of them, which tmux never brackets in copy mode: each would be submitted on
+/// its own. Copy mode is left first, unless that uncovers another tmux screen.
+pub fn paste_command(session: &str, buffer: &str, ready: Option<&ReadyPane>, lines: bool) -> Vec<String> {
     let t = format!("={session}:");
-    guarded(session, ready, &format!("delete-buffer -b {buffer} ; "), &format!("paste-buffer -p -d -b {buffer} -t '{t}' ; display-message -p tcanvas-done"))
+    let cleanup = format!("delete-buffer -b {buffer} ; ");
+    let mut act = format!("paste-buffer -p -d -b {buffer} -t '{t}' ; display-message -p tcanvas-done");
+    // A message for a coding agent left it before its checks (`check_lines`).
+    if lines && ready.is_none() {
+        act = format!(
+            "if-shell -F -t '{t}' '#{{pane_in_mode}}' {{ send-keys -t '{t}' -X cancel }} ; if-shell -F -t '{t}' '#{{pane_in_mode}}' {{ {cleanup}display-message -p -t '{t}' 'tcanvas-busy #{{pane_mode}}' }} {{ {act} }}"
+        );
+    }
+    guarded(session, ready, &cleanup, &act)
 }
 
 /// Copy mode (or view mode) left, while the pane still is as it was found.
@@ -370,7 +381,7 @@ pub fn send(r: &Request, delay: Duration) -> Result<(), Failure> {
             let _ = tmux(&["delete-buffer", "-b", &buffer]);
             return Err(not_sent(Problem::Expired));
         }
-        match check().and_then(lines).and_then(|ready| run_guarded(session, &paste_command(session, &buffer, ready.as_ref())).map(|()| ready)) {
+        match check().and_then(lines).and_then(|ready| run_guarded(session, &paste_command(session, &buffer, ready.as_ref(), text_has_lines(&r.text))).map(|()| ready)) {
             Ok(ready) => pasted_in = ready,
             Err(problem) => {
                 // Refused (by the command: buffer deleted there), or tmux failed: never left behind.
@@ -457,7 +468,7 @@ mod tests {
 
     #[test]
     fn the_checks_and_the_action_are_one_tmux_command() {
-        let paste = paste_command("tc_x", "b1", None);
+        let paste = paste_command("tc_x", "b1", None, false);
         assert_eq!(paste[..6], ["if-shell", "-F", "-t", "=tc_x:", "#{!=:#{session_name},tc_x}", "delete-buffer -b b1 ; display-message -p tcanvas-gone"]);
         assert_eq!(paste.len(), 7, "{paste:?}");
         let inner = &paste[6];
@@ -474,7 +485,7 @@ mod tests {
         let ready =
             ReadyPane { pane_pid: 42, agent: 43, program: Some("claude".into()), key: "42 43 s".into(), bracket_flag: String::new(), version: "3.2a".into(), mode: String::new(), lines: false };
         let cond = "'#{&&:#{&&:#{m:ready *,#{@tc_agent}},#{&&:#{==:#{pane_pid},42},#{?#{pane_synchronized},0,1}}},#{==:#{pane_current_command},claude}}'";
-        let paste = &paste_command("tc_x", "b1", Some(&ready))[6];
+        let paste = &paste_command("tc_x", "b1", Some(&ready), true)[6];
         assert!(paste.contains(&format!("if-shell -F -t '=tc_x:' {cond} {{ paste-buffer -p -d -b b1 -t '=tc_x:' ; display-message -p tcanvas-done }} {{ delete-buffer -b b1 ; display-message -p -t '=tc_x:' 'tcanvas-notready' }}")), "{paste}");
         let enter = &enter_command("tc_x", Some(&ready))[6];
         let at = enter.find(cond).expect("checked");
