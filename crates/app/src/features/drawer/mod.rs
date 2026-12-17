@@ -81,10 +81,13 @@ impl Drawer {
     pub fn handle(&mut self, ev: &Event, world: &mut World, out: &mut Vec<Event>) {
         let toggled = |tab| (open_tab(world) != Some(tab)).then_some(tab);
         match ev {
+            // No project, no drawer: the next one must not open with it.
+            Event::ToggleChanges | Event::ToggleTasks if world.open_group().is_none() => {}
             Event::ToggleChanges | Event::ToggleTasks => {
                 let tab = toggled(if matches!(ev, Event::ToggleChanges) { Tab::Changes } else { Tab::Tasks });
                 set_tab(world, tab);
-                if tab.is_none() {
+                // The filter keeps the keyboard while one types in it: Escape gives it back.
+                if tab.is_none() && !world.filter_typing {
                     out.push(Event::ReturnKeyboard);
                 }
             }
@@ -182,6 +185,10 @@ mod tests {
         }
         w.space = None;
         assert_eq!(open_tab(&w), None, "nothing to show without a project");
+        handle(&mut w, Event::ToggleTasks);
+        handle(&mut w, Event::ToggleChanges);
+        w.space = Some(w.projects[0].id.clone());
+        assert_eq!(open_tab(&w), Some(Tab::Tasks), "as it was before");
     }
 
     #[test]
@@ -195,6 +202,9 @@ mod tests {
         assert!(handle(&mut w, Event::ToggleTasks).is_empty());
         assert!(handle(&mut w, Event::ToggleChanges).is_empty(), "another tab: still open");
         assert!(matches!(handle(&mut w, Event::ToggleChanges).as_slice(), [Event::ReturnKeyboard]));
+        w.filter_typing = true;
+        handle(&mut w, Event::ToggleChanges);
+        assert!(handle(&mut w, Event::ToggleChanges).is_empty(), "not from the filter field");
     }
 
     #[test]

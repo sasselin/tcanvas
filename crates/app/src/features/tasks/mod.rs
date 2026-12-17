@@ -776,12 +776,15 @@ impl Tasks {
         }
     }
 
-    /// The quick add, then all the rest, which scrolls.
+    /// The quick add and what the last actions came to, then all the rest, which scrolls.
     #[allow(clippy::too_many_arguments)]
     fn column_ui(&mut self, ui: &mut Ui, world: &World, project: &Project, board: Option<&TaskBoard>, focus: bool, actions: &mut Vec<Action>, events: &mut Vec<Event>) {
         let writable = self.capable == Some(true) && board.is_some_and(|b| !b.read_only && b.list.is_some()) && project.cwd.is_some();
         if writable {
             self.quick_add(ui, focus, actions, events);
+        }
+        if board.is_some_and(|b| b.list.is_some()) && project.cwd.is_some() && self.capable != Some(false) {
+            self.outcome_ui(ui, project, writable, actions);
         }
         ScrollArea::vertical().id_salt("tasks-list").auto_shrink([false, false]).show(ui, |ui| {
             self.list_ui(ui, world, project, board, writable, actions, events);
@@ -814,15 +817,6 @@ impl Tasks {
             self.found_bar(ui, &project.id, board, found, writable, actions);
         }
         let Some(list) = &board.list else { return };
-        self.undo_bar(ui, &project.id, writable, actions);
-        if let Some((_, text)) = self.error.clone().filter(|(k, _)| *k == project.id) {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(text).color(ERROR));
-                if widgets::icon_button(ui, Icon::Close, t().dismiss_error_a11y, false).clicked() {
-                    self.error = None;
-                }
-            });
-        }
         if logic::live(&list.tasks).next().is_none() {
             ui.label(RichText::new(t().tasks_empty).color(theme::TEXT_DIM));
             return;
@@ -903,6 +897,19 @@ impl Tasks {
             }
         } else if ui.button(t().tasks_merge).clicked() {
             self.merge = Some((key.to_string(), found.clone()));
+        }
+    }
+
+    /// The undo of a deletion and why an edit failed: in view wherever the list is scrolled.
+    fn outcome_ui(&mut self, ui: &mut Ui, project: &Project, writable: bool, actions: &mut Vec<Action>) {
+        self.undo_bar(ui, &project.id, writable, actions);
+        if let Some((_, text)) = self.error.clone().filter(|(k, _)| *k == project.id) {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(text).color(ERROR));
+                if widgets::icon_button(ui, Icon::Close, t().dismiss_error_a11y, false).clicked() {
+                    self.error = None;
+                }
+            });
         }
     }
 

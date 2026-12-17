@@ -187,6 +187,13 @@ impl App {
         }
     }
 
+    /// Escape, when neither a terminal nor anything else has the keyboard (after a click in the
+    /// drawer, say): it goes back to the terminal it was borrowed from.
+    fn gives_keyboard_back(&self, pending: &[egui::Event], typing_elsewhere: bool) -> bool {
+        let escape = pending.iter().any(|ev| matches!(ev, egui::Event::Key { key: egui::Key::Escape, pressed: true, .. }));
+        escape && !typing_elsewhere && self.world.focused.is_none() && self.world.keyboard_owner.is_some()
+    }
+
     fn run_shortcuts(&mut self, ctx: &egui::Context, events: &mut Vec<Event>) {
         for s in std::mem::take(&mut self.shortcuts) {
             // The link list and the menus keep the keyboard while they are open: they give way.
@@ -230,11 +237,15 @@ impl App {
         let typing = self.typing_elsewhere(&ctx);
         let mut pending = ctx.input_mut(|i| std::mem::take(&mut i.events));
         self.route_input(&mut pending, typing);
+        let give_back = self.gives_keyboard_back(&pending, typing);
         ctx.input_mut(|i| i.events = pending);
 
         self.world.window_focused = ctx.input(|i| i.focused);
         let mut events = Vec::new();
         self.run_shortcuts(&ctx, &mut events);
+        if give_back {
+            events.push(Event::ReturnKeyboard);
+        }
         self.agent.poll(&mut events);
         self.cards.poll(&mut self.world, &mut events);
         self.changes.poll(&mut self.world, &mut events);
@@ -373,7 +384,7 @@ impl App {
         let widths = |(full, short): (f32, f32)| Widths { full, short };
         let clicked = status_bar::panel().show(ui, |ui| {
             let area = ui.max_rect().shrink2(egui::vec2(status_bar::SIDE, 0.0));
-            let hold = filters.chips_hovered(ui.ctx());
+            let hold = filters.chips_aimed_at(ui.ctx());
             let chips = filters.chips_width(ui, world, hold);
             let parts = Wanted {
                 tabs: drawer.tabs_widths(ui, world, &tabs),
@@ -402,6 +413,7 @@ impl App {
         if let Some(kind) = clicked.inner {
             agent.act(kind);
         }
+        self.world.filter_typing = self.filters.typing();
     }
 
     /// Dispatches events to all slices, including the ones they emit in return.

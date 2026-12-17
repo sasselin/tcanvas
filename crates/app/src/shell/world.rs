@@ -314,6 +314,8 @@ pub struct World {
     pub focused: Option<CardId>,
     /// The card that had the keyboard before something borrowed it (`Event::BorrowKeyboard`).
     pub keyboard_owner: Option<CardId>,
+    /// The filter field of the status bar has the keyboard (by filters).
+    pub filter_typing: bool,
     /// The rail is collapsed (saved). A narrow window shows it collapsed too, without changing this.
     pub rail_collapsed: bool,
     /// The list of the "Your turn" queue is hidden in the rail (saved).

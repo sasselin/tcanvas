@@ -288,6 +288,8 @@ fn first_line_end(ui: &mut Ui, world: &World, list: &WorktreeList, wt: &Worktree
 /// ends.
 fn second_line(ui: &mut Ui, world: &World, wt: &Worktree, folder: &str, base: &str, events: &mut Vec<Event>) -> f32 {
     let small = |text: &str, color: Color32| RichText::new(text).size(12.0).color(color);
+    // What no longer fits goes to the next line whole, never folded in the little room left.
+    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
     // The row has this name already: not said twice to assistive tools.
     let text = widgets::line(ui, folder, FontId::proportional(12.0), theme::TEXT_DIM, ui.available_width());
     let (rect, _) = ui.allocate_exact_size(vec2(text.size().x, 18.0), Sense::hover());
@@ -307,9 +309,16 @@ fn second_line(ui: &mut Ui, world: &World, wt: &Worktree, folder: &str, base: &s
     let mut any = false;
     for card in world.cards.iter().filter(|c| world.card_worktrees.get(&c.id).is_some_and(|w| w.path == wt.path)) {
         any = true;
-        let title = card.title();
+        let title = world.told_apart(card);
         let said = card.status().map_or(t().no_status, |s| t().status(s));
-        let shown = small(&widgets::elide_middle(&title, 24), theme::TEXT);
+        let shown = widgets::elide_middle(&title, 24);
+        // The button has a scope of its own (its id), which does not go to the next line by itself.
+        let padding = 2.0 * ui.spacing().button_padding.x + ui.spacing().icon_spacing;
+        let needed = widgets::text_width(ui, &shown, &FontId::proportional(12.0)) + ICON + padding;
+        if needed > ui.available_size_before_wrap().x {
+            ui.end_row();
+        }
+        let shown = small(&shown, theme::TEXT);
         let button = ui.push_id(&card.id, |ui| widgets::named(ui.add(Button::new((widgets::status_atom(card.status()), shown)).small()), &title)).inner;
         if button.on_hover_text(format!("{title} · {said}\n{}", t().go_to_terminal)).clicked() {
             events.push(Event::FlyTo(card.id.clone()));

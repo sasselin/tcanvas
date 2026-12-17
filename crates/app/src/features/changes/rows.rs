@@ -67,6 +67,9 @@ impl Row {
             Line::Context { old, new, text } => (Kind::Context, Some(*old), Some(*new), text),
             Line::Del { old, text } => (Kind::Del, Some(*old), None, text),
             Line::Add { new, text } => (Kind::Add, None, Some(*new), text),
+            Line::Merged { new, sign: '+', text } => (Kind::Add, None, *new, text),
+            Line::Merged { new, sign: '-', text } => (Kind::Del, None, *new, text),
+            Line::Merged { new, text, .. } => (Kind::Context, None, *new, text),
             Line::Note(text) if text == "No newline at end of file" => return Row { kind: Kind::Note, old: None, new: None, text: t().diff_no_newline.into() },
             Line::Note(text) => (Kind::Note, None, None, text),
         };
@@ -113,6 +116,7 @@ impl Row {
     fn numbers(&self) -> Option<String> {
         match (self.old, self.new) {
             (Some(old), Some(new)) => Some((t().diff_kept_line)(old, new)),
+            (None, Some(new)) if self.kind == Kind::Context => Some((t().diff_kept_line)(new, new)),
             (None, Some(new)) => Some((t().diff_added_line)(new)),
             (Some(old), None) => Some((t().diff_removed_line)(old)),
             (None, None) => None,
@@ -157,10 +161,12 @@ pub fn rows(files: &[&FileDiff], cut: bool) -> Vec<Row> {
         if file.binary {
             out.push(Row::about(t().diff_binary));
         }
+        if file.conflicted() {
+            out.push(Row::about(t().diff_conflicted));
+        }
         let mut old_mode = None;
         for (k, line) in file.lines.iter().enumerate() {
             match line {
-                Line::Note(text) if text.starts_with("@@@") => out.push(Row::about(t().diff_conflicted)),
                 Line::Note(text) if text.starts_with("old mode ") => old_mode = text.strip_prefix("old mode "),
                 Line::Note(text) if text.starts_with("new mode ") => out.push(Row::about((t().diff_mode)(old_mode.take().unwrap_or("?"), &text["new mode ".len()..]))),
                 // Nothing left in the new file: numbered from the old one.
@@ -506,7 +512,9 @@ mod tests {
         assert_eq!(texts(&format!("{head}old mode 100644\nnew mode 100755\n"), false), ["Permissions changed from 100644 to 100755."]);
         assert_eq!(texts(&format!("{head}Binary files a/x and b/x differ\n"), false), ["Binary file: its content is not shown."]);
         assert_eq!(texts(&format!("{head}new file mode 100644\nBinary files /dev/null and b/x differ\n"), false), ["New file.", "Binary file: its content is not shown."]);
-        assert_eq!(texts("diff --cc x\n@@@ -1,1 -1,1 +1,1 @@@\n- M\n -S\n++R\n", false).len(), 1, "a resolved conflict: one sentence");
+        let merged = texts("diff --cc x\n@@@ -1,1 -1,1 +1,1 @@@\n- M\n -S\n++R\n", false);
+        assert_eq!(merged[1..], ["Line 1", "-M", "-S", "+R"], "a resolved conflict: a sentence, then its lines");
+        assert!(merged[0].starts_with("This merge resolved conflicts in this file."));
         assert_eq!(texts(&format!("{head}index 1..2\n"), false), ["Nothing to show for this file."]);
         // Cut in its header, then in a hunk.
         assert_eq!(texts(&format!("{head}new file mode 100644\n"), true), ["New file.", "This diff is too large: it is cut here."]);

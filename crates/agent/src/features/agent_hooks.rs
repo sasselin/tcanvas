@@ -228,7 +228,7 @@ const MAX_PIDS: usize = 16;
 pub struct Payload {
     pub session_id: Option<String>,
     pub transcript: Option<String>,
-    /// Only on prompt-submit events; already one line and truncated.
+    /// Only on prompt-submit events, when the user typed it; already one line and truncated.
     pub prompt: Option<String>,
 }
 
@@ -342,8 +342,15 @@ pub fn payload_of(event: &str, value: Option<&Value>) -> Payload {
     Payload {
         session_id: field(&["session_id", "sessionId"]).and_then(bounded(SESSION_ID_MAX_BYTES)),
         transcript: field(&["transcript_path", "transcriptPath"]).and_then(bounded(TRANSCRIPT_MAX_BYTES)),
-        prompt: if is_prompt_event(event) { field(&["prompt"]).and_then(one_line) } else { None },
+        prompt: if is_prompt_event(event) { field(&["prompt"]).filter(|p| typed_by_user(p)).and_then(one_line) } else { None },
     }
+}
+
+/// Claude Code also submits, as prompts, what its own agents and background tasks report. They
+/// start a turn like any other, but are not what the user asked: the last prompt stays.
+fn typed_by_user(prompt: &str) -> bool {
+    const AUTOMATIC: [&str; 5] = ["<agent-message ", "<teammate-message ", "<task-notification>", "Another Claude session sent a message:", "[SYSTEM NOTIFICATION"];
+    !AUTOMATIC.iter().any(|start| prompt.starts_with(start))
 }
 
 /// Control characters and Unicode bidi controls (marks, embeddings, overrides, isolates):
@@ -1159,6 +1166,23 @@ mod tests {
         assert_eq!(payload_of("UserPromptSubmit", None), Payload::default());
         // A complete value is enough: the rest of the stream is not waited for.
         assert_eq!(read_payload(&b"{\"prompt\":\"hi\"}\n{ garbage"[..]), Some(json!({"prompt": "hi"})));
+    }
+
+    #[test]
+    fn what_an_agent_or_a_background_task_reports_is_not_the_users_prompt() {
+        let of = |prompt: &str| payload_of("UserPromptSubmit", Some(&json!({"session_id": "s", "prompt": prompt})));
+        for automatic in [
+            "<agent-message from=\"a1b2\">\n[Subagent hand-back] The text below",
+            "<teammate-message teammate_id=\"lead\">done</teammate-message>",
+            "  <task-notification>\n<task-id>b1</task-id>",
+            "Another Claude session sent a message:\n<agent-message from=\"a1b2\">",
+            "[SYSTEM NOTIFICATION - NOT USER INPUT]\nThis is",
+        ] {
+            assert_eq!(of(automatic), Payload { session_id: Some("s".into()), ..Payload::default() }, "{automatic}");
+        }
+        for typed in ["<div> is not closed, fix it", "why does <task-notification> show here?", "another Claude session"] {
+            assert_eq!(of(typed).prompt.as_deref(), Some(typed));
+        }
     }
 
     #[test]
