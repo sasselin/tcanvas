@@ -172,7 +172,9 @@ impl Persistence {
             diff_side_by_side: world.diff_side_by_side,
             settings: world.settings,
         };
-        match write_atomic(&self.path, &serde_json::to_vec_pretty(&file).expect("layout serializes")) {
+        let mut value = serde_json::to_value(&file).expect("layout serializes");
+        for_the_previous_version(&mut value);
+        match write_atomic(&self.path, &serde_json::to_vec_pretty(&value).expect("layout serializes")) {
             Ok(()) => {
                 self.saved_revision = world.revision;
                 self.dirty_since = None;
@@ -190,6 +192,45 @@ impl Persistence {
 
     pub fn wants_repaint(&self) -> bool {
         self.dirty_since.is_some()
+    }
+}
+
+/// Adds what the version before tiles (v0.1.12) requires to read the file, so that going back to it
+/// loses nothing: a `camera`, and a `rect` on every card and project. Written only, never read: each
+/// project's cards side by side in a row of their own, inside the project's frame.
+fn for_the_previous_version(file: &mut serde_json::Value) {
+    const CARD: egui::Vec2 = egui::Vec2::new(800.0, 500.0);
+    const GAP: f32 = 40.0;
+    let rect = |r: Rect| serde_json::to_value(r).expect("a rectangle serializes");
+    let Some(file) = file.as_object_mut() else { return };
+    file.insert("camera".into(), serde_json::json!({"center": {"x": 0.0, "y": 0.0}, "zoom": 1.0}));
+    let mut frames: Vec<(String, Rect)> = Vec::new();
+    let mut in_project: Vec<usize> = Vec::new();
+    let projects: Vec<String> = file.get("projects").and_then(|p| p.as_array()).map(|list| list.iter().filter_map(|p| p.get("id")?.as_str().map(String::from)).collect()).unwrap_or_default();
+    in_project.resize(projects.len() + 1, 0);
+    if let Some(cards) = file.get_mut("cards").and_then(|c| c.as_array_mut()) {
+        for card in cards.iter_mut().filter_map(|c| c.as_object_mut()) {
+            let row = card.get("project").and_then(|p| p.as_str()).and_then(|p| projects.iter().position(|id| id == p)).unwrap_or(projects.len());
+            let k = in_project[row];
+            in_project[row] += 1;
+            let min = egui::pos2(k as f32 * (CARD.x + GAP), row as f32 * (CARD.y + 3.0 * GAP));
+            let r = Rect::from_min_size(min, CARD);
+            card.insert("rect".into(), rect(r));
+            if let Some(id) = projects.get(row) {
+                match frames.iter_mut().find(|(p, _)| p == id) {
+                    Some((_, f)) => *f = f.union(r),
+                    None => frames.push((id.clone(), r)),
+                }
+            }
+        }
+    }
+    if let Some(list) = file.get_mut("projects").and_then(|p| p.as_array_mut()) {
+        for (row, project) in list.iter_mut().filter_map(|p| p.as_object_mut()).enumerate() {
+            let id = project.get("id").and_then(|i| i.as_str()).unwrap_or_default().to_string();
+            let empty = Rect::from_min_size(egui::pos2(0.0, row as f32 * (CARD.y + 3.0 * GAP)), CARD);
+            let frame = frames.iter().find(|(p, _)| *p == id).map_or(empty, |(_, f)| *f).expand(GAP / 2.0);
+            project.insert("rect".into(), rect(frame));
+        }
     }
 }
 
@@ -572,6 +613,38 @@ mod tests {
         (dir, w)
     }
 
+    /// What the version before tiles (v0.1.12) requires: a camera, and a rectangle on every card and
+    /// project (it sets the file aside as corrupt without them, and every project with it).
+    fn previous_version_reads(saved: &serde_json::Value) {
+        #[derive(Deserialize)]
+        #[allow(dead_code)]
+        struct Camera {
+            center: egui::Pos2,
+            zoom: f32,
+        }
+        #[derive(Deserialize)]
+        #[allow(dead_code)]
+        struct Item {
+            id: String,
+            rect: Rect,
+        }
+        #[derive(Deserialize)]
+        #[allow(dead_code)]
+        struct Previous {
+            camera: Camera,
+            cards: Vec<Item>,
+            projects: Vec<Item>,
+        }
+        let previous: Previous = serde_json::from_value(saved.clone()).expect("the previous version reads it");
+        assert!(previous.cards.iter().chain(&previous.projects).all(|i| i.rect.is_positive()), "rectangles of some size");
+        // A card is drawn inside the frame of its project.
+        for (card, value) in previous.cards.iter().zip(saved["cards"].as_array().unwrap()) {
+            let project = value["project"].as_str().unwrap();
+            let frame = previous.projects.iter().find(|p| p.id == project).unwrap().rect;
+            assert!(frame.contains_rect(card.rect), "{} in {project}", card.id);
+        }
+    }
+
     #[test]
     fn a_layout_with_both_panels_open_keeps_changes() {
         let (dir, w) = saved_by_the_side_panels("both-panels", r#"{"changes_open":true,"tasks_open":true}"#);
@@ -580,6 +653,7 @@ mod tests {
         Persistence::new(&dir).save_now(&w);
         let saved: serde_json::Value = serde_json::from_slice(&fs::read(dir.join("layout.json")).unwrap()).unwrap();
         assert_eq!((saved["version"].as_u64(), &saved["changes_open"], &saved["tasks_open"]), (Some(3), &true.into(), &false.into()));
+        previous_version_reads(&saved);
         fs::remove_dir_all(dir).unwrap();
         for (fields, open) in [(r#"{"tasks_open":true}"#, (false, true)), (r#"{"changes_open":true,"tasks_open":false}"#, (true, false)), ("{}", (false, false))] {
             let (dir, w) = saved_by_the_side_panels("one-panel", fields);
@@ -634,10 +708,11 @@ mod tests {
         assert_eq!(second.cards(), ["tests", "log"]);
         assert_eq!(w.projects[1].tiles.root, Some(Node::leaf("site")));
         assert_eq!(w.open_group().map(|p| p.id.as_str()), Some("api"));
-        // Saved again: the new version, no rectangle nor camera.
+        // Saved again: the new version, with what the previous one needs, ignored on reading.
         p.save_now(&w);
         let saved = fs::read_to_string(dir.join("layout.json")).unwrap();
-        assert!(saved.contains("\"version\": 3") && !saved.contains("camera") && !saved.contains("\"rect\""), "{saved}");
+        assert!(saved.contains("\"version\": 3"), "{saved}");
+        previous_version_reads(&serde_json::from_str(&saved).unwrap());
         let mut again = World::default();
         Persistence::new(&dir).load(&mut again);
         assert_eq!(again.projects, w.projects, "and read back as it was");

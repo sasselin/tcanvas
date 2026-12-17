@@ -30,8 +30,8 @@ also keeps the **worktrees** your agents work in, a **task list** they can read 
 
 - **Tiles**: the open project's terminals share all the room between the header and the status bar.
   One terminal takes it all; a new one splits the focused tile along its longer side (it keeps 60 %,
-  a setting), or becomes a tab in it when the split would leave a tile smaller than 80 columns by
-  20 rows (a setting too); drag the line between two tiles to share the room again.
+  a setting), or becomes a tab in it when the split would leave a tile smaller than 40 columns by
+  10 rows (a setting too); drag the line between two tiles to share the room again.
 - **Projects as spaces**: each project has its own tiles, opened in one click from the rail
   on the left or with `Ctrl+Shift+1`…`9`. One of them is always open; closing it goes back to the
   last one visited.
@@ -260,10 +260,10 @@ any project, goes to a project named **Recovered terminals**.
 **Tiles**: a split tree per project, each split side by side or stacked, with its share of the
 room. A new terminal splits the focused tile (or the last one) along its longer side: the terminal
 that was there keeps 60 % of it, the new one gets the rest, and the other tiles do not move. When
-the new tile would be smaller than 80 columns by 20 rows, the other direction is tried, else the new
+the new tile would be smaller than 40 columns by 10 rows, the other direction is tried, else the new
 terminal becomes a tab of that tile, named in its title bar. Closing a terminal gives its room back
-to its neighbor. Dragging the line between two tiles never makes one smaller than that while there
-is room for it. The share, the smallest tile and an even grid instead of splits are in **Settings**
+to its neighbor. Dragging the line between two tiles never makes any tile on either side smaller than
+that while there is room for it. The share, the smallest tile and an even grid instead of splits are in **Settings**
 (the gear at the right end of the status bar).
 
 **Mouse wheel**: it scrolls whatever is under the pointer (terminal, even without the keyboard,

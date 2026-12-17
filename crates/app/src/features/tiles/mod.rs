@@ -31,11 +31,12 @@ pub fn min_tile(min: MinTile, cell: Vec2) -> Vec2 {
 
 /// Puts a new terminal in the tiles by the placement setting: `Split` splits the tile of `target`
 /// (else the last one), `Grid` rebuilds an even grid. `Ask` splits too, until its zones exist.
-pub fn place(tiles: &mut Tiles, id: &str, target: Option<&str>, room: Rect, rule: SplitRule, placement: Placement) {
+/// `busy`: a terminal the user is answering, whose tile a split leaves alone (`add_split_around`).
+pub fn place(tiles: &mut Tiles, id: &str, target: Option<&str>, room: Rect, rule: SplitRule, placement: Placement, busy: Option<&str>) {
     match placement {
         Placement::Grid => tiles.add_grid(id),
         Placement::Split | Placement::Ask => {
-            tiles.add_split(id, target, inner(room), rule);
+            tiles.add_split_around(id, target, inner(room), rule, busy);
         }
     }
 }
@@ -54,14 +55,27 @@ pub struct OnScreen {
     pub tabs: Vec<CardId>,
 }
 
+/// What a frame draws of a project's tiles, laid out once: the terminals and the lines between them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Frame {
+    pub screens: Vec<OnScreen>,
+    pub splitters: Vec<Splitter>,
+}
+
+/// The project's tiles laid out once for a frame (`screens` and `splitters` together).
+pub fn frame(tiles: &Tiles, room: Rect) -> Frame {
+    let room = inner(room);
+    if let Some(id) = tiles.full_screen.as_ref().filter(|id| tiles.contains(id)) {
+        return Frame { screens: vec![OnScreen { card: id.clone(), rect: room.shrink(TILE_PAD), tabs: vec![id.clone()] }], splitters: Vec::new() };
+    }
+    let layout = tiles.layout(room);
+    Frame { screens: layout.leaves.into_iter().map(|l| OnScreen { card: l.active, rect: l.rect.shrink(TILE_PAD), tabs: l.tabs }).collect(), splitters: layout.splitters }
+}
+
 /// Every terminal on screen and its tile: the one full screen alone, else the shown tab of each
 /// tile, in tree order.
 pub fn screens(tiles: &Tiles, room: Rect) -> Vec<OnScreen> {
-    let room = inner(room);
-    if let Some(id) = tiles.full_screen.as_ref().filter(|id| tiles.contains(id)) {
-        return vec![OnScreen { card: id.clone(), rect: room.shrink(TILE_PAD), tabs: vec![id.clone()] }];
-    }
-    tiles.layout(room).leaves.into_iter().map(|l| OnScreen { card: l.active, rect: l.rect.shrink(TILE_PAD), tabs: l.tabs }).collect()
+    frame(tiles, room).screens
 }
 
 /// Where the tile of `id` is (a tab behind another: its tile's), full screen aside.
@@ -74,10 +88,7 @@ pub fn tile_rect(tiles: &Tiles, id: &str, room: Rect) -> Option<Rect> {
 
 /// The lines between tiles (none while a terminal is full screen).
 pub fn splitters(tiles: &Tiles, room: Rect) -> Vec<Splitter> {
-    if tiles.full_screen.as_ref().is_some_and(|id| tiles.contains(id)) {
-        return Vec::new();
-    }
-    tiles.layout(inner(room)).splitters
+    frame(tiles, room).splitters
 }
 
 #[cfg(test)]
@@ -93,10 +104,10 @@ mod tests {
     fn tiles_fill_the_room_with_a_gap_between_them() {
         let mut t = Tiles::default();
         let rule = SplitRule { keep: 0.5, min: Vec2::splat(10.0) };
-        place(&mut t, "a", None, room(), rule, Placement::Split);
+        place(&mut t, "a", None, room(), rule, Placement::Split, None);
         let alone = |id: &str| vec![OnScreen { card: id.into(), rect: room().shrink(ROOM_PAD + TILE_PAD), tabs: vec![id.into()] }];
         assert_eq!(screens(&t, room()), alone("a"), "alone: the whole room");
-        place(&mut t, "b", None, room(), rule, Placement::Split);
+        place(&mut t, "b", None, room(), rule, Placement::Split, None);
         let s = screens(&t, room());
         let (a, b) = (s[0].rect, s[1].rect);
         assert_eq!(b.min.x - a.max.x, 2.0 * TILE_PAD);
@@ -117,7 +128,7 @@ mod tests {
         let mut t = Tiles::default();
         let rule = SplitRule { keep: 0.6, min: Vec2::splat(10.0) };
         for id in ["a", "b", "c"] {
-            place(&mut t, id, Some("a"), room(), rule, Placement::Grid);
+            place(&mut t, id, Some("a"), room(), rule, Placement::Grid, None);
         }
         assert_eq!(t.root, grid(&["a".into(), "b".into(), "c".into()]));
         let min = min_tile(MinTile::Large, Vec2::new(8.0, 16.0));

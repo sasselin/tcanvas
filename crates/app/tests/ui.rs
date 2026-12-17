@@ -1176,9 +1176,9 @@ fn changes_panel_follows_the_ai_and_shows_diffs() {
     assert!(!h.state().changes.follow);
     assert_eq!(h.state().changes.selected("p-api"), Some("src/old.rs"));
 
-    // The panel state is saved; the canvas makes room for it.
+    // The panel state is saved; the tiles make room for it.
     assert!(h.state().world.changes_open);
-    assert!(h.state().room().max.y < 900.0 - 44.0 - 300.0, "the canvas makes room for the drawer");
+    assert!(h.state().room().max.y < 900.0 - 44.0 - 300.0, "the tiles make room for the drawer");
     h.get_by_label("Changements 2").click();
     steps(&mut h, 3);
     assert!(h.query_by_label("Fichier modifié src/main.rs").is_none(), "panel closed");
@@ -1926,11 +1926,11 @@ fn long_names_never_overlap_in_a_900_point_window() {
         assert_eq!(h.state().room().min.x, 56.0, "collapsed in a narrow window");
         h.get_by_label(if lang == Lang::Fr { "Déplier la colonne" } else { "Expand the rail" }).click();
         steps(&mut h, 3);
-        let canvas = h.state().room();
-        assert_eq!(canvas.min.x, 288.0, "it can still be expanded");
+        let room = h.state().room();
+        assert_eq!(room.min.x, 288.0, "it can still be expanded");
         let rows = rail_rows(&h, 33);
         for (n, row) in rows.iter().enumerate() {
-            assert!(row.min.x >= 0.0 && row.max.x <= canvas.min.x, "{n}: {row:?}");
+            assert!(row.min.x >= 0.0 && row.max.x <= room.min.x, "{n}: {row:?}");
         }
         assert!(rows.windows(2).all(|w| w[0].max.y <= w[1].min.y), "{rows:?}");
     }
@@ -7392,7 +7392,7 @@ fn the_status_bar_opens_and_closes_each_tab() {
             h.get_by_label(button).click();
             steps(&mut h, 3);
             assert_eq!(drawer_tab(&h), Some(tab));
-            assert!(h.get_by_label(shown).rect().min.y > h.state().room().max.y, "{shown}: under the canvas");
+            assert!(h.get_by_label(shown).rect().min.y > h.state().room().max.y, "{shown}: under the tiles");
             h.get_by_label(button).click();
             steps(&mut h, 3);
             assert_eq!(drawer_tab(&h), None);
@@ -7401,10 +7401,10 @@ fn the_status_bar_opens_and_closes_each_tab() {
         // One at a time: the other tab takes its place, at the same height.
         h.get_by_label("Tâches 4").click();
         steps(&mut h, 3);
-        let canvas = h.state().room();
+        let room = h.state().room();
         h.get_by_label("Changements 2").click();
         steps(&mut h, 3);
-        assert_eq!((drawer_tab(&h), h.state().room()), (Some(Tab::Changes), canvas));
+        assert_eq!((drawer_tab(&h), h.state().room()), (Some(Tab::Changes), room));
         h.get_by_label("Fermer le panneau").click();
         steps(&mut h, 3);
         assert_eq!(drawer_tab(&h), None);

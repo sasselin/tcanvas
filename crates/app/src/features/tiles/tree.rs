@@ -209,6 +209,19 @@ impl Node {
         }
     }
 
+    /// The least room this node needs along `dir` for each of its tiles to get `min`: tiles side by
+    /// side along `dir` add up, tiles across it share the same room (the largest need counts).
+    pub fn min_along(&self, dir: Dir, min: Vec2) -> f32 {
+        match self {
+            Node::Leaf { .. } => match dir {
+                Dir::Row => min.x,
+                Dir::Column => min.y,
+            },
+            Node::Split { dir: d, first, second, .. } if *d == dir => first.min_along(dir, min) + second.min_along(dir, min),
+            Node::Split { first, second, .. } => first.min_along(dir, min).max(second.min_along(dir, min)),
+        }
+    }
+
     /// How many tiles follow each other along `dir` in this node: a split along `dir` adds up its
     /// children, anything else counts as one.
     fn chain_len(&self, dir: Dir) -> usize {
@@ -290,8 +303,9 @@ impl Splitter {
     }
 
     /// The ratio that puts the line under `pointer`: between `MIN_RATIO` and `MAX_RATIO`, and
-    /// leaving at least `min` (pixels along the split) to each side when the split is wide enough.
-    pub fn ratio_at(&self, pointer: Pos2, min: f32) -> f32 {
+    /// leaving at least `mins` (pixels along the split, the first side's then the second's:
+    /// `Tiles::side_mins`) to each side when the split is wide enough for both.
+    pub fn ratio_at(&self, pointer: Pos2, mins: (f32, f32)) -> f32 {
         let (start, len, pos) = match self.dir {
             Dir::Row => (self.span.min.x, self.span.width(), pointer.x),
             Dir::Column => (self.span.min.y, self.span.height(), pointer.y),
@@ -300,8 +314,9 @@ impl Splitter {
             return 0.5;
         }
         let mut ratio = clamp_ratio((pos - start) / len);
-        if len >= 2.0 * min {
-            ratio = ratio.clamp(min / len, 1.0 - min / len);
+        let (a, b) = mins;
+        if len >= a + b {
+            ratio = ratio.clamp(a / len, 1.0 - b / len);
         }
         ratio
     }
@@ -484,25 +499,46 @@ impl Tiles {
     /// longer side; it keeps `rule.keep` and `new` gets the rest. When that half would be smaller
     /// than `rule.min`, the other direction, else a tab in that tile.
     pub fn add_split(&mut self, new: &str, target: Option<&str>, room: Rect, rule: SplitRule) -> Placed {
+        self.add_split_around(new, target, room, rule, None)
+    }
+
+    /// `add_split` in the background, around `busy` (a terminal the user is answering): its tile is
+    /// never the one split while there is another (the last other one in tree order is), and when
+    /// it is the only one it is split even below the smallest tile, never covered by a tab. A tab
+    /// added elsewhere does not come to the front.
+    pub fn add_split_around(&mut self, new: &str, target: Option<&str>, room: Rect, rule: SplitRule, busy: Option<&str>) -> Placed {
         if self.contains(new) {
             return Placed::Already;
         }
-        let Some(target) = self.target_or_last(target) else {
+        let Some(mut target) = self.target_or_last(target) else {
             self.root = Some(Node::leaf(new));
             return Placed::Alone;
         };
+        let busy_tile = busy.and_then(|b| self.root.as_ref()?.path_of(b));
+        let tile_of = |t: &Tiles, id: &str| t.root.as_ref().and_then(|r| r.path_of(id));
+        let mut only_tile = false;
+        if busy_tile.is_some() && tile_of(self, &target) == busy_tile {
+            match self.cards().into_iter().rev().find(|c| tile_of(self, c) != busy_tile) {
+                Some(other) => target = other,
+                None => only_tile = true,
+            }
+        }
         let rect = self.layout(room).leaf_of(&target).map(|l| l.rect).unwrap_or(room);
         let small = rule.keep.min(1.0 - rule.keep);
         let fits_right = rect.width() * small >= rule.min.x && rect.height() >= rule.min.y;
         let fits_down = rect.height() * small >= rule.min.y && rect.width() >= rule.min.x;
-        let order = if rect.width() >= rect.height() * WIDE { [(fits_right, Side::Right), (fits_down, Side::Bottom)] } else { [(fits_down, Side::Bottom), (fits_right, Side::Right)] };
-        match order.into_iter().find(|(fits, _)| *fits) {
-            Some((_, side)) => {
+        let wide = rect.width() >= rect.height() * WIDE;
+        let order = if wide { [(fits_right, Side::Right), (fits_down, Side::Bottom)] } else { [(fits_down, Side::Bottom), (fits_right, Side::Right)] };
+        let side = order.into_iter().find(|(fits, _)| *fits).map(|(_, side)| side);
+        // The only tile, someone answering in it: split anyway, along its longer side.
+        let side = side.or(only_tile.then_some(if wide { Side::Right } else { Side::Bottom }));
+        match side {
+            Some(side) => {
                 self.add_beside(new, &target, side, rule.keep);
                 Placed::Beside(side)
             }
             None => {
-                self.add_tab(new, &target);
+                self.add_tab_with(new, &target, busy.is_none());
                 Placed::Tab
             }
         }
@@ -540,6 +576,12 @@ impl Tiles {
 
     /// `new` as a tab of the tile of `target` (or the last one), shown.
     pub fn add_tab(&mut self, new: &str, target: &str) {
+        self.add_tab_with(new, target, true);
+    }
+
+    /// `new` as a tab of the tile of `target` (or the last one); `show`: in front, else behind the
+    /// tab the tile shows (added in the background).
+    pub fn add_tab_with(&mut self, new: &str, target: &str, show: bool) {
         if self.contains(new) {
             return;
         }
@@ -550,7 +592,9 @@ impl Tiles {
         let Some(path) = self.root.as_ref().and_then(|r| r.path_of(&target)) else { return };
         if let Some(Node::Leaf { tabs, active }) = self.root.as_mut().and_then(|r| r.at_mut(&path)) {
             tabs.push(new.into());
-            *active = new.into();
+            if show {
+                *active = new.into();
+            }
         }
     }
 
@@ -640,6 +684,15 @@ impl Tiles {
         }
     }
 
+    /// The least room each side of the split at `path` needs along it so that none of its tiles is
+    /// smaller than `min` (`Node::min_along`); `(0, 0)` when there is no split there.
+    pub fn side_mins(&self, path: &[Branch], min: Vec2) -> (f32, f32) {
+        match self.root.as_ref().and_then(|r| r.at(path)) {
+            Some(Node::Split { dir, first, second, .. }) => (first.min_along(*dir, min), second.min_along(*dir, min)),
+            _ => (0.0, 0.0),
+        }
+    }
+
     /// Both sides of the split at `path` get the same room.
     pub fn even(&mut self, path: &[Branch]) -> bool {
         self.set_ratio(path, 0.5)
@@ -654,6 +707,16 @@ impl Tiles {
 
     pub fn apply_preset(&mut self, preset: Preset) {
         self.root = preset.build(&self.cards());
+    }
+
+    /// Whether `id` is on screen when its project is open: the terminal full screen, else the tab its
+    /// tile shows.
+    pub fn shows(&self, id: &str) -> bool {
+        if let Some(full) = self.full_screen.as_deref().filter(|f| self.contains(f)) {
+            return full == id;
+        }
+        let Some(root) = &self.root else { return false };
+        root.path_of(id).and_then(|path| root.at(&path)).is_some_and(|n| matches!(n, Node::Leaf { active, .. } if active == id))
     }
 
     /// Shows `id` in its tile (a tab).
@@ -1010,6 +1073,39 @@ mod tests {
     }
 
     #[test]
+    fn a_terminal_added_while_another_is_answered_leaves_its_tile_alone() {
+        // Splitting the focused one would split the one answered: the last other tile is.
+        let mut t = with(&["a", "b"]);
+        assert_eq!(t.add_split_around("c", Some("a"), room(), rule(), Some("a")), Placed::Beside(Side::Bottom));
+        assert_eq!(t.root.as_ref().unwrap().path_of("c"), Some(vec![Branch::Second, Branch::Second]));
+        let before = t.layout(room()).leaf_of("a").unwrap().rect;
+        // Too small there: a tab behind the one shown.
+        let tight = SplitRule { keep: 0.6, min: vec2(700.0, 700.0) };
+        assert_eq!(t.add_split_around("d", Some("a"), room(), tight, Some("a")), Placed::Tab);
+        assert_eq!(t.layout(room()).leaf_of("a").unwrap().rect, before, "never resized");
+        let leaf = t.layout(room()).leaf_of("d").unwrap().clone();
+        assert!(leaf.tabs == ["c", "d"] && leaf.active == "c", "added behind the last other one: {leaf:?}");
+        // A tab of the answered tile counts as that tile.
+        let mut t = with(&["a"]);
+        t.add_tab("b", "a");
+        t.add_split("c", Some("a"), room(), rule());
+        assert_eq!(t.add_split_around("d", Some("b"), room(), rule(), Some("a")), Placed::Beside(Side::Bottom));
+        assert_eq!(t.root.as_ref().unwrap().path_of("d"), Some(vec![Branch::Second, Branch::Second]));
+        // The only tile, too small to split: split anyway, never a tab over it.
+        let small = Rect::from_min_size(Pos2::ZERO, vec2(500.0, 300.0));
+        let mut t = Tiles::default();
+        t.add_split("a", None, small, rule());
+        assert_eq!(t.add_split_around("b", None, small, rule(), Some("a")), Placed::Beside(Side::Right));
+        assert!(t.shows("a") && t.shows("b"));
+        // Nobody answered: as before.
+        let mut t = Tiles::default();
+        t.add_split("a", None, small, rule());
+        assert_eq!(t.add_split_around("b", None, small, rule(), None), Placed::Tab);
+        assert!(t.shows("b"));
+        valid(&t);
+    }
+
+    #[test]
     fn adding_a_terminal_already_there_changes_nothing() {
         let mut t = with(&["a", "b"]);
         let before = t.clone();
@@ -1148,11 +1244,11 @@ mod tests {
         assert_eq!(main.dir, Dir::Row);
         assert!(close(main.at, 820.0));
         assert!(main.handle(8.0).contains(pos2(820.0, 400.0)));
-        assert!(close(main.ratio_at(pos2(400.0, 0.0), 0.0), 0.25));
-        assert!(close(main.ratio_at(pos2(0.0, 0.0), 0.0), MIN_RATIO), "clamped");
-        assert!(close(main.ratio_at(pos2(1290.0, 0.0), 0.0), MAX_RATIO));
-        assert!(close(main.ratio_at(pos2(200.0, 0.0), 300.0), 0.25), "never under the smallest tile");
-        assert!(close(main.ratio_at(pos2(200.0, 0.0), 700.0), MIN_RATIO), "unless it cannot");
+        assert!(close(main.ratio_at(pos2(400.0, 0.0), (0.0, 0.0)), 0.25));
+        assert!(close(main.ratio_at(pos2(0.0, 0.0), (0.0, 0.0)), MIN_RATIO), "clamped");
+        assert!(close(main.ratio_at(pos2(1290.0, 0.0), (0.0, 0.0)), MAX_RATIO));
+        assert!(close(main.ratio_at(pos2(200.0, 0.0), (300.0, 300.0)), 0.25), "never under the smallest tile");
+        assert!(close(main.ratio_at(pos2(200.0, 0.0), (700.0, 700.0)), MIN_RATIO), "unless it cannot");
         assert!(t.set_ratio(&main.path, 0.95));
         assert!(close(leaf_rect(&t, "a").width(), 1200.0 * MAX_RATIO));
         assert!(t.even(&[Branch::Second]));
@@ -1160,6 +1256,30 @@ mod tests {
         assert!(!t.set_ratio(&[Branch::First], 0.3), "a tile has no ratio");
         let column = t.layout(room()).splitters.into_iter().find(|s| s.dir == Dir::Column).unwrap();
         assert!(column.handle(6.0).contains(pos2(1200.0, 450.0)) && !column.handle(6.0).contains(pos2(1000.0, 450.0)));
+    }
+
+    #[test]
+    fn a_line_leaves_the_smallest_tile_to_every_tile_on_each_side() {
+        // Row[a, Row[b, c]]: the second side holds two tiles side by side.
+        let t = Tiles { root: Some(Node::split(Dir::Row, 0.5, Node::leaf("a"), Node::split(Dir::Row, 0.5, Node::leaf("b"), Node::leaf("c")))), ..Default::default() };
+        let min = vec2(200.0, 150.0);
+        assert_eq!(t.side_mins(&[], min), (200.0, 400.0));
+        let main = t.layout(room()).splitters.into_iter().find(|s| s.path.is_empty()).unwrap();
+        let ratio = main.ratio_at(pos2(1300.0, 0.0), t.side_mins(&[], min));
+        assert!(close(ratio, 1.0 - 400.0 / 1200.0), "b and c keep 200 each: {ratio}");
+        assert!(close(main.ratio_at(pos2(100.0, 0.0), t.side_mins(&[], min)), MIN_RATIO.max(200.0 / 1200.0)));
+        // Across the line, tiles share its room: a column needs its largest tile's width.
+        let t = Tiles {
+            root: Some(Node::split(Dir::Row, 0.5, Node::leaf("a"), Node::split(Dir::Column, 0.5, Node::split(Dir::Row, 0.5, Node::leaf("b"), Node::leaf("c")), Node::leaf("d")))),
+            ..Default::default()
+        };
+        assert_eq!(t.side_mins(&[], min), (200.0, 400.0));
+        assert_eq!(t.side_mins(&[Branch::Second], min), (150.0, 150.0));
+        assert_eq!(t.side_mins(&[Branch::First], min), (0.0, 0.0), "a tile has no line");
+        // Not wide enough for both: only the bounds of any line.
+        let narrow = vec2(700.0, 150.0);
+        let main = t.layout(room()).splitters.into_iter().find(|s| s.path.is_empty()).unwrap();
+        assert!(close(main.ratio_at(pos2(1300.0, 0.0), t.side_mins(&[], narrow)), MAX_RATIO));
     }
 
     #[test]
@@ -1356,8 +1476,14 @@ mod tests {
     fn full_screen_shows_a_tab_that_was_hidden() {
         let mut t = with(&["a"]);
         t.add_tab("b", "a");
+        assert!(t.shows("b") && !t.shows("a"));
         t.enter_full_screen("a", room(), true);
         assert_eq!(t.layout(room()).leaves[0].active, "a");
+        assert!(t.shows("a") && !t.shows("b") && !t.shows("zz"));
+        let mut t = with(&["a", "b"]);
+        assert!(t.shows("a") && t.shows("b"));
+        t.enter_full_screen("b", room(), true);
+        assert!(!t.shows("a") && t.shows("b"), "another one full screen hides it");
     }
 
     #[test]

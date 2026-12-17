@@ -52,7 +52,7 @@ const TITLE_CHARS: usize = 70;
 /// Longest line of a terminal shown on hover, in characters.
 const DETAIL_CHARS: usize = 120;
 
-/// What choosing a row does: a card row flies to its card (its space opened first, its alert
+/// What choosing a row does: a card row goes to its card (its space opened first, its alert
 /// acknowledged once looked at); a task row shows the task in its group's Tasks tab.
 pub fn go_to(entry: &QueueEntry) -> Option<Event> {
     match (&entry.key, &entry.task, &entry.card) {
@@ -670,7 +670,7 @@ mod tests {
         assert!(q.next(&w).is_none(), "nothing to go to");
         w.queue = vec![card_row("a"), card_row("b")];
         assert!(matches!(q.next(&w), Some(Event::GoToCard(c)) if c == "a"));
-        // Not there yet (the flight has not landed): the first again.
+        // Not there yet (the keyboard has not reached it): the first again.
         assert!(matches!(q.next(&w), Some(Event::GoToCard(c)) if c == "a"));
         w.focused = Some("a".into());
         assert!(matches!(q.next(&w), Some(Event::GoToCard(c)) if c == "b"));

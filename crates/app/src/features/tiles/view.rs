@@ -1,10 +1,10 @@
-//! The lines between the open project's tiles: dragged, they share the room again (never below the
-//! smallest tile when there is room for it); double-clicked, both sides get the same room.
+//! The lines between the open project's tiles: dragged, they share the room again (no tile on either
+//! side below the smallest tile when there is room for it); double-clicked, both sides get the same room.
 
 use egui::{CornerRadius, CursorIcon, Id, Sense, Ui, Vec2, pos2};
 
-use super::tree::{Branch, Dir, Node};
-use super::{TILE_PAD, splitters};
+use super::TILE_PAD;
+use super::tree::{Branch, Dir, Node, Splitter};
 use crate::shell::i18n::t;
 use crate::shell::theme;
 use crate::shell::world::World;
@@ -16,15 +16,16 @@ const GRIP_LEN: f32 = 44.0;
 const GRIP_W: f32 = 3.0;
 
 /// Draws the lines of the open project and lets them be dragged. Call after the tiles: the lines
-/// get the pointer over the edges they share with them.
-pub fn splitters_ui(ui: &mut Ui, world: &mut World) {
+/// get the pointer over the edges they share with them. `splitters`: the open project's, laid out
+/// once for the frame (`tiles::frame`).
+pub fn splitters_ui(ui: &mut Ui, world: &mut World, splitters: &[Splitter]) {
     let Some(project) = world.space.clone() else { return };
-    let room = world.tiles_room();
     let rule = world.split_rule();
-    let Some(tiles) = world.project(&project).map(|p| p.tiles.clone()) else { return };
     let mut changed = false;
-    for s in splitters(&tiles, room) {
-        let (a, b) = sides(&tiles, &s.path, world);
+    for s in splitters {
+        let Some(tiles) = world.project(&project).map(|p| &p.tiles) else { return };
+        let (a, b) = sides(tiles, &s.path, world);
+        let mins = tiles.side_mins(&s.path, rule.min);
         let r = ui.interact(s.handle(HANDLE), Id::unique(("splitter", &project, path_key(&s.path))), Sense::click_and_drag());
         let name = (t().splitter_a11y)(&a, &b);
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Splitter, true, &name));
@@ -41,11 +42,7 @@ pub fn splitters_ui(ui: &mut Ui, world: &mut World) {
         } else if r.dragged()
             && let Some(pointer) = r.interact_pointer_pos()
         {
-            let min = match s.dir {
-                Dir::Row => rule.min.x,
-                Dir::Column => rule.min.y,
-            };
-            changed |= t.set_ratio(&s.path, s.ratio_at(pointer, min));
+            changed |= t.set_ratio(&s.path, s.ratio_at(pointer, mins));
         }
         let mid = s.span.center();
         let grip = match s.dir {

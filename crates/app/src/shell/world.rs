@@ -371,6 +371,9 @@ pub struct World {
     /// Incremented on every change that needs saving.
     pub revision: u64,
     next_focus: u64,
+    /// The revision and the numbers of cards and projects at the last `recover_cards`: nothing to
+    /// check again while they stay the same.
+    recovered_at: Option<(u64, usize, usize)>,
 }
 
 impl World {
@@ -404,10 +407,13 @@ impl World {
     }
 
     /// Adds a card; in a project, its tile is placed at once (`place_tile`).
+    /// It counts as the latest one used (`Card::recent`), even opened in the background: the jump
+    /// palette lists it first.
     pub fn add_card(&mut self, card: Card) {
         let id = card.id.clone();
         let placed = card.project.is_some();
         self.cards.push(card);
+        self.note_focus(&id);
         if placed {
             self.place_tile(&id);
         }
@@ -455,8 +461,9 @@ impl World {
         let Some(project) = self.card(id).and_then(|c| c.project.clone()) else { return };
         let target = self.focused.clone().filter(|f| f != id && self.card(f).is_some_and(|c| c.project.as_deref() == Some(project.as_str())));
         let (room, rule, placement) = (self.tiles_room(), self.split_rule(), self.settings.placement);
+        let busy = self.replying_to.clone();
         if let Some(p) = self.projects.iter_mut().find(|p| p.id == project) {
-            tiles::place(&mut p.tiles, id, target.as_deref(), room, rule, placement);
+            tiles::place(&mut p.tiles, id, target.as_deref(), room, rule, placement, busy.as_deref());
         }
     }
 
@@ -476,10 +483,11 @@ impl World {
     /// by the placement setting, the unknown ones go. Returns whether anything changed.
     pub fn sync_tiles(&mut self) -> bool {
         let (room, rule, placement) = (self.tiles_room(), self.split_rule(), self.settings.placement);
+        let busy = self.replying_to.as_deref();
         let mut changed = false;
         for p in &mut self.projects {
             let ids: Vec<CardId> = self.cards.iter().filter(|c| c.project.as_deref() == Some(p.id.as_str())).map(|c| c.id.clone()).collect();
-            changed |= p.tiles.ensure(&ids, |t, id| tiles::place(t, id, None, room, rule, placement));
+            changed |= p.tiles.ensure(&ids, |t, id| tiles::place(t, id, None, room, rule, placement, busy));
         }
         if changed {
             self.touch();
@@ -505,6 +513,8 @@ impl World {
 
     /// Shows the card in its tile (its tab in front) and, when another terminal of its project is
     /// full screen, moves full screen to it: going to a terminal on purpose.
+    /// A terminal it hides keeps no keyboard: the focused one loses it, the one waiting to get it
+    /// back no longer does, so that nothing is typed into a terminal out of sight.
     pub fn show_in_tile(&mut self, card: &str) {
         let Some(project) = self.card(card).and_then(|c| c.project.clone()) else { return };
         let (room, larger) = (self.tiles_room(), self.settings.larger_text_in_full_screen);
@@ -516,6 +526,18 @@ impl World {
                 self.touch();
             }
         }
+        if self.focused.as_deref().is_some_and(|f| !self.visible_in_tile(f)) {
+            self.focused = None;
+        }
+        if self.keyboard_owner.as_deref().is_some_and(|f| !self.visible_in_tile(f)) {
+            self.keyboard_owner = None;
+        }
+    }
+
+    /// The card is on screen: its project open, and its tile shows it (no other tab in front, no
+    /// other terminal full screen). Unlike `Card::screen`, true as soon as the tree says so.
+    pub fn visible_in_tile(&self, card: &str) -> bool {
+        self.card(card).is_some_and(|c| self.shows_card(c)) && self.tiles_of(card).is_some_and(|t| t.shows(card))
     }
 
     /// Group the card belongs to.
@@ -596,7 +618,13 @@ impl World {
     /// Puts the terminals without a group in the group of recovered terminals, created when there
     /// is none (a terminal outside every group could not be reached), then makes every project's
     /// tiles hold exactly its cards (`sync_tiles`).
+    /// Runs after every dispatch: nothing is done while no change was made since the last time (the
+    /// revision, the numbers of cards and projects).
     pub fn recover_cards(&mut self) {
+        let mark = |w: &World| (w.revision, w.cards.len(), w.projects.len());
+        if self.recovered_at == Some(mark(self)) {
+            return;
+        }
         if self.cards.iter().any(|c| c.project.is_none()) {
             if self.project(RECOVERED_PROJECT).is_none() {
                 self.add_project(RECOVERED_PROJECT.into(), t().recovered_project.into());
@@ -607,6 +635,7 @@ impl World {
             self.touch();
         }
         self.sync_tiles();
+        self.recovered_at = Some(mark(self));
     }
 
     /// The card is part of the open group.
@@ -789,6 +818,92 @@ mod tests {
         w.remove_card(&ia);
         assert_eq!(w.focused, None);
         assert_eq!(w.cards.len(), 1);
+    }
+
+    #[test]
+    fn showing_a_terminal_that_hides_the_focused_one_takes_its_keyboard() {
+        let mut w = World { projects: vec![project("api")], space: Some("api".into()), ..Default::default() };
+        let (a, b, c) = (member("api"), member("api"), member("api"));
+        let (ia, ib, ic) = (a.id.clone(), b.id.clone(), c.id.clone());
+        w.add_card(a);
+        w.add_card(b);
+        w.add_card(c);
+        // a and b tabs of one tile, b shown and focused; c in a tile of its own.
+        w.projects[0].tiles = Tiles {
+            root: Some(tiles::Node::split(tiles::Dir::Row, 0.5, tiles::Node::Leaf { tabs: vec![ia.clone(), ib.clone()], active: ib.clone() }, tiles::Node::leaf(ic.clone()))),
+            ..Default::default()
+        };
+        w.focused = Some(ib.clone());
+        assert!(w.visible_in_tile(&ib) && !w.visible_in_tile(&ia));
+        w.show_in_tile(&ia);
+        assert!(w.visible_in_tile(&ia) && !w.visible_in_tile(&ib));
+        assert_eq!(w.focused, None, "nothing typed into a terminal out of sight");
+        // Another tile shown: the focused one stays.
+        w.focused = Some(ic.clone());
+        w.show_in_tile(&ib);
+        assert_eq!(w.focused.as_deref(), Some(ic.as_str()));
+        // The one waiting to get the keyboard back, hidden: it no longer will.
+        (w.focused, w.keyboard_owner) = (None, Some(ib.clone()));
+        w.show_in_tile(&ia);
+        assert_eq!(w.keyboard_owner, None);
+        // Full screen moved to another one hides the focused one too.
+        w.focused = Some(ic.clone());
+        w.projects[0].tiles.full_screen = Some(ic.clone());
+        w.show_in_tile(&ia);
+        assert_eq!((w.projects[0].tiles.full_screen.as_deref(), w.focused.as_deref()), (Some(ia.as_str()), None));
+    }
+
+    #[test]
+    fn a_terminal_opened_during_a_reply_leaves_the_answered_one_as_it_is() {
+        let mut w = World { projects: vec![project("api")], space: Some("api".into()), ..Default::default() };
+        w.room = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 900.0)));
+        w.cell = Vec2::new(7.0, 14.0);
+        let (a, b) = (member("api"), member("api"));
+        let (ia, ib) = (a.id.clone(), b.id.clone());
+        w.add_card(a);
+        w.add_card(b);
+        let rect_of = |w: &World, id: &str| w.projects[0].tiles.layout(w.tiles_room()).leaf_of(id).unwrap().rect;
+        let before = rect_of(&w, &ib);
+        // Answering the last one, focused before: the other tile is split.
+        (w.focused, w.replying_to) = (Some(ib.clone()), Some(ib.clone()));
+        let c = member("api");
+        let ic = c.id.clone();
+        w.add_card(c);
+        assert_eq!(rect_of(&w, &ib), before, "not resized while typing");
+        assert!(w.visible_in_tile(&ib) && w.visible_in_tile(&ia) && w.visible_in_tile(&ic));
+    }
+
+    #[test]
+    fn a_terminal_opened_in_the_background_counts_as_the_latest_used() {
+        let mut w = World::default();
+        let (a, b) = (card(), card());
+        let (ia, ib) = (a.id.clone(), b.id.clone());
+        w.add_card(a);
+        w.note_focus(&ia);
+        w.add_card(b);
+        let recent = |w: &World, id: &str| w.card(id).unwrap().recent;
+        assert!(recent(&w, &ib) > recent(&w, &ia), "never focused, still ahead");
+    }
+
+    #[test]
+    fn recovering_is_skipped_while_nothing_changed() {
+        let mut w = World { projects: vec![project("api")], ..Default::default() };
+        w.add_card(member("api"));
+        w.recover_cards();
+        let rev = w.revision;
+        // Changed behind its back, without a revision: not looked at again.
+        let tree = w.projects[0].tiles.clone();
+        w.projects[0].tiles = Tiles::default();
+        w.recover_cards();
+        assert!(w.projects[0].tiles.is_empty() && w.revision == rev, "skipped");
+        // Any change: checked again, and put right.
+        w.touch();
+        w.recover_cards();
+        assert_eq!(w.projects[0].tiles, tree);
+        // A card pushed without a revision counts too.
+        w.cards.push(member("api"));
+        w.recover_cards();
+        assert_eq!(w.projects[0].tiles.cards().len(), 2);
     }
 
     fn ids(w: &World, project: &str) -> Vec<CardId> {

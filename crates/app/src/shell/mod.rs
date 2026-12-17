@@ -303,8 +303,10 @@ impl App {
             self.projects.ui(ui, &self.world, room, &mut events);
             let filters = &self.filters;
             let dimmed = |w: &World, c: &Card| filters.dims(w, c);
-            self.cards.ui(ui, &mut self.world, &dimmed, &mut events);
-            tiles::view::splitters_ui(ui, &mut self.world);
+            // Laid out once for the frame: the terminals and the lines between them.
+            let frame = self.world.open_group().map(|p| tiles::frame(&p.tiles, self.world.tiles_room())).unwrap_or_default();
+            self.cards.ui(ui, &mut self.world, &frame.screens, &dimmed, &mut events);
+            tiles::view::splitters_ui(ui, &mut self.world, &frame.splitters);
         });
 
         self.jump.ui(&ctx, &self.world, &mut events);

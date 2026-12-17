@@ -765,8 +765,9 @@ impl TerminalCards {
     }
 
     /// Draws the open project's tiles: each terminal on screen fills its tile, and its terminal grid
-    /// follows the tile's size (tmux resizes with it).
-    pub fn ui(&mut self, ui: &mut Ui, world: &mut World, dimmed: &dyn Fn(&World, &Card) -> bool, events: &mut Vec<Event>) {
+    /// follows the tile's size (tmux resizes with it). `screens`: the open project's, laid out once
+    /// for the frame (`tiles::frame`).
+    pub fn ui(&mut self, ui: &mut Ui, world: &mut World, screens: &[crate::features::tiles::OnScreen], dimmed: &dyn Fn(&World, &Card) -> bool, events: &mut Vec<Event>) {
         let cell = base_cell(ui.ctx());
         world.cell = cell;
         self.ensure_runtimes(world, cell);
@@ -776,13 +777,12 @@ impl TerminalCards {
         for c in &mut world.cards {
             c.screen = None;
         }
-        let Some(tiles) = world.open_group().map(|p| p.tiles.clone()) else { return };
-        for tile in crate::features::tiles::screens(&tiles, world.tiles_room()) {
+        for tile in screens {
             let Some(i) = world.cards.iter().position(|c| c.id == tile.card) else { continue };
             world.cards[i].screen = Some(tile.rect);
             let dim = dimmed(world, &world.cards[i]);
-            let scale = text_scale(&tiles, &tile.card);
-            self.card_ui(ui, world, i, &tile, scale, dim, events);
+            let scale = world.open_group().map_or(1.0, |p| text_scale(&p.tiles, &tile.card));
+            self.card_ui(ui, world, i, tile, scale, dim, events);
         }
     }
 
@@ -1227,7 +1227,8 @@ impl TerminalCards {
                     world.note_focus(id);
                 }
             }
-            // Its project is open by now (`spaces` handles it first).
+            // Shown in its tile here; `spaces` handles the event next and opens its project, before
+            // the `FocusCard` pushed here gives it the keyboard.
             Event::GoToCard(id) => {
                 if world.card(id).is_some() {
                     world.show_in_tile(id);
@@ -1241,7 +1242,7 @@ impl TerminalCards {
                 world.keyboard_owner = world.focused.take().or(world.keyboard_owner.take());
             }
             Event::ReturnKeyboard => {
-                let owner = world.keyboard_owner.take().filter(|id| world.focused.is_none() && world.card(id).is_some_and(|c| world.shows_card(c)));
+                let owner = world.keyboard_owner.take().filter(|id| world.focused.is_none() && world.visible_in_tile(id));
                 out.extend(owner.map(Event::FocusCard));
             }
             Event::RenameCard(id, name) => {

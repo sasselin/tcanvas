@@ -295,13 +295,23 @@ cargo build --release --target x86_64-pc-windows-gnu -p tcanvas   # Windows cros
   (`Project::tiles`, saved in `layout.json`; a leaf holds tabs). No camera, zoom, minimap or free
   placement. Every project's tree holds exactly its cards, each once: `World::add_card`,
   `remove_card` and `move_card` keep it so, and `World::recover_cards` (after every dispatch and on
-  load) puts right whatever got out of step. A new terminal is placed by `World::settings`
+  load, skipped while the revision and the numbers of cards and projects stay the same) puts right
+  whatever got out of step: change the world through its methods or `touch` it. A new terminal is placed by `World::settings`
   (`tiles::place`): Split splits the focused tile (else the last one) along its longer side, keeping
   `keep` of it, or makes a tab when a tile would get smaller than the smallest tile (in columns and
   rows of the terminal cell); Grid rebuilds an even grid, on add and on close. A terminal's grid
   follows its tile (`grid_for`), so tmux resizes with it. The lines between tiles are dragged
-  (`Splitter::ratio_at`, never below the smallest tile while there is room) or double-clicked (even).
+  (`Splitter::ratio_at`, no tile on either side below the smallest tile while there is room:
+  `Tiles::side_mins`) or double-clicked (even). The tiles are laid out once per frame
+  (`tiles::frame`), shared by the cards and the lines.
   Going to a terminal (`GoToCard`) opens its project and brings its tab to the front; nothing flies.
+  Showing a terminal that hides the focused one (or the one the keyboard goes back to) leaves the
+  keyboard to no terminal (`World::show_in_tile`, `visible_in_tile`): nothing is typed out of sight.
+  While a reply is open, a terminal added in the background never splits the answered terminal's
+  tile while there is another, never covers it with a tab, and a tab it makes stays behind
+  (`Tiles::add_split_around`).
+- `layout.json` (version 3) still writes a `camera` and a `rect` on every card and project, never read:
+  the version before tiles (v0.1.12) requires them and would set the file aside otherwise.
 - The smallest tile is real columns and rows (`settings::MinTile`: 40 × 10 by default, 60 × 15,
   80 × 20; saved by size, older names read as the same size or the nearest): at 14 points of Hack
   (8.4 × 16.3 points a cell), 40 × 10 lets a usual window (1440 × 900) split a second terminal 60/40
