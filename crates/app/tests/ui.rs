@@ -2372,6 +2372,11 @@ fn the_collapsed_rail_keeps_the_open_project_and_the_waiting_ones() {
     steps(&mut h, 3);
     assert_eq!(h.state().world.space.as_deref(), Some("p-db"));
     assert!(h.query_by_label("Open project api").is_none(), "nothing waits there");
+    // A long command that finished in the open project, not looked at yet.
+    set_status(&mut h, &card, TermStatus::Idle);
+    h.state_mut().world.card_mut(&card).unwrap().attention = true;
+    h.step();
+    assert!(h.query_by_label("Open project db, needs attention").is_some());
 }
 
 #[test]
