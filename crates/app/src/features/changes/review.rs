@@ -14,10 +14,11 @@
 //! branch, or the head of the base's branch moved; every request has an id and only the answer to
 //! the last one counts.
 
-use egui::{CollapsingHeader, CornerRadius, Frame, Margin, RichText, Stroke, Ui};
+use egui::{CollapsingHeader, CornerRadius, Frame, Id, Margin, RichText, Stroke, Ui};
 use protocol::{AgentCmd, AgentEvent, BaseKind, ChangeKind, ChangeSet, CommitInfo, FileChange, MergeOutcome, Problem, ReviewFiles, ReviewScope, ReviewState, ReviewSummary, WorktreeList};
 
-use super::{Changes, DEL, Head, LineKind, classify, commit_name, diff_body, file_lines, head_ui, inset, merge, note, title_row};
+use super::list::{inset, message_ui, note, title_row};
+use super::{Answer, Changes, DEL, Head, answer_ui, commit_head, diff, file_lines, head_ui, merge, rows, say};
 use crate::shell::event::Event;
 use crate::shell::fonts;
 use crate::shell::i18n::t;
@@ -51,12 +52,35 @@ pub struct ReviewDiffView {
     pub id: u64,
     pub ask: DiffAsk,
     /// `None` until the agent has answered. While the same file's diff is asked again (a refresh),
-    /// the previous lines stay shown: the reader keeps their place.
-    pub lines: Option<Vec<(LineKind, String)>>,
-    pub truncated: bool,
+    /// the previous answer stays shown: the reader keeps their place.
+    pub answer: Option<Answer>,
+    pub page: rows::Page,
     pub problem: Option<Problem>,
     /// The agent answered `id`.
     pub answered: bool,
+}
+
+impl ReviewDiffView {
+    /// The file shown: the one asked, or the first one of a whole commit.
+    fn path(&self) -> Option<&String> {
+        self.ask.path.as_ref().or_else(|| Some(&self.answer.as_ref()?.files.first()?.path))
+    }
+
+    fn read(&mut self, text: &str, truncated: bool, problem: Option<&Problem>) {
+        let refreshed = self.answer.is_some();
+        let answer = problem.is_none().then(|| Answer::read(text, truncated));
+        // A file asked alone is all there is, however its name is written.
+        let first = answer.as_ref().filter(|_| self.ask.path.is_none()).and_then(|a| a.files.first()).map(|f| f.path.as_str());
+        let rows = answer.as_ref().map(|a| a.rows(first)).unwrap_or_default();
+        if refreshed && answer.is_some() {
+            self.page.refresh(rows)
+        } else {
+            self.page = rows::Page::new(rows)
+        }
+        self.answer = answer;
+        self.problem = problem.cloned();
+        self.answered = true;
+    }
 }
 
 /// The files of the selected commit.
@@ -151,6 +175,8 @@ pub struct Review {
     /// The file picked (`None`: the first one, or the whole commit).
     pub file: Option<String>,
     pub diff: Option<ReviewDiffView>,
+    /// The last whole commit answered (sha, what it says): its message stays while its files are read.
+    pub message: Option<(String, diff::Commit)>,
     /// The worktree list's state when the summary was last asked.
     pub heads: Option<Heads>,
     /// The status mark when what is not committed was last asked.
@@ -177,6 +203,7 @@ impl Review {
             commit_files: None,
             file: None,
             diff: None,
+            message: None,
             heads: None,
             mark: None,
             uncommitted_asked: 0,
@@ -233,8 +260,8 @@ impl Review {
         }
     }
 
-    /// The file the diff is about: the one picked if listed, else the first one (a commit shows
-    /// whole until a file is picked).
+    /// The file the diff is about: the one picked if listed, else the first one (a commit is asked
+    /// whole until a file is picked, and shows its first one).
     pub fn shown_file(&self) -> Option<&FileChange> {
         let files = &self.shown_files()?.files;
         let picked = self.file.as_deref().and_then(|p| files.iter().find(|f| f.path == p));
@@ -381,9 +408,9 @@ impl Changes {
         };
         out.push(Event::ToAgent(AgentCmd::ReviewDiff { id, key: project.to_string(), worktree: r.worktree.clone(), scope: ask.scope.clone(), path: ask.path.clone(), old_path: ask.old_path.clone() }));
         // The same file again (new commits, a refresh): its lines stay until the new ones come.
-        let kept = r.diff.take().filter(|d| same_file(&d.ask, &ask) && d.lines.is_some());
-        let (lines, truncated, problem) = kept.map_or((None, false, None), |d| (d.lines, d.truncated, d.problem));
-        r.diff = Some(ReviewDiffView { id, ask, lines, truncated, problem, answered: false });
+        let kept = r.diff.take().filter(|d| same_file(&d.ask, &ask) && d.answer.is_some());
+        let (answer, page) = kept.map_or_else(|| (None, rows::Page::new(Vec::new())), |d| (d.answer, d.page));
+        r.diff = Some(ReviewDiffView { id, ask, answer, page, problem: None, answered: false });
     }
 
     /// What is not committed changed: asked alone (cheap), the branch left as it is.
@@ -486,11 +513,12 @@ impl Changes {
                 self.ask_diff(key, false, out);
             }
             AgentEvent::ReviewDiff { id, key, text, truncated, problem } => {
-                if let Some(d) = self.reviews.get_mut(key).and_then(|r| r.diff.as_mut()).filter(|d| d.id == *id && *id != 0) {
-                    d.lines = Some(text.lines().map(|l| (classify(l), l.to_string())).collect());
-                    d.truncated = *truncated;
-                    d.problem = problem.clone();
-                    d.answered = true;
+                let Some(r) = self.reviews.get_mut(key) else { return };
+                if let Some(d) = r.diff.as_mut().filter(|d| d.id == *id && *id != 0) {
+                    d.read(text, *truncated, problem.as_ref());
+                    if let (ReviewScope::Commit { sha }, Some(commit)) = (&d.ask.scope, d.answer.as_ref().and_then(|a| a.commit.clone())) {
+                        r.message = Some((sha.clone(), commit));
+                    }
                 }
             }
             _ => {}
@@ -623,9 +651,11 @@ impl Changes {
     }
 
     /// The diff of what is selected in the review.
-    pub(super) fn review_diff_ui(&self, ui: &mut Ui, project: &str) {
-        if let Some(r) = self.reviews.get(project) {
-            diff_ui(ui, r);
+    pub(super) fn review_diff_ui(&mut self, ui: &mut Ui, project: &str, wrap: bool, events: &mut Vec<Event>) {
+        if let Some(r) = self.reviews.get_mut(project)
+            && diff_ui(ui, project, r, wrap)
+        {
+            events.push(Event::WrapDiff(!wrap));
         }
     }
 
@@ -792,8 +822,12 @@ fn commits_ui(changes: &Changes, ui: &mut Ui, r: &Review, s: &ReviewSummary, now
         };
         // The same commit again, its files lost with the agent: asked again.
         let lost = on && r.commit_files.as_ref().is_some_and(|f| f.id == 0);
-        if changes.commit_row(ui, shown, now, on) && (!on || lost) {
+        let row = changes.commit_row(ui, shown, now, on);
+        if row.clicked && (!on || lost) {
             acts.push(Act::Commit(c.sha.clone()));
+        }
+        if let Some((sha, commit)) = r.message.as_ref().filter(|(sha, _)| on && sha == &c.sha) {
+            message_ui(ui, sha, commit, row.cut);
         }
     }
     if s.more_commits > 0 {
@@ -828,12 +862,14 @@ fn files_list(changes: &Changes, ui: &mut Ui, r: &Review, files: &ReviewFiles, c
         None => (t().review_files)(n),
     };
     title_row(ui, &title, None, Some((a, d)));
-    let shown = r.shown_file().map(|f| f.path.as_str());
+    // A whole commit shows its first file; a click on it asks that file alone.
+    let whole = r.diff.as_ref().is_some_and(|d| d.ask.path.is_none());
+    let shown = r.shown_file().or(files.files.first().filter(|_| whole)).map(|f| f.path.as_str());
     // The diff shown, lost with the agent: a click on its file asks it again.
     let lost = r.diff.as_ref().is_some_and(|d| d.id == 0);
     for f in &files.files {
         let on = shown == Some(f.path.as_str());
-        if changes.file_row(ui, f, now, on) && (!on || lost) {
+        if changes.file_row(ui, f, &(t().modified_file)(&f.path), 0.0, now, on) && (!on || lost || whole) {
             acts.push(Act::File(f.path.clone()));
         }
     }
@@ -859,42 +895,39 @@ fn uncommitted_ui(changes: &Changes, ui: &mut Ui, r: &Review, s: &ReviewSummary,
     }
 }
 
-fn diff_ui(ui: &mut Ui, r: &Review) {
-    let summary = |sha: &str| r.summary.as_ref().and_then(|s| s.commits.iter().find(|c| c.sha == sha)).map(|c| c.summary.clone());
-    let head = r.diff.as_ref().map(|d| {
-        let commit = match &d.ask.scope {
-            ReviewScope::Commit { sha } => Some(sha.as_str()),
-            _ => None,
-        };
-        match &d.ask.path {
-            Some(path) => {
-                let detail = match (&d.ask.scope, commit) {
-                    (_, Some(sha)) => commit_name(sha),
-                    (ReviewScope::Uncommitted, _) => t().uncommitted.to_string(),
-                    _ => String::new(),
-                };
-                let lines = r.shown_file().filter(|f| &f.path == path).and_then(file_lines);
-                Head { path: Some(path.clone()), name: path.clone(), detail, lines }
-            }
-            None => Head { path: None, name: commit.map(commit_name).unwrap_or_default(), detail: commit.and_then(summary).unwrap_or_default(), lines: None },
+/// Returns `true` when the wrap of long lines is switched.
+fn diff_ui(ui: &mut Ui, project: &str, r: &mut Review, wrap: bool) -> bool {
+    let head = r.diff.as_ref().map(|d| match &d.ask.scope {
+        ReviewScope::Commit { sha } => {
+            let info = r.summary.as_ref().and_then(|s| s.commits.iter().find(|c| &c.sha == sha));
+            let head = commit_head(sha, info, d.answer.as_ref(), d.path());
+            // The agent's own count, where there is one: the text of a file asked alone has no header.
+            let counted = r.shown_file().filter(|f| Some(&f.path) == d.path()).and_then(file_lines);
+            Head { lines: counted.or(head.lines), ..head }
+        }
+        scope => {
+            let name = d.ask.path.clone().unwrap_or_default();
+            let detail = if *scope == ReviewScope::Uncommitted { t().uncommitted.to_string() } else { String::new() };
+            let lines = r.shown_file().filter(|f| f.path == name).and_then(file_lines);
+            Head { path: d.ask.path.clone(), hint: name.clone(), name, detail, lines }
         }
     });
-    head_ui(ui, head.as_ref(), &[]);
-    let Some(d) = &r.diff else {
-        if r.state() == Some(ReviewState::Ahead) {
-            ui.label(RichText::new(t().pick_a_file).color(theme::TEXT_DIM));
+    let switched = head_ui(ui, head.as_ref(), &[(t().wrap, t().wrap_hint, wrap)]).is_some();
+    let ahead = r.state() == Some(ReviewState::Ahead);
+    match r.diff.as_mut() {
+        Some(d) => {
+            let scope = match &d.ask.scope {
+                ReviewScope::Commit { sha } => sha.as_str(),
+                ReviewScope::Uncommitted => "uncommitted",
+                _ => "branch",
+            };
+            let id = Id::unique(("review-diff", project, &r.worktree, scope, d.path()));
+            answer_ui(ui, d.answer.as_ref(), d.problem.as_ref(), &mut d.page, id, wrap);
         }
-        return;
-    };
-    let Some(lines) = &d.lines else {
-        ui.label(RichText::new(t().loading_diff).color(theme::TEXT_DIM));
-        return;
-    };
-    if let Some(p) = &d.problem {
-        ui.label(RichText::new(t().problem(p)).color(theme::TEXT_DIM));
-        return;
+        None if ahead => say(ui, t().pick_a_file),
+        None => {}
     }
-    diff_body(ui, lines, d.truncated, "review-diff");
+    switched
 }
 
 #[cfg(test)]

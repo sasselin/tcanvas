@@ -60,6 +60,55 @@ pub struct Patch {
     pub files: Vec<FileDiff>,
 }
 
+/// What the header of a commit's text says about it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Commit {
+    pub author: String,
+    /// With the author's address, as git writes it.
+    pub author_line: String,
+    pub date: String,
+    /// How many parents it has. `None`: an older agent does not say.
+    pub parents: Option<usize>,
+    pub message: String,
+}
+
+impl Commit {
+    /// The message without its first line, which the list of commits already shows.
+    pub fn body(&self) -> &str {
+        self.message.split_once('\n').map_or("", |(_, body)| body.trim_matches('\n'))
+    }
+}
+
+impl Patch {
+    /// The commit the text is about (`None`: the diff of files).
+    pub fn commit(&self) -> Option<Commit> {
+        if !self.header.starts_with("commit ") {
+            return None;
+        }
+        let mut commit = Commit::default();
+        let (fields, message) = self.header.split_once("\n\n").unwrap_or((&self.header, ""));
+        for line in fields.lines() {
+            if let Some(author) = line.strip_prefix("Author: ") {
+                commit.author_line = author.to_string();
+                commit.author = author.rsplit_once(" <").map_or(author, |(name, _)| name).to_string();
+            } else if let Some(date) = line.strip_prefix("Date:") {
+                commit.date = date.trim().to_string();
+            } else if let Some(parents) = line.strip_prefix("Parents:") {
+                commit.parents = Some(parents.split_whitespace().count());
+            }
+        }
+        commit.message = message.trim_matches('\n').to_string();
+        Some(commit)
+    }
+}
+
+impl FileDiff {
+    /// A merge that resolved conflicts: compared with several parents, its hunks are not read.
+    pub fn conflicted(&self) -> bool {
+        self.lines.iter().any(|l| matches!(l, Line::Note(text) if text.starts_with("@@@")))
+    }
+}
+
 /// One row of a side-by-side diff, as indexes into `FileDiff::lines`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pair {
@@ -436,6 +485,22 @@ index 1111111..2222222 100644
     const HEADER: &str = "commit 1234567\nAuthor: Me <me@example.com>\nDate:   2026-01-02 03:04\n\n";
 
     #[test]
+    fn a_commit_says_its_author_date_parents_and_whole_message() {
+        let text = "commit 1234567\nParents: aaa bbb\nAuthor: Robin <Lee> <me@example.com>\nDate:   2026-01-02 03:04\n\n    Subject\n    \n    Author: not this one\n\n    end\n\n";
+        let c = parse(text).commit().unwrap();
+        assert_eq!((c.author.as_str(), c.author_line.as_str(), c.date.as_str(), c.parents), ("Robin <Lee>", "Robin <Lee> <me@example.com>", "2026-01-02 03:04", Some(2)));
+        assert_eq!((c.message.as_str(), c.body()), ("Subject\n\nAuthor: not this one\n\nend", "Author: not this one\n\nend"));
+        // The first commit has no parent; an older agent does not say; a message may be empty.
+        assert_eq!(parse("commit 1\nParents: \nAuthor: a <b>\n\n    S\n").commit().unwrap().parents, Some(0));
+        let old = parse(&format!("{HEADER}    S\n")).commit().unwrap();
+        assert_eq!((old.parents, old.message.as_str(), old.body()), (None, "S", ""));
+        assert_eq!(parse(HEADER).commit().unwrap().message, "");
+        // Cut anywhere: no panic. A plain diff is not a commit.
+        (0..text.len()).for_each(|cut| drop(parse(&text[..cut]).commit()));
+        assert_eq!(parse(TWO_HUNKS).commit(), None);
+    }
+
+    #[test]
     fn a_conflicted_merge_is_one_note() {
         let text = format!(
             "{HEADER}    Merge branch 'feat'\n\n\n m | 2 +-\n 1 file changed, 1 insertion(+), 1 deletion(-)\n\ndiff --cc src/m.rs\nindex 1,2..3\n--- a/src/m.rs\n+++ b/src/m.rs\n@@@ -1,1 -1,1 +1,1 @@@ fn x()\n- M\n -S\n++R\n@@@ -9,1 -9,1 +9,1 @@@\n--M\n++R\n"
@@ -443,6 +508,7 @@ index 1111111..2222222 100644
         let f = one(&text);
         assert_eq!((f.path.as_str(), f.added, f.removed), ("src/m.rs", 0, 0));
         assert_eq!(f.lines, vec![note("@@@ -1,1 -1,1 +1,1 @@@ fn x()")]);
+        assert!(f.conflicted() && !one(TWO_HUNKS).conflicted());
         assert!(parse(&text).header.ends_with("\n\nMerge branch 'feat'"));
     }
 

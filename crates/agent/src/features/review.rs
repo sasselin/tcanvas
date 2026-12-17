@@ -538,8 +538,7 @@ fn diff(dir: &Path, scope: &ReviewScope, path: Option<&str>, old_path: Option<&s
         (ReviewScope::Commit { .. }, None) => {
             let (_, sha) = ends(dir, scope)?;
             // The same header as the Changes panel's commit view; a merge shows against its first parent.
-            let format = "--format=commit %H%nAuthor: %an <%ae>%nDate:   %ad%n%n%w(0,4,4)%B";
-            [os(&["show"]), os(&PLAIN), os(&["--diff-merges=first-parent", "--stat", "--patch", format, "--date=format:%Y-%m-%d %H:%M", &sha])].concat()
+            [os(&["show"]), os(&PLAIN), os(&["--diff-merges=first-parent", "--stat", "--patch", changes::COMMIT_FORMAT, "--date=format:%Y-%m-%d %H:%M", &sha])].concat()
         }
         (_, _) => {
             let (from, to) = ends(dir, scope)?;

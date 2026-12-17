@@ -475,10 +475,47 @@ fn changes() {
     ctrl_shift(&h, Key::Num0);
     steps(&mut h, 45);
     h.event(egui::Event::PointerGone);
-    let diff = "@@ -12,9 +12,13 @@ use crate::middleware::RateLimit;\n pub fn router(state: AppState) -> Router {\n+    let limit = RateLimit::per_minute(10);\n     Router::new()\n         .route(\"/health\", get(health))\n-        .route(\"/login\", post(login))\n+        .route(\"/login\", post(login).layer(limit))\n         .route(\"/logout\", post(logout))\n-        .with_state(state)\n+        .with_state(state.clone())\n+        .layer(TraceLayer::new_for_http())\n }\n";
+    let diff = "diff --git a/src/routes/auth.rs b/src/routes/auth.rs\n--- a/src/routes/auth.rs\n+++ b/src/routes/auth.rs\n@@ -12,7 +12,9 @@ use crate::middleware::RateLimit;\n pub fn router(state: AppState) -> Router {\n+    let limit = RateLimit::per_minute(10);\n     Router::new()\n         .route(\"/health\", get(health))\n-        .route(\"/login\", post(login))\n+        .route(\"/login\", post(login).layer(limit))\n         .route(\"/logout\", post(logout))\n-        .with_state(state)\n+        .with_state(state.clone())\n+        .layer(TraceLayer::new_for_http())\n }\n";
     h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Diff { key: "p-shop-api".into(), file: "src/routes/auth.rs".into(), text: diff.into(), truncated: false, problem: None })]);
     save(&mut h, "changes");
+
+    // A commit, unfolded on its message and its files.
+    h.get_by_label("Commit db: index sessions by user").click();
+    steps(&mut h, 3);
+    let sha = format!("{:0<40}", "8b17d0e");
+    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Diff { key: "p-shop-api".into(), file: sha, text: INDEX_COMMIT.into(), truncated: false, problem: None })]);
+    steps(&mut h, 45);
+    assert!(h.query_by_label("File of the commit src/sessions/store.rs").is_some() && h.query_by_label("New file.").is_some());
+    h.event(egui::Event::PointerGone);
+    save(&mut h, "commit");
 }
+
+const INDEX_COMMIT: &str = r#"commit 8b17d0e000000000000000000000000000000000
+Parents: 51aa9c4000000000000000000000000000000000
+Author: me <me@example.com>
+Date:   2026-01-02 03:04
+
+    db: index sessions by user
+
+    "Log out everywhere" read the whole table.
+
+diff --git a/migrations/0007_sessions_user.sql b/migrations/0007_sessions_user.sql
+new file mode 100644
+--- /dev/null
++++ b/migrations/0007_sessions_user.sql
+@@ -0,0 +1,3 @@
++-- speeds up "log out everywhere"
++CREATE INDEX sessions_user
++    ON sessions (user_id);
+diff --git a/src/sessions/store.rs b/src/sessions/store.rs
+--- a/src/sessions/store.rs
++++ b/src/sessions/store.rs
+@@ -31,3 +31,3 @@ impl SessionStore {
+     pub async fn close_all(&self, user: UserId) -> Result<u64> {
+-        self.delete_where(|s| s.user == user).await
++        self.delete_by_user(user).await
+     }
+"#;
 
 /// The shop API's repository: its main checkout, and the worktree where Claude Code rate-limited
 /// the login route (three commits, `main` moved on by one meanwhile).
@@ -590,7 +627,7 @@ fn review() {
     h.get_by_label("Modified file src/routes/auth.rs").click();
     steps(&mut h, 3);
     let id = asked(&h, false);
-    let diff = "diff --git a/src/routes/auth.rs b/src/routes/auth.rs\nindex 51aa9c4..9e07b3f 100644\n--- a/src/routes/auth.rs\n+++ b/src/routes/auth.rs\n@@ -12,9 +12,13 @@ use crate::middleware::RateLimit;\n pub fn router(state: AppState) -> Router {\n+    let limit = RateLimit::per_minute(10);\n     Router::new()\n         .route(\"/health\", get(health))\n-        .route(\"/login\", post(login))\n+        .route(\"/login\", post(login).layer(limit))\n         .route(\"/logout\", post(logout))\n-        .with_state(state)\n+        .with_state(state.clone())\n+        .layer(TraceLayer::new_for_http())\n }\n";
+    let diff = "diff --git a/src/routes/auth.rs b/src/routes/auth.rs\nindex 51aa9c4..9e07b3f 100644\n--- a/src/routes/auth.rs\n+++ b/src/routes/auth.rs\n@@ -12,7 +12,9 @@ use crate::middleware::RateLimit;\n pub fn router(state: AppState) -> Router {\n+    let limit = RateLimit::per_minute(10);\n     Router::new()\n         .route(\"/health\", get(health))\n-        .route(\"/login\", post(login))\n+        .route(\"/login\", post(login).layer(limit))\n         .route(\"/logout\", post(logout))\n-        .with_state(state)\n+        .with_state(state.clone())\n+        .layer(TraceLayer::new_for_http())\n }\n";
     h.state_mut().dispatch(vec![Event::Agent(AgentEvent::ReviewDiff { id, key: "p-shop-api".into(), text: diff.into(), truncated: false, problem: None })]);
     steps(&mut h, 3);
     assert!(h.query_by_label("All commits (3)").is_some() && h.query_by_label("5 files changed").is_some(), "the branch's commits and files");
@@ -1113,7 +1150,7 @@ impl Recorder {
         self.answered += asked.len();
         for cmd in asked {
             if let protocol::AgentCmd::Diff { key, file } = cmd {
-                let text = demo_diff(&file).into();
+                let text = format!("diff --git a/{file} b/{file}\n{}", demo_diff(&file));
                 h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Diff { key, file, text, truncated: false, problem: None })]);
             }
         }
@@ -1171,9 +1208,9 @@ fn demo_diff(file: &str) -> &'static str {
     }
 }
 
-const RATE_LIMIT_DIFF: &str = "@@ -0,0 +1,48 @@\n+//! Per-IP rate limiting for sensitive routes.\n+\n+use std::net::IpAddr;\n+use std::time::{Duration, Instant};\n+\n+use dashmap::DashMap;\n+\n+pub struct RateLimit {\n+    per: Duration,\n+    max: u32,\n+    hits: DashMap<IpAddr, (Instant, u32)>,\n+}\n+\n+impl RateLimit {\n+    pub fn per_minute(max: u32) -> Self {\n+        Self { per: Duration::from_secs(60), max, hits: DashMap::new() }\n+    }\n+\n+    /// `Err(retry_after)` once `ip` went over the limit.\n+    pub fn check(&self, ip: IpAddr) -> Result<(), Duration> {\n";
+const RATE_LIMIT_DIFF: &str = "new file mode 100644\n@@ -0,0 +1,48 @@\n+//! Per-IP rate limiting for sensitive routes.\n+\n+use std::net::IpAddr;\n+use std::time::{Duration, Instant};\n+\n+use dashmap::DashMap;\n+\n+pub struct RateLimit {\n+    per: Duration,\n+    max: u32,\n+    hits: DashMap<IpAddr, (Instant, u32)>,\n+}\n+\n+impl RateLimit {\n+    pub fn per_minute(max: u32) -> Self {\n+        Self { per: Duration::from_secs(60), max, hits: DashMap::new() }\n+    }\n+\n+    /// `Err(retry_after)` once `ip` went over the limit.\n+    pub fn check(&self, ip: IpAddr) -> Result<(), Duration> {\n";
 
-const AUTH_DIFF: &str = "@@ -12,9 +12,10 @@ use crate::middleware::RateLimit;\n pub fn router(state: AppState) -> Router {\n+    let limit = RateLimit::per_minute(10);\n     Router::new()\n         .route(\"/health\", get(health))\n-        .route(\"/login\", post(login))\n+        .route(\"/login\", post(login).layer(limit))\n         .route(\"/logout\", post(logout))\n         .with_state(state)\n }\n";
+const AUTH_DIFF: &str = "@@ -12,7 +12,8 @@ use crate::middleware::RateLimit;\n pub fn router(state: AppState) -> Router {\n+    let limit = RateLimit::per_minute(10);\n     Router::new()\n         .route(\"/health\", get(health))\n-        .route(\"/login\", post(login))\n+        .route(\"/login\", post(login).layer(limit))\n         .route(\"/logout\", post(logout))\n         .with_state(state)\n }\n";
 
 #[test]
 #[ignore = "renders README screenshots; run ./scripts/screenshots.sh"]
@@ -1279,6 +1316,48 @@ index 5b1f0c2..9ae3d47 100644
      }
      let session = state.sessions.create(user.id).await?;
      Ok(Json(session))
+"#;
+
+const MOCKUP_COMMIT: &str = r#"commit 3f9c2a1000000000000000000000000000000000
+Parents: 8b17d0e000000000000000000000000000000000
+Author: Robin Lee <robin@example.com>
+Date:   2026-01-02 03:04
+
+    Expire sessions in batches
+
+---
+ Cargo.toml            |  1 +
+ src/sessions/store.rs | 12 +++++++-----
+ 2 files changed, 8 insertions(+), 4 deletions(-)
+
+diff --git a/src/sessions/store.rs b/src/sessions/store.rs
+index 5b1f0c2..9ae3d47 100644
+--- a/src/sessions/store.rs
++++ b/src/sessions/store.rs
+@@ -58,8 +58,11 @@ impl SessionStore {
+     pub async fn expire(&self) -> Result<u64> {
+         let now = OffsetDateTime::now_utc();
+-        let rows = sqlx::query!("DELETE FROM sessions WHERE expires_at < $1", now)
+-            .execute(&self.pool)
+-            .await?;
+-        Ok(rows.rows_affected())
++        // In batches: a single delete held the table for seconds.
++        let mut total = 0;
++        loop {
++            let done = self.expire_batch(now, 1_000).await?;
++            total += done;
++            if done < 1_000 { break Ok(total); }
++        }
+     }
+ }
+diff --git a/Cargo.toml b/Cargo.toml
+index 1c0d2e4..7a3b9f1 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -14,2 +14,3 @@ [dependencies]
+ axum = "0.8"
++dashmap = "6"
+ serde = { version = "1", features = ["derive"] }
 "#;
 
 fn mockup_claude() -> String {
@@ -1440,6 +1519,14 @@ fn mockup() {
     steps(&mut h, 45);
     h.event(egui::Event::PointerGone);
     save(&mut h, "mockup-changes");
+
+    h.get_by_label("Commit Expire sessions in batches").click();
+    steps(&mut h, 3);
+    let sha = format!("{:0<40}", "3f9c2a1");
+    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Diff { key: "p-api".into(), file: sha, text: MOCKUP_COMMIT.into(), truncated: false, problem: None })]);
+    steps(&mut h, 45);
+    h.event(egui::Event::PointerGone);
+    save(&mut h, "mockup-commit");
 
     h.get_by_label("Tasks 3").click();
     steps(&mut h, 3);
