@@ -677,6 +677,7 @@ mod tests {
             agent_turn_mark: None,
             agent_prompt_head: None,
             agent_turn_head: None,
+            waiting_for: None,
         });
         assert_eq!(c.title(), "python3 -m http.server");
         c.name = Some("API".into());

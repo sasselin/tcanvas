@@ -140,6 +140,9 @@ pub enum Problem {
     },
     /// Text not sent: its time limit (`AgentCmd::SendText::limit_ms`) passed before it could be.
     Expired,
+    /// Text not sent (or pasted without its Enter): `AgentCmd::SendText::only_if_ready`, and no
+    /// coding agent expects a message there.
+    NotReady,
     /// Worktree not created: git does not accept this branch name (`git check-ref-format
     /// --branch`), or it could pass for an option or a revision (`-x`, `@{-1}`, `HEAD`).
     InvalidBranchName {
@@ -873,10 +876,23 @@ pub enum Hooks {
     Unsupported,
 }
 
+/// What a coding agent waits for.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WaitingFor {
+    /// Its turn is over: it expects a message.
+    Message,
+    /// It asks for a permission or a choice (or for something unknown): an Enter could accept it.
+    Choice,
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 pub struct SessionInfo {
     pub session: String,
     pub status: TermStatus,
+    /// With `TermStatus::WaitingInput`, what the coding agent in the foreground waits for, by its
+    /// own hooks (`None`: not known, or an older agent; never assume a message).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_for: Option<WaitingFor>,
     /// Foreground command (full command line), if a command is running.
     pub command: Option<String>,
     pub cwd: Option<String>,
@@ -2164,7 +2180,10 @@ pub enum AgentCmd {
     /// with `enter`, Enter as its own key a moment later (copy mode left first). Sends to one
     /// session are done in the order asked, one after the other; other sessions do not wait.
     /// `limit_ms`: past this long after the agent got it, the text is never pasted (answered
-    /// `Problem::Expired`). Response: `AgentEvent::TextSent` with the same `id`.
+    /// `Problem::Expired`). `only_if_ready`: only to a coding agent that expects a message
+    /// (`WaitingFor::Message`), checked again before the paste and before the Enter (answered
+    /// `Problem::NotReady`); an older agent ignores it, so never ask it of one that does not
+    /// report `SessionInfo::waiting_for`. Response: `AgentEvent::TextSent` with the same `id`.
     SendText {
         id: u64,
         session: String,
@@ -2172,6 +2191,8 @@ pub enum AgentCmd {
         enter: bool,
         #[serde(default)]
         limit_ms: Option<u64>,
+        #[serde(default)]
+        only_if_ready: bool,
     },
     /// What creating a worktree for a watched folder's repository would give: its local
     /// branches, the folder `folder` would get with `location`, whether git ignores it, and the
@@ -2319,6 +2340,7 @@ mod tests {
             agent_turn_mark: None,
             agent_prompt_head: None,
             agent_turn_head: None,
+            waiting_for: None,
         });
         let line = encode(&ev);
         assert!(line.ends_with('\n') && !line[..line.len() - 1].contains('\n'));
@@ -2342,6 +2364,7 @@ mod tests {
             agent_turn_mark: None,
             agent_prompt_head: None,
             agent_turn_head: None,
+            waiting_for: None,
         });
         assert_eq!(decode::<AgentEvent>(&encode(&ev)).unwrap(), ev);
     }
@@ -2380,6 +2403,7 @@ mod tests {
             agent_turn_mark: None,
             agent_prompt_head: None,
             agent_turn_head: None,
+            waiting_for: None,
         };
         let old: OldSessionInfo = decode(&encode(&new)).unwrap();
         assert_eq!(old.session, "tc_a");
@@ -2930,8 +2954,19 @@ mod tests {
     }
 
     #[test]
+    fn what_an_agent_waits_for_is_unknown_from_an_older_one() {
+        let old = r#"{"session":"tc_x","status":{"kind":"WaitingInput"},"command":"claude","cwd":null,"last_exit":null,"last_duration_secs":null,"tail":[]}"#;
+        let info: SessionInfo = decode(old).unwrap();
+        assert_eq!((info.status, info.waiting_for), (TermStatus::WaitingInput, None));
+        for waiting_for in [None, Some(WaitingFor::Message), Some(WaitingFor::Choice)] {
+            let info = SessionInfo { waiting_for, ..info.clone() };
+            assert_eq!(decode::<SessionInfo>(&encode(&info)).unwrap(), info);
+        }
+    }
+
+    #[test]
     fn roundtrip_send_text() {
-        let cmd = AgentCmd::SendText { id: 7, session: "tc_x".into(), text: "a\nb \x1b[201~ café".into(), enter: true, limit_ms: Some(8000) };
+        let cmd = AgentCmd::SendText { id: 7, session: "tc_x".into(), text: "a\nb \x1b[201~ café".into(), enter: true, limit_ms: Some(8000), only_if_ready: true };
         let line = encode(&cmd);
         assert!(!line[..line.len() - 1].contains('\n'), "one line, whatever the text");
         assert_eq!(decode::<AgentCmd>(&line).unwrap(), cmd);
@@ -2942,6 +2977,7 @@ mod tests {
             Some(Problem::PaneDead { session: "tc_x".into() }),
             Some(Problem::PaneBusy { session: "tc_x".into(), mode: "clock-mode".into() }),
             Some(Problem::Expired),
+            Some(Problem::NotReady),
         ];
         for problem in problems {
             for pasted in [false, true] {
@@ -2951,7 +2987,7 @@ mod tests {
         }
         // Without a time limit (an older app), and an older answer without `pasted`.
         let old = r#"{"type":"SendText","id":1,"session":"tc_x","text":"x","enter":false}"#;
-        assert!(matches!(decode::<AgentCmd>(old).unwrap(), AgentCmd::SendText { limit_ms: None, .. }));
+        assert!(matches!(decode::<AgentCmd>(old).unwrap(), AgentCmd::SendText { limit_ms: None, only_if_ready: false, .. }));
         let old = r#"{"type":"TextSent","id":1,"session":"tc_x","problem":null}"#;
         assert!(matches!(decode::<AgentEvent>(old).unwrap(), AgentEvent::TextSent { pasted: false, .. }));
         // An older agent's hello: it cannot send text.

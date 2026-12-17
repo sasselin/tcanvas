@@ -843,6 +843,7 @@ mod tests {
             agent_turn_mark: turn.map(String::from),
             agent_prompt_head: None,
             agent_turn_head: None,
+            waiting_for: None,
         }
     }
 

@@ -51,7 +51,7 @@ pub fn classify(o: &Observation) -> TermStatus {
     }
     if o.fg_running {
         match o.agent {
-            Some(AgentState::Waiting) => return TermStatus::WaitingInput,
+            Some(AgentState::Ready | AgentState::Asking) => return TermStatus::WaitingInput,
             Some(AgentState::Working) => return TermStatus::Running,
             None => {}
         }
@@ -103,6 +103,31 @@ pub fn is_coding_agent(cmdline: &str) -> bool {
     })
 }
 
+/// Whether `cmdline` is a shell reading commands from the terminal: no command, no script.
+pub fn is_prompt_shell(cmdline: &str) -> bool {
+    const SHELLS: [&str; 12] = ["sh", "bash", "zsh", "fish", "dash", "ash", "ksh", "mksh", "csh", "tcsh", "nu", "elvish"];
+    let mut args = cmdline.split_whitespace();
+    let Some(program) = args.next() else { return false };
+    if !SHELLS.contains(&program.rsplit('/').next().unwrap_or(program).trim_start_matches('-')) {
+        return false;
+    }
+    while let Some(arg) = args.next() {
+        match arg {
+            // Options followed by their value.
+            "--rcfile" | "--init-file" | "-o" | "+o" | "-O" | "+O" => _ = args.next(),
+            "--command" => return false,
+            long if long.starts_with("--") => {}
+            short if short.starts_with(['-', '+']) => {
+                if short.contains('c') {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
 /// Parent pid, from /proc.
 pub fn parent_of(pid: u32) -> Option<u32> {
     stat_fields(pid)?.get(1)?.parse().ok()
@@ -116,14 +141,24 @@ pub struct Foreground {
 
 /// `None` if the shell itself is in the foreground (or /proc is unreadable).
 pub fn foreground(shell_pid: u32) -> Option<Foreground> {
-    let tpgid = stat_fields(shell_pid)?.get(5)?.parse::<i64>().ok()?;
-    if tpgid <= 0 || tpgid as u32 == shell_pid {
-        return None;
-    }
-    let pid = tpgid as u32;
+    let pid = terminal_foreground(shell_pid).filter(|&p| p != shell_pid)?;
+    Some(Foreground { pid, cmdline: cmdline_of(pid)? })
+}
+
+/// Leader of the foreground process group of the terminal `pid` runs in, if it has one.
+pub fn terminal_foreground(pid: u32) -> Option<u32> {
+    stat_fields(pid)?.get(5)?.parse::<u32>().ok().filter(|&p| p > 0)
+}
+
+/// Number of the terminal a process is attached to (0: none).
+pub fn terminal_of(pid: u32) -> Option<i64> {
+    stat_fields(pid)?.get(4)?.parse().ok()
+}
+
+/// Command line of a process, its arguments joined with spaces.
+pub fn cmdline_of(pid: u32) -> Option<String> {
     let raw = fs::read(format!("/proc/{pid}/cmdline")).ok()?;
-    let cmdline = raw.split(|b| *b == 0).filter(|a| !a.is_empty()).map(|a| String::from_utf8_lossy(a).into_owned()).collect::<Vec<_>>().join(" ");
-    Some(Foreground { pid, cmdline })
+    Some(raw.split(|b| *b == 0).filter(|a| !a.is_empty()).map(|a| String::from_utf8_lossy(a).into_owned()).collect::<Vec<_>>().join(" "))
 }
 
 /// Fields of /proc/<pid>/stat from `state` on (the parenthesized name is stripped).
@@ -183,14 +218,30 @@ mod tests {
 
     #[test]
     fn agent_hooks_decide_while_the_agent_runs() {
-        let waiting = Observation { agent: Some(AgentState::Waiting), alternate: true, ..running(1000, 1000) };
-        assert_eq!(classify(&waiting), TermStatus::WaitingInput, "right away, even on the alternate screen");
         // A long silent tool run stays "running" while the hooks say "working".
         let working = Observation { agent: Some(AgentState::Working), ..running(5000, 1000) };
         assert_eq!(classify(&working), TermStatus::Running);
         // Back at the shell prompt, a leftover mark means nothing.
-        let shell = Observation { agent: Some(AgentState::Waiting), ..Default::default() };
+        let shell = Observation { agent: Some(AgentState::Ready), ..Default::default() };
         assert_eq!(classify(&shell), TermStatus::Idle);
+    }
+
+    #[test]
+    fn ready_and_asking_are_both_waiting_for_input() {
+        for state in [AgentState::Ready, AgentState::Asking] {
+            let o = Observation { agent: Some(state), alternate: true, ..running(1000, 1000) };
+            assert_eq!(classify(&o), TermStatus::WaitingInput, "{state:?}: right away, even on the alternate screen");
+        }
+    }
+
+    #[test]
+    fn shells_at_their_prompt() {
+        for c in ["bash", "-bash", "/bin/zsh -i", "bash --norc --noprofile -i", "bash --rcfile /tmp/rc", "zsh -o vi", "fish", "nu"] {
+            assert!(is_prompt_shell(c), "{c}");
+        }
+        for c in ["sh -c claude; read x", "bash -lc claude", "bash ./start.sh", "fish --command claude", "claude", "node codex.js", ""] {
+            assert!(!is_prompt_shell(c), "{c}");
+        }
     }
 
     #[test]
