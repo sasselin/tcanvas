@@ -1,4 +1,4 @@
-//! Review mode of the Changes panel: a worktree's whole branch against where it started, like a
+//! Review mode of the Changes tab: a worktree's whole branch against where it started, like a
 //! merge request (the agent computes it: `AgentCmd::Review`, `ReviewFiles`, `ReviewDiff`).
 //!
 //! Which worktree: each group has at most one review, of a worktree of its repository named when
@@ -6,7 +6,7 @@
 //! mode switch on the group's own folder). It may be a linked worktree while the group's folder is
 //! the main checkout: the header names the worktree, and the mode switch ("Working changes")
 //! brings the group's folder back, the review kept for the next switch. The mode is kept per group
-//! for the session only, never in the layout: after a restart the panel shows the working changes
+//! for the session only, never in the layout: after a restart the tab shows the working changes
 //! (a worktree reviewed yesterday may be merged or gone, its base moved).
 //!
 //! Freshness: the summary is asked again when the worktree list (sent by the agent whenever it
@@ -14,10 +14,10 @@
 //! branch, or the head of the base's branch moved; every request has an id and only the answer to
 //! the last one counts.
 
-use egui::{Button, CollapsingHeader, RichText, ScrollArea, Ui};
+use egui::{CollapsingHeader, CornerRadius, Frame, Margin, RichText, Stroke, Ui};
 use protocol::{AgentCmd, AgentEvent, BaseKind, ChangeKind, ChangeSet, CommitInfo, FileChange, MergeOutcome, Problem, ReviewFiles, ReviewScope, ReviewState, ReviewSummary, WorktreeList};
 
-use super::{ADD, Changes, DEL, LineKind, classify, diff_body, merge};
+use super::{Changes, DEL, Head, LineKind, classify, commit_name, diff_body, file_lines, head_ui, inset, merge, note, title_row};
 use crate::shell::event::Event;
 use crate::shell::fonts;
 use crate::shell::i18n::t;
@@ -309,12 +309,12 @@ impl Changes {
         self.reviews.get(project)
     }
 
-    /// The panel shows the group's review.
+    /// The tab shows the group's review.
     pub fn reviewing(&self, project: &str) -> bool {
         self.reviewing.contains(project) && self.reviews.contains_key(project)
     }
 
-    /// Changes of the folder the panel shows for the group: its own, or the worktree picked.
+    /// Changes of the folder the tab shows for the group: its own, or the worktree picked.
     fn shown_set(&self, project: &str) -> Option<&ChangeSet> {
         let key = self.last_panel.as_deref().filter(|k| super::project_of(k) == project).unwrap_or(project);
         self.sets.get(key)
@@ -412,7 +412,7 @@ impl Changes {
                 self.reviewing.remove(project);
                 return;
             }
-            // Handled by `review_ui`, which has the world.
+            // Handled by `do_acts`, which has the world.
             Act::MergeAsk | Act::MergeDismiss => return,
             Act::Event(ev) => {
                 out.push(*ev);
@@ -499,7 +499,7 @@ impl Changes {
 
     /// A new worktree list: kept (default branch, heads). A review whose branch moved is asked
     /// again; one whose uncommitted changes moved has those alone asked again; one whose worktree
-    /// went (seen before, missing now) is dropped, the panel falling back on the group's folder.
+    /// went (seen before, missing now) is dropped, the tab falling back on the group's folder.
     pub(super) fn on_worktrees(&mut self, list: &WorktreeList, out: &mut Vec<Event>) {
         let key = list.key.clone();
         self.lists.insert(key.clone(), list.clone());
@@ -556,20 +556,26 @@ impl Changes {
         }
     }
 
-    /// The mode switch, under the panel's title.
+    /// The mode switch, above the list.
     pub(super) fn mode_ui(&mut self, ui: &mut Ui, project: &str, events: &mut Vec<Event>) {
         let reviewing = self.reviewing(project);
         let can = !self.review_unsupported && (self.reviews.contains_key(project) || self.folder_review_target(project).is_some());
         let mut clicked = None;
-        ui.horizontal(|ui| {
-            if ui.selectable_label(!reviewing, t().review_mode_working).on_hover_text(t().review_mode_working_hint).clicked() && reviewing {
-                clicked = Some(false);
-            }
-            let why = unavailable(self.shown_set(project), self.lists.get(project), self.review_unsupported);
-            let review = ui.add_enabled(can, Button::selectable(reviewing, t().review_mode_review)).on_hover_text(t().review_mode_review_hint).on_disabled_hover_text(why);
-            if review.clicked() && !reviewing {
-                clicked = Some(true);
-            }
+        let frame =
+            Frame::new().stroke(Stroke::new(1.0, theme::LINE)).corner_radius(CornerRadius::same(theme::RADIUS_CARD)).inner_margin(Margin::same(2)).outer_margin(Margin { bottom: 4, ..Margin::ZERO });
+        frame.show(ui, |ui| {
+            // On two lines in a narrow list.
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                if widgets::segment(ui, !reviewing, true, t().review_mode_working).on_hover_text(t().review_mode_working_hint).clicked() && reviewing {
+                    clicked = Some(false);
+                }
+                let why = unavailable(self.shown_set(project), self.lists.get(project), self.review_unsupported);
+                let review = widgets::segment(ui, reviewing, can, t().review_mode_review).on_hover_text(t().review_mode_review_hint).on_disabled_hover_text(why);
+                if review.clicked() && !reviewing {
+                    clicked = Some(true);
+                }
+            });
         });
         match clicked {
             Some(true) => self.switch_to_review(project, events),
@@ -578,17 +584,30 @@ impl Changes {
         }
     }
 
-    /// The review of the panel's group. The drawing reads; what was clicked is done after.
-    pub(super) fn review_ui(&mut self, ui: &mut Ui, world: &World, project: &str, events: &mut Vec<Event>) {
+    /// The list of the review of the tab's group: its branch, its merge, its commits and files. The
+    /// drawing reads; what was clicked is done after.
+    pub(super) fn review_list_ui(&mut self, ui: &mut Ui, world: &World, project: &str, events: &mut Vec<Event>) {
         let Some(r) = self.reviews.get(project) else { return };
         let own = self.sets.get(project).and_then(|s| s.root.as_deref()).is_some_and(|root| same_path(root, &r.worktree));
         let list = self.lists.get(project);
         let agent_in = |path: &str| merge::agent_busy(world, path);
         let facts = merge::Facts { summary: r.summary.as_ref(), bases: &r.bases, list, unsupported: self.merge_unsupported, running: r.merge.running(), agent_in: &agent_in };
         let block = merge::block(&facts);
+        let mut acts = Vec::new();
+        review_list(self, ui, r, own, block.as_ref(), &mut acts);
+        self.do_acts(world, project, acts, events);
+    }
+
+    /// The running merge or its outcome, and what can follow it.
+    pub(super) fn merge_state_ui(&mut self, ui: &mut Ui, world: &World, project: &str, events: &mut Vec<Event>) {
+        let Some(r) = self.reviews.get(project) else { return };
         let task = self.merge_task(world, project, r);
         let mut acts = Vec::new();
-        review_body(self, ui, r, own, &Merging { project, block: block.as_ref(), list, task: task.as_ref() }, &mut acts);
+        merge::state_ui(ui, &r.merge, project, self.lists.get(project), task.as_ref(), &mut acts);
+        self.do_acts(world, project, acts, events);
+    }
+
+    fn do_acts(&mut self, world: &World, project: &str, acts: Vec<Act>, events: &mut Vec<Event>) {
         for act in acts {
             match act {
                 Act::MergeAsk => self.ask_merge(world, project),
@@ -600,6 +619,13 @@ impl Changes {
                 Act::Event(ev) => events.push(*ev),
                 act => self.act(project, act, events),
             }
+        }
+    }
+
+    /// The diff of what is selected in the review.
+    pub(super) fn review_diff_ui(&self, ui: &mut Ui, project: &str) {
+        if let Some(r) = self.reviews.get(project) {
+            diff_ui(ui, r);
         }
     }
 
@@ -662,58 +688,43 @@ impl Changes {
     }
 }
 
-/// What the review's merge part needs.
-struct Merging<'a> {
-    project: &'a str,
-    block: Option<&'a merge::Block>,
-    list: Option<&'a WorktreeList>,
-    task: Option<&'a merge::LinkedTask>,
-}
-
 fn folder_name(path: &str) -> &str {
     path.trim_end_matches('/').rsplit('/').next().filter(|s| !s.is_empty()).unwrap_or(path)
 }
 
-fn review_body(changes: &Changes, ui: &mut Ui, r: &Review, own: bool, m: &Merging, acts: &mut Vec<Act>) {
-    let (wt_line, wt_hover) = if own { (r.worktree.clone(), r.worktree.clone()) } else { ((t().review_in_worktree)(folder_name(&r.worktree)), r.worktree.clone()) };
-    widgets::icon_label(ui, Icon::Folder, RichText::new(wt_line), theme::TEXT_DIM).on_hover_text(wt_hover);
-    header(ui, r, m.block, acts);
-    merge::block_ui(ui, m.block, acts);
-    merge::state_ui(ui, &r.merge, m.project, m.list, m.task, acts);
-    if let Some(p) = &r.problem {
-        widgets::warning(ui, t().problem(p), theme::FAILED);
-    }
-    let Some(s) = &r.summary else {
-        if r.problem.is_none() {
+fn review_list(changes: &Changes, ui: &mut Ui, r: &Review, own: bool, block: Option<&merge::Block>, acts: &mut Vec<Act>) {
+    inset(ui, |ui| {
+        let (wt_line, wt_hover) = if own { (r.worktree.clone(), r.worktree.clone()) } else { ((t().review_in_worktree)(folder_name(&r.worktree)), r.worktree.clone()) };
+        widgets::icon_label(ui, Icon::Folder, RichText::new(wt_line), theme::TEXT_DIM).on_hover_text(wt_hover);
+        header(ui, r, block, acts);
+        merge::block_ui(ui, block, acts);
+        if let Some(p) = &r.problem {
+            widgets::warning(ui, t().problem(p), theme::FAILED);
+        }
+        if r.summary.is_none() && r.problem.is_none() {
             ui.label(RichText::new(t().review_loading).color(theme::TEXT_DIM));
         }
-        return;
-    };
-    ui.separator();
-    let now = unix_now();
-    let list_h = (ui.available_height() * 0.5).max(120.0);
-    let branch = s.branch.as_deref().unwrap_or(t().detached_head);
-    ScrollArea::vertical().id_salt("review-list").max_height(list_h).auto_shrink([false, true]).show(ui, |ui| {
-        match s.state {
-            ReviewState::UpToDate => {
-                ui.label(RichText::new((t().review_nothing)(branch, &s.base)).color(theme::TEXT_DIM));
-            }
-            ReviewState::Unrelated => {
-                ui.label(RichText::new((t().review_unrelated)(&s.base)).color(DEL));
-            }
-            ReviewState::Ahead => {
-                commits_ui(changes, ui, r, s, now, acts);
-                ui.add_space(6.0);
-                files_ui(changes, ui, r, now, acts);
-            }
-        }
-        if s.dirty() {
-            ui.add_space(6.0);
-            uncommitted_ui(changes, ui, r, s, now, own, acts);
-        }
     });
-    ui.separator();
-    diff_ui(ui, r);
+    let Some(s) = &r.summary else { return };
+    // From here, rows: next to each other.
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let now = unix_now();
+    let branch = s.branch.as_deref().unwrap_or(t().detached_head);
+    match s.state {
+        ReviewState::UpToDate => note(ui, &(t().review_nothing)(branch, &s.base)),
+        ReviewState::Unrelated => {
+            inset(ui, |ui| ui.label(RichText::new((t().review_unrelated)(&s.base)).color(DEL)));
+        }
+        ReviewState::Ahead => {
+            commits_ui(changes, ui, r, s, now, acts);
+            ui.add_space(6.0);
+            files_ui(changes, ui, r, now, acts);
+        }
+    }
+    if s.dirty() {
+        ui.add_space(6.0);
+        uncommitted_ui(changes, ui, r, s, now, own, acts);
+    }
 }
 
 fn header(ui: &mut Ui, r: &Review, block: Option<&merge::Block>, acts: &mut Vec<Act>) {
@@ -767,7 +778,7 @@ fn header(ui: &mut Ui, r: &Review, block: Option<&merge::Block>, acts: &mut Vec<
 fn commits_ui(changes: &Changes, ui: &mut Ui, r: &Review, s: &ReviewSummary, now: u64, acts: &mut Vec<Act>) {
     let total = s.commits.len() as u32 + s.more_commits;
     let all = r.selection == Selection::All;
-    if ui.selectable_label(all, RichText::new((t().review_all_commits)(total)).family(fonts::strong())).clicked() && !all {
+    if widgets::segment(ui, all, true, &(t().review_all_commits)(total)).clicked() && !all {
         acts.push(Act::All);
     }
     for c in &s.commits {
@@ -786,7 +797,7 @@ fn commits_ui(changes: &Changes, ui: &mut Ui, r: &Review, s: &ReviewSummary, now
         }
     }
     if s.more_commits > 0 {
-        ui.label(RichText::new((t().review_more_commits)(s.more_commits)).small().color(theme::TEXT_DIM));
+        note(ui, &(t().review_more_commits)(s.more_commits));
     }
 }
 
@@ -800,11 +811,11 @@ fn files_ui(changes: &Changes, ui: &mut Ui, r: &Review, now: u64, acts: &mut Vec
         _ => None,
     };
     if let Some(c) = r.commit_files.as_ref().filter(|_| commit.is_some()).and_then(|c| c.problem.as_ref()) {
-        ui.label(RichText::new(t().problem(c)).color(DEL));
+        inset(ui, |ui| ui.label(RichText::new(t().problem(c)).color(DEL)));
         return;
     }
     let Some(files) = r.shown_files() else {
-        ui.label(RichText::new(t().review_loading).color(theme::TEXT_DIM));
+        note(ui, t().review_loading);
         return;
     };
     files_list(changes, ui, r, files, commit, now, acts);
@@ -812,15 +823,11 @@ fn files_ui(changes: &Changes, ui: &mut Ui, r: &Review, now: u64, acts: &mut Vec
 
 fn files_list(changes: &Changes, ui: &mut Ui, r: &Review, files: &ReviewFiles, commit: Option<&CommitInfo>, now: u64, acts: &mut Vec<Act>) {
     let (n, a, d) = totals(files);
-    ui.horizontal(|ui| {
-        let title = match commit {
-            Some(c) => (t().review_commit_files)(&c.sha[..c.sha.len().min(7)], n),
-            None => (t().review_files)(n),
-        };
-        ui.label(RichText::new(title).small().family(fonts::strong()).color(theme::TEXT_DIM));
-        ui.label(RichText::new(format!("+{a}")).small().color(ADD));
-        ui.label(RichText::new(format!("−{d}")).small().color(DEL));
-    });
+    let title = match commit {
+        Some(c) => (t().review_commit_files)(&c.sha[..c.sha.len().min(7)], n),
+        None => (t().review_files)(n),
+    };
+    title_row(ui, &title, None, Some((a, d)));
     let shown = r.shown_file().map(|f| f.path.as_str());
     // The diff shown, lost with the agent: a click on its file asks it again.
     let lost = r.diff.as_ref().is_some_and(|d| d.id == 0);
@@ -831,7 +838,7 @@ fn files_list(changes: &Changes, ui: &mut Ui, r: &Review, files: &ReviewFiles, c
         }
     }
     if files.more > 0 {
-        ui.label(RichText::new((t().review_more_files)(files.more)).small().color(theme::TEXT_DIM));
+        note(ui, &(t().review_more_files)(files.more));
     }
 }
 
@@ -853,18 +860,32 @@ fn uncommitted_ui(changes: &Changes, ui: &mut Ui, r: &Review, s: &ReviewSummary,
 }
 
 fn diff_ui(ui: &mut Ui, r: &Review) {
+    let summary = |sha: &str| r.summary.as_ref().and_then(|s| s.commits.iter().find(|c| c.sha == sha)).map(|c| c.summary.clone());
+    let head = r.diff.as_ref().map(|d| {
+        let commit = match &d.ask.scope {
+            ReviewScope::Commit { sha } => Some(sha.as_str()),
+            _ => None,
+        };
+        match &d.ask.path {
+            Some(path) => {
+                let detail = match (&d.ask.scope, commit) {
+                    (_, Some(sha)) => commit_name(sha),
+                    (ReviewScope::Uncommitted, _) => t().uncommitted.to_string(),
+                    _ => String::new(),
+                };
+                let lines = r.shown_file().filter(|f| &f.path == path).and_then(file_lines);
+                Head { path: Some(path.clone()), name: path.clone(), detail, lines }
+            }
+            None => Head { path: None, name: commit.map(commit_name).unwrap_or_default(), detail: commit.and_then(summary).unwrap_or_default(), lines: None },
+        }
+    });
+    head_ui(ui, head.as_ref(), &[]);
     let Some(d) = &r.diff else {
         if r.state() == Some(ReviewState::Ahead) {
             ui.label(RichText::new(t().pick_a_file).color(theme::TEXT_DIM));
         }
         return;
     };
-    let title = match (&d.ask.path, &d.ask.scope) {
-        (Some(p), _) => p.clone(),
-        (None, ReviewScope::Commit { sha }) => format!("commit {}", &sha[..sha.len().min(7)]),
-        (None, _) => String::new(),
-    };
-    ui.label(RichText::new(title).family(fonts::strong()).color(theme::TEXT));
     let Some(lines) = &d.lines else {
         ui.label(RichText::new(t().loading_diff).color(theme::TEXT_DIM));
         return;

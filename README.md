@@ -209,9 +209,13 @@ coding agent hooks), `tcanvas-agent hooks [bash|zsh]` (print the hooks without i
 | Click the minimap | Go there |
 | Project name in the header: **double-click** · right-click, or the **...** button | **rename in place** (Enter or a click elsewhere confirms, Esc cancels) · menu: new terminal here, new worktree (git folders), rename, linked folder, color, **close the project** and all its terminals, after confirmation (lists the running commands) |
 | Folder in the header | **Link a folder**: a picker that browses WSL (breadcrumb, home and parent folder, recent folders, filter, git marker, editable path), opened on the folder of one of the group's terminals; **Unlink** removes it |
-| **Changes (n)** (under the header, linked group open) | Panel of changed files, recent commits and their diffs, live |
+| **Changes n** · **Tasks n**, at the bottom | Open the panel above the status bar on the changed files, the recent commits and their diffs, live · on the project's tasks (`Ctrl+Shift+T`). One at a time; click again, or **Close**, to close it |
+| The panel's top edge: drag it · **double-click** it | Resize it (kept after a restart) · back to the default size. **Enlarge** gives it most of the room. It always leaves some to the canvas |
 | Changes panel: drag the line between the list and the diff · **double-click** it | Resize them · back to the default size (kept after a restart) |
 | **Wrap** in the Changes panel | Continue long diff lines on the next row instead of scrolling sideways |
+| Magnifier at the bottom | The text filter (`Ctrl+Shift+F`) |
+| *n* **waiting**, *n* **idle**... at the bottom · Ctrl+click | Show only the terminals in that status · add it to the filter |
+| **Fit** at the bottom | Frame the whole open project, or the filter's matches (`Ctrl+Shift+0`) |
 | A project in the rail | **Open that project alone**, framed and centered in one click (again: frame it again); the other projects are hidden. Amber disc: something waits for you there, green disc: something runs, bell: a long command finished and you have not looked at it yet, pencil: files are being written there |
 | Drag a project in the rail · right-click | Move it (and its `Ctrl+Shift+1`…`9`) · the group's menu, and **sort** them all by name |
 | A terminal under the open project in the rail | Go to it |
@@ -223,7 +227,6 @@ coding agent hooks), `tcanvas-agent hooks [bash|zsh]` (print the hooks without i
 | **review** on a task of "Your turn" · right-click the row | Review its branch · menu: its terminal, its review |
 | **Next** · **Hide** / **Show** next to "Your turn" | Go to the next row (`Ctrl+Shift+J`) · hide or show the list (`Ctrl+Shift+Q`, kept after a restart) |
 | *n* **tasks ready to start** in "Your turn" | List them one by one, or only their number again |
-| **Tasks (n)** under the header (linked group open) | The group's task panel (`Ctrl+Shift+T`) |
 
 Global shortcuts (they work even when a terminal has the keyboard):
 
@@ -233,7 +236,7 @@ Global shortcuts (they work even when a terminal has the keyboard):
 | `Ctrl+Shift+P` | "Go to" palette: terminals **and projects** from every space (opens the right project) |
 | `Ctrl+Shift+N` | New terminal |
 | `Ctrl+Shift+W` | Close the focused terminal (confirmation: Enter closes, Esc cancels) |
-| `Ctrl+Shift+F` | Filter (Enter: frame the matches) |
+| `Ctrl+Shift+F` | Filter (Enter: frame the matches, Esc: back to the terminal) |
 | `Ctrl+Shift+0` | Frame the whole open project (or the filter's matches) |
 | `Ctrl+Shift+T` | Open or close the Tasks panel |
 | `Ctrl+Shift+Q` | Show or hide the "Your turn" list, in the rail (expanded if it was collapsed) |
@@ -255,9 +258,15 @@ any project, goes to a project named **Recovered terminals**.
 **Mouse wheel**: it scrolls whatever is under the pointer (terminal, even without the keyboard,
 panel, list, menu, window) and only pans the view over empty canvas.
 
-**Filter**: the status chips count the terminals of the open space. A click keeps only that status
-and frames the view on its terminals (Ctrl+click: combine); click again, or **Clear filter**, to remove
-the filter and return to the previous view. Other terminals are dimmed, never hidden.
+**Status bar**: on the left, what opens the Changes and the Tasks, and the text filter; on the right,
+one chip per status some terminal of the open space has, with its count, then **Fit**. When something is
+wrong with tcanvas itself it says so at the right end, with the button that fixes it: the hooks are
+missing (**Install**), the agent is missing (**Retry**), tmux is missing, the layout could not be saved.
+In a narrow window the texts shrink to their icons and the problems gather behind one button.
+
+**Filter**: a click on a status chip keeps only that status and frames the view on its terminals
+(Ctrl+click: combine); click again, or **Clear filter**, to remove the filter and return to the previous
+view. Other terminals are dimmed, never hidden.
 
 **Links**: a link goes both ways, and the header lists the whole chain: with A linked
 to B and B to C, A offers both B and C. C then depends on the link with B; give A its own link to
@@ -382,7 +391,7 @@ created, without it.
 
 ![The Tasks panel of a project: tasks by status, priorities, a task waiting for another, ready ones, notes](docs/screenshots/tasks.png)
 
-**Tasks** under the header (`Ctrl+Shift+T`) opens the task list of the open group's project: a
+**Tasks** at the bottom (`Ctrl+Shift+T`) opens the task list of the open group's project: a
 title, a Markdown description, a priority, notes (yours or an agent's) and the tasks it waits for,
 sorted by status: inbox, to do, active, review, done, canceled. A task whose dependencies are all
 done is marked **ready**. Type a title in the panel to add a task to the inbox.
@@ -485,7 +494,7 @@ crates/agent      features/{serve, tmux, status, timing, hooks, agent_hooks, kil
                             tasks, task_cli, task_skill}
 crates/app        shell/ (world, event bus, i18n, agent launch, theme, fonts, widgets, version)
                   features/{canvas, terminal_card, projects, spaces, changes, wires, worktrees,
-                            tasks, queue, filters, jump, shortcuts, notifications, agent_link,
+                            tasks, drawer, queue, filters, jump, shortcuts, notifications, agent_link,
                             persistence, updates}
 ```
 

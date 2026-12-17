@@ -2,14 +2,16 @@
 
 use std::sync::Arc;
 
+use egui::scroll_area::{ScrollBarVisibility, ScrollSource};
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{
     Align2, Atom, AtomExt as _, Button, Color32, CornerRadius, FontId, Frame, Galley, Id, Key, Margin, Modal, Modifiers, Painter, Popup, PopupCloseBehavior, Pos2, Rect, RectAlign, Response, RichText,
-    Sense, Stroke, StrokeKind, Ui, Vec2, WidgetAtom, WidgetInfo, pos2, vec2,
+    ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetAtom, WidgetInfo, pos2, vec2,
 };
 
 use protocol::{Priority, TermStatus};
 
+use crate::shell::event::Event;
 use crate::shell::i18n::t;
 use crate::shell::icons::{self, Icon};
 use crate::shell::{fonts, theme};
@@ -115,13 +117,6 @@ pub fn project_atom(color: [u8; 3]) -> Atom<'static> {
     Atom::paint(Vec2::splat(PROJECT_MARK), move |ui, args| project_mark(ui.painter(), args.rect.center(), theme::rgb(color)))
 }
 
-/// A button that opens or closes a panel: an icon and a text, on a lighter background while open.
-pub fn toggle(ui: &mut Ui, on: bool, icon: Icon, text: RichText) -> Response {
-    let color = if on { theme::TEXT } else { theme::TEXT_DIM };
-    let fill = if on { theme::SURFACE_HI } else { Color32::TRANSPARENT };
-    ui.add(Button::selectable(on, (icons::atom(icon, ICON, Some(color)), text.color(color))).fill(fill))
-}
-
 /// The main action of a place: filled with the accent color.
 pub fn primary<'a>(icon: Option<Icon>, text: &str) -> Button<'a> {
     let text = RichText::new(text).family(fonts::strong()).color(theme::ON_ACCENT);
@@ -135,6 +130,145 @@ pub fn primary<'a>(icon: Option<Icon>, text: &str) -> Button<'a> {
 /// A caution or a refusal, with its sign.
 pub fn warning(ui: &mut Ui, text: impl Into<RichText>, color: Color32) -> Response {
     icon_label(ui, Icon::Warning, text.into(), color)
+}
+
+/// Height of the buttons of the status bar.
+pub const BAR_H: f32 = 30.0;
+
+/// What a button of the status bar shows before its text.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Mark {
+    Icon(Icon),
+    Status(TermStatus),
+    /// Something is wrong.
+    Warning,
+}
+
+/// A button of the status bar: a mark, then a text (none: the mark alone, in a square), without a
+/// background until it is hovered or `on`.
+pub struct BarButton<'a> {
+    pub mark: Option<Mark>,
+    pub text: &'a str,
+    pub strong: bool,
+    pub on: bool,
+    /// A dimmed text and icon, until `on`.
+    pub dim: bool,
+}
+
+impl BarButton<'_> {
+    const PAD: f32 = 11.0;
+    const GAP: f32 = 7.0;
+
+    fn font(&self) -> FontId {
+        if self.strong { FontId::new(14.0, fonts::strong()) } else { FontId::proportional(14.0) }
+    }
+
+    fn mark_width(&self) -> f32 {
+        match self.mark {
+            Some(Mark::Icon(_) | Mark::Warning) => MENU_ICON,
+            Some(Mark::Status(_)) => STATUS_MARK,
+            None => 0.0,
+        }
+    }
+
+    pub fn width(&self, ui: &Ui) -> f32 {
+        if self.text.is_empty() {
+            return CONTROL_H;
+        }
+        let gap = if self.mark.is_some() { Self::GAP } else { 0.0 };
+        (2.0 * Self::PAD + self.mark_width() + gap + text_width(ui, self.text, &self.font())).ceil()
+    }
+
+    /// Draws it in `rect`. `name`: what assistive tools read. Its id is its own, wherever it moves.
+    pub fn show(&self, ui: &Ui, id: Id, rect: Rect, name: &str) -> Response {
+        let resp = ui.interact(rect, id, Sense::click());
+        resp.widget_info(|| WidgetInfo::selected(egui::Role::Button, resp.enabled(), self.on, name));
+        row_background(ui, &resp, rect, self.on || Popup::is_id_open(ui.ctx(), Popup::default_response_id(&resp)));
+        let color = if self.dim && !self.on { theme::TEXT_DIM } else { theme::TEXT };
+        let y = rect.center().y;
+        let mut x = if self.text.is_empty() { rect.center().x - self.mark_width() / 2.0 } else { rect.min.x + Self::PAD };
+        match self.mark {
+            Some(Mark::Icon(icon)) => icon_at(ui, x, y, MENU_ICON, icon, color),
+            Some(Mark::Warning) => icon_at(ui, x, y, MENU_ICON, Icon::Warning, theme::FAILED),
+            Some(Mark::Status(status)) => status_mark(ui.painter(), pos2(x + STATUS_MARK / 2.0, y), STATUS_MARK, Some(status)),
+            None => {}
+        }
+        if self.mark.is_some() {
+            x += self.mark_width() + Self::GAP;
+        }
+        text_at(ui, x, y, line(ui, self.text, self.font(), color, f32::INFINITY));
+        resp
+    }
+}
+
+/// A row that scrolls sideways with the mouse wheel when it does not fit.
+pub fn scrolling_row(ui: &mut Ui, salt: &str, add: impl FnOnce(&mut Ui)) {
+    // The vertical wheel scrolls the row: no Shift needed.
+    let row = ScrollArea::horizontal().id_salt(salt).scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden).scroll_source(ScrollSource::MOUSE_WHEEL);
+    ui.scope(|ui| {
+        ui.style_mut().always_scroll_the_only_direction = true;
+        row.show(ui, add);
+    });
+}
+
+/// The border of a field of a bar or a panel while it does not have the keyboard.
+pub fn field_border(ui: &Ui, field: &Response) {
+    if !field.has_focus() && !field.hovered() {
+        ui.painter().rect_stroke(field.rect, CornerRadius::same(theme::RADIUS), Stroke::new(1.0, theme::LINE), StrokeKind::Inside);
+    }
+}
+
+/// A field outside any window takes the keyboard from the terminal that has it; Escape in the field
+/// gives it back. Call right after drawing the field (and giving it the focus, if so).
+pub fn borrow_keyboard(ui: &Ui, field: &Response, events: &mut Vec<Event>) {
+    if field.gained_focus() {
+        events.push(Event::BorrowKeyboard);
+    } else if field.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
+        events.push(Event::ReturnKeyboard);
+    }
+}
+
+/// Something wrong with the app itself, said in the status bar.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Notice {
+    pub text: String,
+    /// The details and the way out.
+    pub hint: String,
+    pub color: Color32,
+    pub action: Option<NoticeAction>,
+}
+
+/// The button of a notice.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NoticeAction {
+    pub label: &'static str,
+    pub enabled: bool,
+    pub kind: NoticeKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoticeKind {
+    InstallHooks,
+    RetryAgent,
+}
+
+/// A choice among a few next to each other, or an option on or off: on a lighter background when
+/// `on`.
+pub fn segment(ui: &mut Ui, on: bool, enabled: bool, text: &str) -> Response {
+    let color = if on { theme::TEXT } else { theme::TEXT_DIM };
+    let fill = if on { theme::SURFACE_HI } else { Color32::TRANSPARENT };
+    ui.scope(|ui| {
+        ui.spacing_mut().button_padding = vec2(10.0, 4.0);
+        ui.add_enabled(enabled, Button::selectable(on, strong(text, 13.0).color(color)).fill(fill).min_size(vec2(0.0, SEGMENT_H)))
+    })
+    .inner
+}
+
+/// Height of a `segment`.
+const SEGMENT_H: f32 = 28.0;
+
+pub fn segment_width(ui: &Ui, text: &str) -> f32 {
+    text_width(ui, text, &FontId::new(13.0, fonts::strong())) + 20.0
 }
 
 /// Height of the header's buttons and of the rows of their menus.

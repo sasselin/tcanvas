@@ -50,7 +50,7 @@ const TITLE_CHARS: usize = 70;
 const DETAIL_CHARS: usize = 120;
 
 /// What choosing a row does: a card row flies to its card (its space opened first, its alert
-/// acknowledged once looked at); a task row shows the task in its group's Tasks panel.
+/// acknowledged once looked at); a task row shows the task in its group's Tasks tab.
 pub fn go_to(entry: &QueueEntry) -> Option<Event> {
     match (&entry.key, &entry.task, &entry.card) {
         (QueueKey::Task { .. }, Some(task), _) => Some(Event::ShowTask { project: task.project.clone(), task: task.id.clone() }),
@@ -59,7 +59,7 @@ pub fn go_to(entry: &QueueEntry) -> Option<Event> {
     }
 }
 
-/// A review row's "Review" action: its task's worktree, in the Changes panel (`None` for other
+/// A review row's "Review" action: its task's worktree, in the Changes tab (`None` for other
 /// rows, or a task without a worktree).
 pub fn review_of(world: &World, entry: &QueueEntry) -> Option<Event> {
     let task = entry.task.as_ref().filter(|_| entry.kind == QueueKind::Review)?;

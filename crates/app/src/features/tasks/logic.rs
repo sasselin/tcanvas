@@ -1,4 +1,4 @@
-//! What the Tasks panel shows and asks, as pure functions: grouping by status, the manual order,
+//! What the Tasks tab shows and asks, as pure functions: grouping by status, the manual order,
 //! what holds a task up, and the changes its buttons send. No UI.
 
 use protocol::{Task, TaskOp, TaskStatus, blocked_by};
@@ -17,7 +17,7 @@ pub fn sections(tasks: &[Task]) -> Vec<(TaskStatus, Vec<&Task>)> {
     DISPLAY.iter().map(|s| (*s, live(tasks).filter(|t| t.status == *s).collect::<Vec<_>>())).filter(|(_, v)| !v.is_empty()).collect()
 }
 
-/// Live tasks not done nor canceled: the count on the toolbar button.
+/// Live tasks not done nor canceled: the count on the tab's button.
 pub fn open_count(tasks: &[Task]) -> usize {
     live(tasks).filter(|t| !t.status.finished()).count()
 }

@@ -2,7 +2,7 @@
 //! each one. The agent lists them (`AgentEvent::Worktrees`, for every watched folder); this slice
 //! keeps the lists, tells which worktree each card's folder is in (`World::card_worktrees`, read
 //! by the card's branch badge) and draws the header's branch button, whose menu (`menu`) lists
-//! them. Clicking a worktree there shows its changes in the changes panel (`Event::ViewWorktree`).
+//! them. Clicking a worktree there shows its changes in the changes tab (`Event::ViewWorktree`).
 //! The menu opens the cleanup window (`cleanup`), the only place that asks the agent to delete
 //! anything, always after a confirmation. The window follows the shown group (`World::space`):
 //! showing another one closes it. The new-worktree dialog (`create`) is also opened from the
@@ -51,8 +51,8 @@ fn same_path(a: &str, b: &str) -> bool {
     a.trim_end_matches('/') == b.trim_end_matches('/')
 }
 
-/// What clicking a worktree in the branch menu shows in the changes panel: `None` for the
-/// worktree holding the group's folder (the panel's default), its folder otherwise.
+/// What clicking a worktree in the branch menu shows in the changes tab: `None` for the
+/// worktree holding the group's folder (the tab's default), its folder otherwise.
 pub fn view_of(wt: &Worktree, list: &WorktreeList, group_cwd: Option<&str>) -> Option<String> {
     let home = group_cwd.and_then(|cwd| worktree_of(cwd, &list.worktrees));
     (home.map(|h| &h.path) != Some(&wt.path)).then(|| wt.path.clone())
@@ -349,7 +349,7 @@ impl Worktrees {
                 if let Some(window) = self.cleanup.as_mut() {
                     window.handle(ev);
                 }
-                // The worktree shown in the changes panel is gone: back to the group's folder.
+                // The worktree shown in the changes tab is gone: back to the group's folder.
                 if let Some(viewed) = world.viewed_worktrees.get(&list.key)
                     && !list.worktrees.iter().any(|w| !w.bare && same_path(&w.path, viewed))
                 {

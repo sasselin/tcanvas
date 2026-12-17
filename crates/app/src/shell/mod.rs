@@ -14,12 +14,14 @@ pub mod world;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 
-use egui::{Align, CentralPanel, Frame, Id, Layout, Panel, Popup, Ui};
+use egui::{CentralPanel, Frame, Popup, Ui};
 
 use crate::features::agent_link::{AgentLink, AgentMode};
 use crate::features::canvas::Canvas;
 use crate::features::changes::Changes;
-use crate::features::filters::{self, Filters};
+use crate::features::drawer::status_bar::{self, Wanted, Widths};
+use crate::features::drawer::{Drawer, Tab};
+use crate::features::filters::Filters;
 use crate::features::jump::Jump;
 use crate::features::notifications::Notifications;
 use crate::features::persistence::{self, Persistence};
@@ -35,12 +37,7 @@ use crate::features::wires::{self, Wires};
 use crate::features::worktrees::Worktrees;
 use crate::features::worktrees::menu::ButtonWidths;
 use event::Event;
-use i18n::t;
 use world::{Card, Project, World};
-
-/// Height of the row under the header, and the least room of its filters next to the rest.
-const TOOLBAR_H: f32 = 34.0;
-const FILTERS_MIN_W: f32 = 220.0;
 
 pub struct Config {
     pub launcher: Launcher,
@@ -68,6 +65,7 @@ pub struct App {
     spaces: Spaces,
     wires: Wires,
     pub filters: Filters,
+    drawer: Drawer,
     jump: Jump,
     pub queue: Queue,
     shortcuts_help: Shortcuts,
@@ -101,6 +99,7 @@ impl App {
             spaces: Spaces::default(),
             wires: Wires::default(),
             filters: Filters::default(),
+            drawer: Drawer::default(),
             jump: Jump::default(),
             queue: Queue::default(),
             shortcuts_help: Shortcuts::default(),
@@ -113,7 +112,7 @@ impl App {
         }
     }
 
-    /// Canvas area on screen (below the header and its second row, right of the rail).
+    /// Canvas area on screen (between the header and the drawer or the status bar, right of the rail).
     pub fn viewport(&self) -> egui::Rect {
         self.canvas.viewport()
     }
@@ -137,6 +136,11 @@ impl App {
     /// Commands addressed to the agent while it is disabled (tests).
     pub fn agent_sent(&self) -> &[protocol::AgentCmd] {
         self.agent.sent()
+    }
+
+    /// Puts the app in the state of an agent that could not start (tests).
+    pub fn agent_failed(&mut self, why: &str) {
+        self.agent.failed(why);
     }
 
     pub fn agent_state(&self) -> &crate::features::agent_link::LinkState {
@@ -183,6 +187,13 @@ impl App {
         }
     }
 
+    /// Escape, when neither a terminal nor anything else has the keyboard (after a click in the
+    /// drawer, say): it goes back to the terminal it was borrowed from.
+    fn gives_keyboard_back(&self, pending: &[egui::Event], typing_elsewhere: bool) -> bool {
+        let escape = pending.iter().any(|ev| matches!(ev, egui::Event::Key { key: egui::Key::Escape, pressed: true, .. }));
+        escape && !typing_elsewhere && self.world.focused.is_none() && self.world.keyboard_owner.is_some()
+    }
+
     fn run_shortcuts(&mut self, ctx: &egui::Context, events: &mut Vec<Event>) {
         for s in std::mem::take(&mut self.shortcuts) {
             // The link list and the menus keep the keyboard while they are open: they give way.
@@ -198,10 +209,7 @@ impl App {
                 Shortcut::Queue => events.push(Event::ToggleQueue),
                 Shortcut::QueueNext => events.extend(self.queue.next(&self.world)),
                 Shortcut::NewCard => events.push(Event::NewCard { at: None, project: None, command: None, setup: None, cwd: None }),
-                Shortcut::Search => {
-                    events.push(Event::Unfocus);
-                    ctx.memory_mut(|m| m.request_focus(Id::unique(filters::SEARCH_ID)));
-                }
+                Shortcut::Search => self.filters.open_search(ctx, events),
                 Shortcut::FitAll => {
                     if let Some(r) = self.filters.fit_target(&self.world) {
                         events.push(Event::FitRect(r));
@@ -229,11 +237,15 @@ impl App {
         let typing = self.typing_elsewhere(&ctx);
         let mut pending = ctx.input_mut(|i| std::mem::take(&mut i.events));
         self.route_input(&mut pending, typing);
+        let give_back = self.gives_keyboard_back(&pending, typing);
         ctx.input_mut(|i| i.events = pending);
 
         self.world.window_focused = ctx.input(|i| i.focused);
         let mut events = Vec::new();
         self.run_shortcuts(&ctx, &mut events);
+        if give_back {
+            events.push(Event::ReturnKeyboard);
+        }
         self.agent.poll(&mut events);
         self.cards.poll(&mut self.world, &mut events);
         self.changes.poll(&mut self.world, &mut events);
@@ -248,9 +260,14 @@ impl App {
         self.rail_ui(ui, &mut events);
 
         self.header_ui(ui, &mut events);
-        self.toolbar_ui(ui, &mut events);
-        self.changes.panel_ui(ui, &self.world, &mut events);
-        self.tasks.panel_ui(ui, &self.world, &mut events);
+        // From the bottom up: the status bar, then the drawer.
+        self.status_ui(ui, &mut events);
+        let (changes, tasks, world) = (&mut self.changes, &mut self.tasks, &self.world);
+        let focus_quick_add = tasks.take_focus_request();
+        self.drawer.ui(ui, world, &mut events, |ui, tab, events| match tab {
+            Tab::Changes => changes.body_ui(ui, world, events),
+            Tab::Tasks => tasks.body_ui(ui, world, focus_quick_add, events),
+        });
 
         CentralPanel::default().frame(Frame::NONE).show(ui, |ui| {
             self.world.refit_projects();
@@ -355,50 +372,48 @@ impl App {
         });
     }
 
-    /// The row under the header: search and filters, then the panels' buttons and what the agent,
-    /// its hooks and the layout have to say. Until the status bar (issue #75) takes them.
-    fn toolbar_ui(&mut self, ui: &mut Ui, events: &mut Vec<Event>) {
-        let Self { world, filters, agent, changes, tasks, persistence, .. } = self;
+    /// The status bar (the order is set here, each slice draws its part in the room
+    /// `status_bar::fit` gives it): the drawer's tabs and the search on the left; the filter's clear
+    /// button, the status chips, "Fit" and what is wrong on the right.
+    fn status_ui(&mut self, ui: &mut Ui, events: &mut Vec<Event>) {
+        let Self { world, filters, drawer, agent, changes, tasks, persistence, .. } = self;
         let world: &World = world;
-        let layout_error = persistence.last_error.as_deref();
-        let layout_warning = |ui: &mut Ui| {
-            if let Some(err) = layout_error {
-                widgets::warning(ui, t().layout_warning, theme::FAILED).on_hover_text(err);
-            }
-        };
-        Panel::top("toolbar").resizable(false).exact_size(TOOLBAR_H).show(ui, |ui| {
-            let id = Id::unique("toolbar-states");
-            let states: f32 = ui.data(|d| d.get_temp(id)).unwrap_or_default();
-            let room = ui.available_width();
-            let used = ui.horizontal_centered(|ui| {
-                if room - states >= FILTERS_MIN_W {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        agent.status_ui(ui);
-                        changes.toolbar_ui(ui, world, events);
-                        tasks.toolbar_ui(ui, world, events);
-                        layout_warning(ui);
-                        let left = ui.available_width();
-                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| filters.ui(ui, world, events));
-                        room - left
-                    })
-                    .inner
-                } else {
-                    // No room for both: one row that scrolls, so nothing is pushed out of the window.
-                    let mut used = 0.0;
-                    filters::scrolling_row(ui, |ui| {
-                        let start = ui.cursor().min.x;
-                        tasks.toolbar_ui(ui, world, events);
-                        changes.toolbar_ui(ui, world, events);
-                        layout_warning(ui);
-                        agent.status_ui(ui);
-                        used = ui.cursor().min.x - start;
-                        filters.row_ui(ui, world, events);
-                    });
-                    used
-                }
-            });
-            ui.data_mut(|d| d.insert_temp(id, used.inner));
+        let mut problems = agent.notices();
+        problems.extend(persistence.notice());
+        let tabs = [changes.tab_label(world), tasks.tab_label(world)];
+        let widths = |(full, short): (f32, f32)| Widths { full, short };
+        let clicked = status_bar::panel().show(ui, |ui| {
+            let area = ui.max_rect().shrink2(egui::vec2(status_bar::SIDE, 0.0));
+            let hold = filters.chips_aimed_at(ui.ctx());
+            let chips = filters.chips_width(ui, world, hold);
+            let parts = Wanted {
+                tabs: drawer.tabs_widths(ui, world, &tabs),
+                controls: drawer.controls_widths(ui, world),
+                filter: widths(filters.search_widths()),
+                clear: widths(filters.clear_widths(ui, world)),
+                chips,
+                fit: widths(filters.fit_widths(ui)),
+                problems: Widths::default(),
+            };
+            let now = drawer.settle(area.width(), hold, problems, |problems| Wanted { problems: status_bar::problems_widths(ui, problems), ..parts });
+            let wanted = Wanted { problems: status_bar::problems_widths(ui, &now.problems), ..parts };
+            status_bar::scrolling(ui, area, now.fit.needed(&wanted), |ui, area| {
+                let mut x = area.min.x;
+                drawer.bar_ui(ui, world, area, &mut x, &tabs, &now.fit, events);
+                let rect = status_bar::place(area, &mut x, wanted.filter.get(now.fit.filter));
+                filters.search_ui(ui, world, rect, events);
+
+                let spots = status_bar::right_spots(area, &wanted, &now.fit);
+                filters.clear_ui(ui, world, spots.clear, now.fit.clear, events);
+                filters.chips_ui(ui, world, spots.chips, events);
+                filters.fit_ui(ui, world, spots.fit, now.fit.fit, events);
+                status_bar::problems_ui(ui, area, spots.problems, &now.problems, now.fit.problems)
+            })
         });
+        if let Some(kind) = clicked.inner {
+            agent.act(kind);
+        }
+        self.world.filter_typing = self.filters.typing();
     }
 
     /// Dispatches events to all slices, including the ones they emit in return.
@@ -418,6 +433,8 @@ impl App {
             // to a hidden terminal opens its space first.
             self.spaces.handle(&ev, w, &mut out);
             self.projects.handle(&ev, w, &mut out);
+            // Before what its tabs show: they follow whether they are open.
+            self.drawer.handle(&ev, w, &mut out);
             self.changes.handle(&ev, w, &mut out);
             self.tasks.handle(&ev, w, &mut out);
             self.worktrees.handle(&ev, w, &mut out);

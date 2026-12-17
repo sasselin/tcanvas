@@ -110,7 +110,7 @@ impl Drop for Cleanup {
 /// setup command or not, creates; returns the new worktree's folder once its card runs.
 fn create(h: &mut Harness<'_, App>, repo: &str, branch: &str, tick: bool) -> String {
     h.state_mut().dispatch(vec![Event::NewWorktree("shop".into())]);
-    wait(h, "the dialog", 10, |h| h.state().worktrees.create_open() && h.get_all_by_role(Role::TextInput).count() >= 2);
+    wait(h, "the dialog", 10, |h| h.state().worktrees.create_open() && h.query_all_by_role(Role::TextInput).count() >= 2);
     h.event(egui::Event::PointerGone);
     let inputs = h.get_all_by_role(Role::TextInput).collect::<Vec<_>>();
     let field = &inputs[inputs.len() - 2];

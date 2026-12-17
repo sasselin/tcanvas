@@ -1178,10 +1178,19 @@ impl TerminalCards {
                 if let Some(card) = world.card_mut(id) {
                     card.attention = false;
                     world.focused = Some(id.clone());
+                    world.keyboard_owner = None;
                     world.raise(id);
                 }
             }
-            Event::Unfocus => world.focused = None,
+            Event::Unfocus => (world.focused, world.keyboard_owner) = (None, None),
+            Event::BorrowKeyboard => {
+                // Borrowed again meanwhile: it still goes back to the first one.
+                world.keyboard_owner = world.focused.take().or(world.keyboard_owner.take());
+            }
+            Event::ReturnKeyboard => {
+                let owner = world.keyboard_owner.take().filter(|id| world.focused.is_none() && world.card(id).is_some_and(|c| world.shows_card(c)));
+                out.extend(owner.map(Event::FocusCard));
+            }
             Event::RenameCard(id, name) => {
                 if let Some(card) = world.card_mut(id) {
                     card.name = name.clone();

@@ -1,9 +1,10 @@
 //! Changes: modified files in the folder linked to the open group, and their diffs, live.
 //! The agent does the work (git in WSL); this slice keeps the list of watched folders
-//! up to date, shows the side panel and requests diffs. A worktree of the group's repository
-//! picked in the branch menu (`World::viewed_worktrees`) is watched too, under its own key
-//! (`view_key`), and the panel shows it instead of the group's folder. The panel has a second mode, the
-//! review of a worktree's whole branch against its base (`review`).
+//! up to date, draws the drawer's "Changes" tab (the list on the left, the diff on the right) and
+//! requests diffs. A worktree of the group's repository picked in the branch menu
+//! (`World::viewed_worktrees`) is watched too, under its own key (`view_key`), and the tab shows it
+//! instead of the group's folder. The tab has a second mode, the review of a worktree's whole branch
+//! against its base (`review`).
 
 pub mod diff;
 pub mod merge;
@@ -11,9 +12,10 @@ pub mod review;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use egui::{Align, Align2, Color32, CornerRadius, FontId, Layout, Panel, RichText, ScrollArea, Sense, Ui, vec2};
+use egui::{Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Frame, Id, Layout, Margin, Rect, RichText, ScrollArea, Sense, Stroke, Ui, UiBuilder, WidgetInfo, pos2, vec2};
 use protocol::{AgentCmd, AgentEvent, ChangeKind, ChangeSet, CommitInfo, FileChange, Problem, WorktreeList};
 
+use crate::features::drawer::{Tab, status_bar::TabLabel};
 use crate::shell::event::Event;
 use crate::shell::fonts;
 use crate::shell::i18n::t;
@@ -28,22 +30,38 @@ const ADD: Color32 = theme::ADDED;
 const DEL: Color32 = theme::REMOVED;
 const HUNK: Color32 = theme::FOCUS;
 
-/// Share of the panel's height the list takes at most, until the split is set by hand.
-const DEFAULT_SPLIT: f32 = 0.42;
-/// Heights the list and the diff (with its title) always keep.
-const MIN_LIST: f32 = 64.0;
-const MIN_DIFF: f32 = 100.0;
-/// Height of the line between them, where it can be dragged.
-const SPLIT_H: f32 = 11.0;
+/// Width of the list until it is set by hand, and the least it and the diff keep.
+const LIST_W: f32 = 344.0;
+const MIN_LIST: f32 = 200.0;
+const MIN_DIFF: f32 = 280.0;
+/// Width of the line between them, where it can be dragged (on the diff's side: the list has its
+/// scroll bar there).
+const SPLIT_W: f32 = 7.0;
 
-/// Height of the list (at most, when `split` is not set) out of the `avail` shared with the diff.
-/// Neither one disappears; in a panel too short for both, each gets half.
-pub fn list_height(avail: f32, split: Option<f32>) -> f32 {
+/// Heights of the rows of the list: its titles, a file, a commit.
+const TITLE_H: f32 = 30.0;
+const FILE_H: f32 = 27.0;
+const COMMIT_H: f32 = 29.0;
+/// Around the rows of the list, and around their content.
+const LIST_PAD: f32 = 8.0;
+const ROW_PAD: f32 = 10.0;
+
+/// Height of the line above the diff, and of a second one for its options when it is narrow.
+const HEAD_H: f32 = 46.0;
+const OPTIONS_H: f32 = 34.0;
+/// Most of the diff's height the news of a merge take.
+const NEWS_SHARE: f32 = 0.6;
+/// Left of the diff, and the least room its name has next to the options.
+const DIFF_PAD: f32 = 14.0;
+const MIN_NAME: f32 = 130.0;
+
+/// Width of the list out of the `avail` shared with the diff, as `set` by hand or by default.
+/// Neither one disappears; in a drawer too narrow for both, each gets half.
+pub fn list_width(avail: f32, set: Option<f32>) -> f32 {
     if avail <= MIN_LIST + MIN_DIFF {
         return avail.max(0.0) / 2.0;
     }
-    let wanted = split.map_or((avail * DEFAULT_SPLIT).max(100.0), |s| avail * s);
-    wanted.clamp(MIN_LIST, avail - MIN_DIFF)
+    set.unwrap_or(LIST_W).round().clamp(MIN_LIST, avail - MIN_DIFF)
 }
 
 /// Lines to draw between `top` and `bottom`, given where each line starts (and, last, where the
@@ -220,9 +238,9 @@ pub struct Changes {
     pub follow: bool,
     /// Panel group in the previous frame: switching group re-requests its diff.
     last_panel: Option<ProjectId>,
-    /// Groups whose panel shows their review (for this session only).
+    /// Groups whose tab shows their review (for this session only).
     reviewing: HashSet<ProjectId>,
-    /// Each group's review, kept while its panel shows the working changes.
+    /// Each group's review, kept while its tab shows the working changes.
     reviews: HashMap<ProjectId, review::Review>,
     /// Each group's worktree list: its default branch, and the heads that make a review stale.
     lists: HashMap<ProjectId, WorktreeList>,
@@ -272,7 +290,7 @@ impl Changes {
         }
     }
 
-    /// What the panel says about a merge the previous agent did not finish, until closed.
+    /// What the tab says about a merge the previous agent did not finish, until closed.
     pub fn interrupted(&self, project: &str) -> Option<&Vec<String>> {
         self.interrupted.get(project)
     }
@@ -286,12 +304,12 @@ impl Changes {
         self.diff.as_ref().and_then(|d| d.lines.clone())
     }
 
-    /// Group whose changes the panel shows: the open group, when it has a linked folder.
+    /// Group whose changes the tab shows: the open group, when it has a linked folder.
     pub fn panel_project<'a>(&self, world: &'a World) -> Option<&'a Project> {
         world.open_group().filter(|p| p.cwd.is_some())
     }
 
-    /// Watch key of what the panel shows: the worktree picked for the group, or its folder.
+    /// Watch key of what the tab shows: the worktree picked for the group, or its folder.
     pub fn panel_key(&self, world: &World) -> Option<String> {
         let p = self.panel_project(world)?;
         Some(match world.viewed_worktrees.get(&p.id) {
@@ -301,7 +319,7 @@ impl Changes {
     }
 
     /// Every frame: syncs the agent's watches with the linked folders, and re-requests the
-    /// diff when the panel switches to another group or worktree.
+    /// diff when the tab switches to another group or worktree.
     pub fn poll(&mut self, world: &mut World, events: &mut Vec<Event>) {
         let reviewed: BTreeMap<ProjectId, String> = self.reviewing.iter().filter_map(|p| Some((p.clone(), self.reviews.get(p)?.worktree.clone()))).collect();
         if world.reviewed_worktrees != reviewed {
@@ -385,7 +403,7 @@ impl Changes {
         };
         let fp = target_fingerprint(set, &target);
         let shown = self.diff.as_ref().is_some_and(|d| d.key == key && d.target == target && d.fingerprint == fp);
-        // Only the panel's group shows a diff: no need to request it for the others.
+        // Only the tab's group shows a diff: no need to request it for the others.
         if !shown && self.panel_key(world).is_some_and(|k| k == key) {
             self.select(&key, target, out);
         } else {
@@ -410,11 +428,8 @@ impl Changes {
             Event::ReviewWorktree { project, path } => {
                 if !self.review_unsupported && world.project(project).is_some_and(|p| p.cwd.is_some()) {
                     self.start_review(project, path, out);
-                    if !world.changes_open {
-                        world.changes_open = true;
-                        world.touch();
-                    }
-                    // The panel shows the open group.
+                    out.push(Event::ShowChanges);
+                    // The drawer shows the open group.
                     if world.space.as_ref() != Some(project) {
                         out.push(Event::EnterSpace(project.clone()));
                     }
@@ -437,33 +452,20 @@ impl Changes {
                     self.on_worktrees(list, out);
                 }
             }
-            Event::ToggleChanges => {
-                world.changes_open = !world.changes_open;
-                world.touch();
-            }
-            Event::SetChangesSplit(split) => {
-                world.changes_split = *split;
+            Event::SetChangesListWidth(width) => {
+                world.changes_list_width = *width;
                 world.touch();
             }
             Event::WrapDiff(on) => {
                 world.changes_wrap = *on;
                 world.touch();
             }
-            Event::ShowChanges => {
-                if !world.changes_open {
-                    world.changes_open = true;
-                    world.touch();
-                }
-            }
             Event::ViewWorktree(id, path) => {
                 if world.project(id).is_some_and(|p| p.cwd.is_some()) {
                     self.view(id, path.clone(), world);
                     // Its working changes are asked for, even on the worktree under review.
                     self.reviewing.remove(id);
-                    if !world.changes_open {
-                        world.changes_open = true;
-                        world.touch();
-                    }
+                    out.push(Event::ShowChanges);
                 }
             }
             Event::Agent(AgentEvent::Changes(set)) => {
@@ -496,150 +498,166 @@ impl Changes {
         }
     }
 
-    /// Top bar button: opens or closes the panel.
-    pub fn toolbar_ui(&mut self, ui: &mut Ui, world: &World, events: &mut Vec<Event>) {
-        let Some(key) = self.panel_key(world) else { return };
-        let n = self.sets.get(&key).map(|s| s.files.len()).unwrap_or(0);
-        let on = world.changes_open;
-        if widgets::toggle(ui, on, Icon::Changes, RichText::new((t().changes_button)(n))).on_hover_text(t().changes_button_hint).clicked() {
-            events.push(Event::ToggleChanges);
+    /// The tab's button in the status bar, with the count of uncommitted files.
+    pub fn tab_label(&self, world: &World) -> TabLabel {
+        let count = self.panel_key(world).and_then(|key| self.sets.get(&key)).map_or(0, |s| s.files.len());
+        TabLabel { tab: Tab::Changes, count, hint: t().changes_button_hint.into() }
+    }
+
+    /// The drawer's "Changes" tab: the list on the left, the diff on the right.
+    pub fn body_ui(&mut self, ui: &mut Ui, world: &World, events: &mut Vec<Event>) {
+        let area = ui.max_rect();
+        let Some((project, key)) = self.panel_project(world).cloned().zip(self.panel_key(world)) else {
+            Frame::new().inner_margin(Margin::same(DIFF_PAD as i8)).show(ui, |ui| ui.label(RichText::new(t().changes_unlinked).color(theme::TEXT_DIM)));
+            return;
+        };
+        let split = area.min.x + list_width(area.width(), world.changes_list_width);
+        let list = Rect::from_min_max(area.min, pos2(split, area.max.y));
+        let diff = Rect::from_min_max(pos2(split + 1.0, area.min.y), area.max);
+        ui.painter().vline(split + 0.5, area.y_range(), Stroke::new(1.0, theme::LINE));
+        let part = |ui: &mut Ui, salt: &str, rect: Rect| {
+            let mut part = ui.new_child(UiBuilder::new().id_salt(salt).max_rect(rect).layout(Layout::top_down(Align::Min)));
+            part.shrink_clip_rect(rect);
+            part
+        };
+        let mut left = part(ui, "changes-left", list.shrink2(vec2(LIST_PAD, 0.0)));
+        left.spacing_mut().item_spacing.y = 0.0;
+        left.add_space(LIST_PAD);
+        self.mode_ui(&mut left, &project.id, events);
+        let reviewing = self.reviewing(&project.id);
+        let mut rows = part(ui, "changes-rows", Rect::from_min_max(pos2(list.min.x + LIST_PAD, left.cursor().min.y), pos2(list.max.x - LIST_PAD, list.max.y)));
+        rows.spacing_mut().item_spacing.y = 0.0;
+        ScrollArea::vertical().id_salt(("changes-list", reviewing)).auto_shrink([false, false]).show(&mut rows, |ui| {
+            if reviewing {
+                // Texts and buttons, not only rows.
+                ui.spacing_mut().item_spacing.y = 4.0;
+                self.review_list_ui(ui, world, &project.id, events);
+            } else {
+                let viewed = world.viewed_worktrees.get(&project.id);
+                // The header names the group's own folder and, once its worktrees are known, its branch.
+                let named = viewed.is_none() && world.git_groups.contains(&project.id);
+                self.list_ui(ui, &key, viewed.or(project.cwd.as_ref()).map_or("", String::as_str), named, events);
+            }
+            ui.add_space(LIST_PAD);
+        });
+        let top = diff.min.y + self.merge_news_ui(&mut part(ui, "merge-news", diff), &project.id, reviewing, world, events);
+        let mut right = part(ui, "changes-right", Rect::from_min_max(pos2(diff.min.x, top), diff.max));
+        if reviewing {
+            self.review_diff_ui(&mut right, &project.id);
+        } else {
+            self.diff_ui(&mut right, &key, world.changes_wrap, events);
+        }
+        if let Some(width) = split_ui(ui, area, split) {
+            events.push(Event::SetChangesListWidth(width));
         }
     }
 
-    /// Side panel. Call before the canvas (it takes space from it).
-    pub fn panel_ui(&mut self, ui: &mut Ui, world: &World, events: &mut Vec<Event>) {
-        if !world.changes_open {
-            return;
+    /// What there is to say about a merge (running, its outcome and what can follow, one the previous
+    /// agent did not finish), above the diff, where lines are long enough for it. It scrolls past a
+    /// share of the height: the diff stays in view. Returns the height taken.
+    fn merge_news_ui(&mut self, ui: &mut Ui, project: &str, reviewing: bool, world: &World, events: &mut Vec<Event>) -> f32 {
+        let merging = reviewing && self.reviews.get(project).is_some_and(|r| r.merge.has_news());
+        if !merging && !self.interrupted.contains_key(project) {
+            return 0.0;
         }
-        let Some(project) = self.panel_project(world).cloned() else { return };
-        let Some(key) = self.panel_key(world) else { return };
-        let folder = world.viewed_worktrees.get(&key).cloned().or_else(|| project.cwd.clone()).unwrap_or_default();
-        Panel::right("changes").resizable(true).default_size(440.0).min_size(260.0).show(ui, |ui| {
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                widgets::atom_label(ui, widgets::project_atom(project.color), widgets::strong(&project.name, 15.0).color(theme::TEXT));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if widgets::icon_button(ui, Icon::Close, t().close_changes, false).on_hover_text(t().close_changes).clicked() {
-                        events.push(Event::ToggleChanges);
-                    }
-                    if self.reviewing(&project.id) {
-                        return;
-                    }
-                    let follow = ui.checkbox(&mut self.follow, t().follow).on_hover_text(t().follow_hint);
-                    if follow.changed()
-                        && self.follow
-                        && let Some(n) = self.sets.get(&key).and_then(newest)
-                    {
-                        self.select(&key, n, events);
+        let area = ui.max_rect();
+        let frame = Frame::new().inner_margin(Margin { left: DIFF_PAD as i8, right: LIST_PAD as i8, top: LIST_PAD as i8, bottom: LIST_PAD as i8 });
+        let shown = ScrollArea::vertical().id_salt("merge-news").max_height(area.height() * NEWS_SHARE).min_scrolled_height(0.0).auto_shrink([false, true]).show(ui, |ui| {
+            frame.show(ui, |ui| {
+                if let Some(lines) = self.interrupted.get(project)
+                    && merge::interrupted_ui(ui, lines)
+                {
+                    self.interrupted.remove(project);
+                }
+                if merging {
+                    self.merge_state_ui(ui, world, project, events);
+                }
+            });
+        });
+        let bottom = area.min.y + shown.content_size.y.min(shown.inner_rect.height());
+        ui.painter().hline(area.x_range(), bottom + 0.5, Stroke::new(1.0, theme::LINE));
+        bottom + 1.0 - area.min.y
+    }
+
+    /// The uncommitted files, then the latest commits. `folder`: what is shown, with
+    /// its branch, said above them unless they are `named` in the header.
+    fn list_ui(&mut self, ui: &mut Ui, key: &str, folder: &str, named: bool, events: &mut Vec<Event>) {
+        let Some(set) = self.sets.get(key).cloned() else {
+            inset(ui, |ui| {
+                widgets::icon_label(ui, Icon::Folder, RichText::new(folder), theme::TEXT_DIM);
+                ui.label(RichText::new(t().waiting_for_agent).color(theme::TEXT_DIM));
+            });
+            return;
+        };
+        let now = unix_now();
+        let root = set.root.as_deref().unwrap_or(folder);
+        let branch = set.branch.as_deref().or(set.detached.then_some(t().detached_head));
+        if set.error.is_some() || (!named && branch.is_some()) {
+            inset(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    widgets::icon_label(ui, Icon::Folder, RichText::new(root), theme::TEXT_DIM).on_hover_text(root);
+                    if let Some(b) = branch {
+                        widgets::icon_label(ui, Icon::Branch, RichText::new(b), theme::TEXT);
                     }
                 });
             });
-            self.mode_ui(ui, &project.id, events);
-            if let Some(lines) = self.interrupted.get(&project.id)
-                && merge::interrupted_ui(ui, lines)
-            {
-                self.interrupted.remove(&project.id);
-            }
-            if self.reviewing(&project.id) {
-                self.review_ui(ui, world, &project.id, events);
-                return;
-            }
-            let Some(set) = self.sets.get(&key).cloned() else {
-                widgets::icon_label(ui, Icon::Folder, RichText::new(&folder), theme::TEXT_DIM);
-                ui.label(RichText::new(t().waiting_for_agent).color(theme::TEXT_DIM));
-                return;
-            };
-            self.header(ui, &folder, &set);
-            ui.separator();
-            let now = unix_now();
-            let (top, avail) = (ui.cursor().min.y, (ui.available_height() - SPLIT_H).max(1.0));
-            let list_h = list_height(avail, world.changes_split);
-            // Set by hand, the split stays there even when the list is short.
-            let shrink = world.changes_split.is_none();
-            ScrollArea::vertical().id_salt("changes-list").max_height(list_h).min_scrolled_height(0.0).auto_shrink([false, shrink]).show(ui, |ui| {
-                if set.git {
-                    ui.label(RichText::new((t().uncommitted)(set.files.len())).small().family(fonts::strong()).color(theme::TEXT_DIM));
-                }
-                if set.files.is_empty() && set.error.is_none() {
-                    ui.label(RichText::new(if set.git { t().all_committed } else { t().nothing_modified }).color(theme::TEXT_DIM));
-                }
-                for f in &set.files {
-                    let on = self.selected(&key) == Some(f.path.as_str());
-                    if self.file_row(ui, f, now, on) {
-                        self.follow = false;
-                        self.select(&key, Target::File(f.path.clone()), events);
-                    }
-                }
-                if set.truncated {
-                    ui.label(RichText::new(t().list_truncated).color(theme::TEXT_DIM));
-                }
-                if !set.commits.is_empty() {
-                    ui.add_space(6.0);
-                    ui.label(RichText::new(t().recent_commits).small().family(fonts::strong()).color(theme::TEXT_DIM));
-                    for c in &set.commits {
-                        let on = self.selected_target(&key) == Some(&Target::Commit(c.sha.clone()));
-                        if self.commit_row(ui, c, now, on) {
-                            self.follow = false;
-                            self.select(&key, Target::Commit(c.sha.clone()), events);
-                        }
-                    }
-                }
-            });
-            if set.files.iter().any(|f| now.saturating_sub(f.mtime) < RECENT_SECS) {
-                ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
-            } else {
-                ui.ctx().request_repaint_after(std::time::Duration::from_secs(5));
-            }
-            if let Some(split) = split_ui(ui, top, avail) {
-                events.push(Event::SetChangesSplit(split));
-            }
-            self.diff_ui(ui, &key, set.git, world.changes_wrap, events);
-        });
-    }
-
-    fn header(&self, ui: &mut Ui, folder: &str, set: &ChangeSet) {
-        let root = set.root.as_deref().unwrap_or(folder);
-        widgets::icon_label(ui, Icon::Folder, RichText::new(root), theme::TEXT_DIM).on_hover_text(root);
+        }
         if let Some(err) = &set.error {
-            widgets::warning(ui, t().problem(err), theme::FAILED);
-            return;
-        }
-        ui.horizontal(|ui| {
-            if let Some(b) = set.branch.as_deref().or(set.detached.then_some(t().detached_head)) {
-                widgets::icon_label(ui, Icon::Branch, RichText::new(b), theme::TEXT);
-            }
-            let (a, r) = set.files.iter().fold((0, 0), |(a, r), f| (a + f.added.unwrap_or(0), r + f.removed.unwrap_or(0)));
+            inset(ui, |ui| widgets::warning(ui, t().problem(err), theme::FAILED));
+        } else {
+            let place = branch.map_or_else(|| root.to_string(), |b| format!("{root}\n{b}"));
             let n = set.files.len();
-            ui.label(RichText::new((t().file_count)(n)).color(theme::TEXT_DIM));
-            if set.git {
-                ui.label(RichText::new(format!("+{a}")).color(ADD));
-                ui.label(RichText::new(format!("−{r}")).color(DEL));
-            }
-        });
-        if !set.git {
-            ui.label(RichText::new(t().not_a_git_repo).color(theme::TEXT_DIM));
+            let totals = set.git.then(|| set.files.iter().fold((0, 0), |(a, r), f| (a + u64::from(f.added.unwrap_or(0)), r + u64::from(f.removed.unwrap_or(0))))).filter(|_| n > 1);
+            let (word, count) = if set.git { (t().uncommitted.to_string(), Some(n)) } else { ((t().file_count)(n), None) };
+            title_row(ui, &word, count, totals).on_hover_text(place);
         }
+        if !set.git && set.error.is_none() {
+            note(ui, t().not_a_git_repo);
+        }
+        if set.files.is_empty() && set.error.is_none() {
+            note(ui, if set.git { t().all_committed } else { t().nothing_modified });
+        }
+        for f in &set.files {
+            let on = self.selected(key) == Some(f.path.as_str());
+            if self.file_row(ui, f, now, on) {
+                self.follow = false;
+                self.select(key, Target::File(f.path.clone()), events);
+            }
+        }
+        if set.truncated {
+            note(ui, t().list_truncated);
+        }
+        if !set.commits.is_empty() {
+            ui.add_space(8.0);
+            title_row(ui, t().recent_commits, None, None);
+            for c in &set.commits {
+                let on = self.selected_target(key) == Some(&Target::Commit(c.sha.clone()));
+                if self.commit_row(ui, c, now, on) {
+                    self.follow = false;
+                    self.select(key, Target::Commit(c.sha.clone()), events);
+                }
+            }
+        }
+        let fading = set.files.iter().any(|f| now.saturating_sub(f.mtime) < RECENT_SECS);
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(if fading { 250 } else { 5000 }));
     }
 
     /// One list row. Returns `true` if it was clicked.
     fn file_row(&self, ui: &mut Ui, f: &FileChange, now: u64, selected: bool) -> bool {
-        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
-        let resp = resp.on_hover_text(match &f.kind {
+        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), FILE_H), Sense::click());
+        let path = match &f.kind {
             ChangeKind::Renamed(from) => format!("{from} → {}", f.path),
             _ => f.path.clone(),
-        });
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, (t().modified_file)(&f.path)));
-        let painter = ui.painter_at(rect);
+        };
+        let resp = resp.on_hover_text(if f.mtime > 0 { format!("{path}\n{}", age_label(now, f.mtime)) } else { path });
+        resp.widget_info(|| WidgetInfo::selected(egui::Role::Button, true, selected, (t().modified_file)(&f.path)));
         let age = now.saturating_sub(f.mtime);
-        if selected {
-            painter.rect_filled(rect, CornerRadius::same(theme::RADIUS), theme::SURFACE_HI);
-        } else if f.mtime > 0 && age < RECENT_SECS {
+        if !selected && f.mtime > 0 && age < RECENT_SECS {
             // Highlight that fades out within a few seconds.
             let fade = 1.0 - age as f32 / RECENT_SECS as f32;
-            painter.rect_filled(rect, CornerRadius::same(theme::RADIUS), ADD.gamma_multiply(0.25 * fade));
-        } else if resp.hovered() {
-            painter.rect_filled(rect, CornerRadius::same(theme::RADIUS), theme::TITLE_BG);
+            ui.painter().rect_filled(rect, CornerRadius::same(theme::RADIUS), ADD.gamma_multiply(0.25 * fade));
         }
+        widgets::row_background(ui, &resp, rect, selected);
         let color = match f.kind {
             ChangeKind::Added | ChangeKind::Untracked => ADD,
             ChangeKind::Deleted => DEL,
@@ -647,79 +665,86 @@ impl Changes {
             // Not amber, which only says that someone waits.
             ChangeKind::Modified => theme::FOCUS,
         };
-        let mono = FontId::monospace(12.0);
-        let y = rect.center().y;
-        painter.text(egui::pos2(rect.min.x + 6.0, y), Align2::LEFT_CENTER, f.kind.letter(), mono.clone(), color);
-        // On the right: age then +/−, measured to leave room for the name.
-        let mut right = rect.max.x - 6.0;
-        let age_text = age_label(now, f.mtime);
-        let small = FontId::proportional(11.0);
-        let w = painter.text(egui::pos2(right, y), Align2::RIGHT_CENTER, &age_text, small, theme::TEXT_DIM).width();
-        right -= w + 10.0;
+        let painter = ui.painter_at(rect);
+        let (y, small) = (rect.center().y, FontId::proportional(12.0));
+        // New, whether git knows it already or not: "?" says nothing.
+        let letter = if f.kind == ChangeKind::Untracked { 'N' } else { f.kind.letter() };
+        painter.text(pos2(rect.min.x + ROW_PAD, y), Align2::LEFT_CENTER, letter, FontId::new(14.0, fonts::strong()), color);
+        // On the right: +/−, measured to leave room for the name.
+        let mut right = rect.max.x - LIST_PAD;
+        let mut put = |text: String, color: Color32| right -= painter.text(pos2(right, y), Align2::RIGHT_CENTER, text, small.clone(), color).width() + 8.0;
         if f.binary {
-            let w = painter.text(egui::pos2(right, y), Align2::RIGHT_CENTER, "bin", mono.clone(), theme::TEXT_DIM).width();
-            right -= w + 8.0;
+            put("bin".into(), theme::TEXT_DIM);
         } else {
-            if let Some(r) = f.removed {
-                let w = painter.text(egui::pos2(right, y), Align2::RIGHT_CENTER, format!("−{r}"), mono.clone(), DEL).width();
-                right -= w + 6.0;
-            }
-            if let Some(a) = f.added {
-                let w = painter.text(egui::pos2(right, y), Align2::RIGHT_CENTER, format!("+{a}"), mono.clone(), ADD).width();
-                right -= w + 8.0;
-            }
+            f.removed.into_iter().for_each(|r| put(format!("−{r}"), DEL));
+            f.added.into_iter().for_each(|a| put(format!("+{a}"), ADD));
         }
         let (dir, name) = split_path(&f.path);
-        let clip = painter.with_clip_rect(egui::Rect::from_min_max(rect.min, egui::pos2(right, rect.max.y)));
-        let x = rect.min.x + 22.0;
-        let w = clip.text(egui::pos2(x, y), Align2::LEFT_CENTER, name, FontId::proportional(13.0), theme::TEXT).width();
-        clip.text(egui::pos2(x + w + 6.0, y), Align2::LEFT_CENTER, dir, FontId::proportional(11.0), theme::TEXT_DIM);
+        let x = rect.min.x + ROW_PAD + 20.0;
+        let name = widgets::line(ui, name, FontId::proportional(14.0), theme::TEXT, right - x);
+        let after = x + name.size().x + 8.0;
+        widgets::text_at(ui, x, y, name);
+        // The end of a folder says more than its start.
+        let measure = |s: &str| widgets::text_width(ui, s, &small);
+        if right - after > 24.0 {
+            let dir = widgets::elide_to_width(dir.trim_end_matches('/'), right - after, widgets::elide_start, measure);
+            widgets::text_at(ui, after, y, widgets::line(ui, &dir, small.clone(), theme::TEXT_DIM, right - after));
+        }
         resp.clicked()
     }
 
     /// A commit row. Returns `true` if it was clicked.
     fn commit_row(&self, ui: &mut Ui, c: &CommitInfo, now: u64, selected: bool) -> bool {
-        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
-        let resp = resp.on_hover_text(format!("{}\n{} · {}", c.summary, c.author, &c.sha[..c.sha.len().min(12)]));
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, (t().commit_a11y)(&c.summary)));
-        let painter = ui.painter_at(rect);
+        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), COMMIT_H), Sense::click());
+        let resp = resp.on_hover_text(format!("{}\n{} · {} · {}", c.summary, c.author, &c.sha[..c.sha.len().min(12)], age_label(now, c.time)));
+        resp.widget_info(|| WidgetInfo::selected(egui::Role::Button, true, selected, (t().commit_a11y)(&c.summary)));
         let age = now.saturating_sub(c.time);
-        if selected {
-            painter.rect_filled(rect, CornerRadius::same(theme::RADIUS), theme::SURFACE_HI);
-        } else if age < RECENT_SECS {
-            painter.rect_filled(rect, CornerRadius::same(theme::RADIUS), HUNK.gamma_multiply(0.25 * (1.0 - age as f32 / RECENT_SECS as f32)));
-        } else if resp.hovered() {
-            painter.rect_filled(rect, CornerRadius::same(theme::RADIUS), theme::TITLE_BG);
+        if !selected && age < RECENT_SECS {
+            ui.painter().rect_filled(rect, CornerRadius::same(theme::RADIUS), HUNK.gamma_multiply(0.25 * (1.0 - age as f32 / RECENT_SECS as f32)));
         }
+        widgets::row_background(ui, &resp, rect, selected);
+        let painter = ui.painter_at(rect);
         let y = rect.center().y;
-        let mono = FontId::monospace(12.0);
-        let sha = painter.text(egui::pos2(rect.min.x + 6.0, y), Align2::LEFT_CENTER, &c.sha[..c.sha.len().min(7)], mono, HUNK);
-        let w = painter.text(egui::pos2(rect.max.x - 6.0, y), Align2::RIGHT_CENTER, age_label(now, c.time), FontId::proportional(11.0), theme::TEXT_DIM).width();
-        let clip = painter.with_clip_rect(egui::Rect::from_min_max(rect.min, egui::pos2(rect.max.x - w - 16.0, rect.max.y)));
-        clip.text(egui::pos2(sha.max.x + 8.0, y), Align2::LEFT_CENTER, &c.summary, FontId::proportional(13.0), theme::TEXT);
+        let sha = painter.text(pos2(rect.min.x + ROW_PAD, y), Align2::LEFT_CENTER, &c.sha[..c.sha.len().min(7)], FontId::monospace(12.0), HUNK);
+        let w = painter.text(pos2(rect.max.x - LIST_PAD, y), Align2::RIGHT_CENTER, (t().waited)(age), FontId::proportional(12.0), theme::TEXT_DIM).width();
+        let x = sha.max.x + 9.0;
+        widgets::text_at(ui, x, y, widgets::line(ui, &c.summary, FontId::proportional(14.0), theme::TEXT, rect.max.x - LIST_PAD - w - 9.0 - x));
         resp.clicked()
     }
 
-    fn diff_ui(&mut self, ui: &mut Ui, key: &str, git: bool, wrap: bool, events: &mut Vec<Event>) {
+    /// The diff of the file or commit selected, under its name and the diff's options.
+    fn diff_ui(&mut self, ui: &mut Ui, key: &str, wrap: bool, events: &mut Vec<Event>) {
+        let set = self.sets.get(key);
+        let head = self.diff.as_ref().filter(|d| d.key == key).map(|d| match &d.target {
+            Target::File(path) => {
+                let file = set.and_then(|s| s.files.iter().find(|f| &f.path == path));
+                let place = if set.is_some_and(|s| s.git) { t().uncommitted } else { "" };
+                Head { path: Some(path.clone()), name: path.clone(), detail: place.into(), lines: file.and_then(file_lines) }
+            }
+            Target::Commit(sha) => {
+                let summary = set.and_then(|s| s.commits.iter().find(|c| &c.sha == sha)).map(|c| c.summary.clone());
+                Head { path: None, name: commit_name(sha), detail: summary.unwrap_or_default(), lines: None }
+            }
+        });
+        let options = [(t().wrap, t().wrap_hint, wrap), (t().follow, t().follow_hint, self.follow)];
+        match head_ui(ui, head.as_ref(), &options) {
+            Some(0) => events.push(Event::WrapDiff(!wrap)),
+            Some(_) => {
+                self.follow = !self.follow;
+                if self.follow
+                    && let Some(n) = self.sets.get(key).and_then(newest)
+                {
+                    self.select(key, n, events);
+                }
+            }
+            None => {}
+        }
         let Some(d) = self.diff.as_mut().filter(|d| d.key == key) else {
-            if git {
+            if self.sets.get(key).is_some_and(|s| s.git) {
                 ui.label(RichText::new(t().pick_a_file).color(theme::TEXT_DIM));
             }
             return;
         };
-        let title = match &d.target {
-            Target::File(f) => f.clone(),
-            Target::Commit(sha) => format!("commit {}", &sha[..sha.len().min(7)]),
-        };
-        ui.horizontal_top(|ui| {
-            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                let mut on = wrap;
-                if ui.checkbox(&mut on, t().wrap).on_hover_text(t().wrap_hint).changed() {
-                    events.push(Event::WrapDiff(on));
-                }
-                ui.with_layout(Layout::top_down(Align::Min), |ui| ui.add(egui::Label::new(RichText::new(title).family(fonts::strong()).color(theme::TEXT)).wrap()));
-            });
-        });
         let Some(lines) = &d.lines else {
             ui.label(RichText::new(t().loading_diff).color(theme::TEXT_DIM));
             return;
@@ -808,25 +833,146 @@ fn line_tops(ui: &Ui, width: f32, lines: &[(LineKind, String)], truncated: Optio
     tops
 }
 
-/// The line between the list, which starts at `top`, and the diff: `avail` is the height they
-/// share. Returns the new split when it is dragged or double-clicked (back to the default).
-fn split_ui(ui: &mut Ui, top: f32, avail: f32) -> Option<Option<f32>> {
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), SPLIT_H), Sense::click_and_drag());
-    let active = resp.hovered() || resp.dragged();
-    let stroke = if active { ui.visuals().widgets.hovered.fg_stroke } else { ui.visuals().widgets.noninteractive.bg_stroke };
-    ui.painter().hline(rect.x_range(), rect.center().y, stroke);
-    let resp = resp.on_hover_and_drag_cursor(egui::CursorIcon::ResizeVertical).on_hover_text(t().changes_split_hint);
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Splitter, true, t().changes_split_hint));
+/// What a diff is about.
+struct Head {
+    /// Of a file: its name is shown before its folder.
+    path: Option<String>,
+    name: String,
+    /// A second line.
+    detail: String,
+    /// Added and removed.
+    lines: Option<(u64, u64)>,
+}
+
+/// Lines added to and removed from a file.
+fn file_lines(f: &FileChange) -> Option<(u64, u64)> {
+    Some((f.added?.into(), f.removed?.into()))
+}
+
+fn commit_name(sha: &str) -> String {
+    format!("commit {}", &sha[..sha.len().min(7)])
+}
+
+/// The line above a diff: what it is about, then its `options` (text, hint, on), on a second line
+/// when there is no room for both. Returns the option clicked, and leaves `ui` with the diff's area.
+fn head_ui(ui: &mut Ui, head: Option<&Head>, options: &[(&str, &str, bool)]) -> Option<usize> {
+    const GAP: f32 = 10.0;
+    let area = ui.max_rect();
+    let strong = FontId::new(14.0, fonts::strong());
+    let wide: f32 = options.iter().map(|(text, ..)| widgets::segment_width(ui, text) + GAP).sum();
+    let counts = head.and_then(|h| h.lines).map(|(a, r)| [(format!("+{a}"), ADD), (format!("−{r}"), DEL)]);
+    let counts_w: f32 = counts.iter().flatten().map(|(text, _)| widgets::text_width(ui, text, &strong) + GAP).sum();
+    let one_line = area.width() >= DIFF_PAD + MIN_NAME + counts_w + wide;
+    let line = Rect::from_min_size(area.min, vec2(area.width(), HEAD_H));
+    let bottom = if one_line || options.is_empty() { line.max.y } else { line.max.y + OPTIONS_H };
+    ui.painter().hline(area.x_range(), bottom - 0.5, Stroke::new(1.0, theme::LINE));
+
+    let mut right = if one_line && !options.is_empty() { line.max.x - wide } else { line.max.x - GAP };
+    for (text, color) in counts.iter().flatten().rev() {
+        let galley = widgets::line(ui, text, strong.clone(), *color, f32::INFINITY);
+        right -= galley.size().x;
+        widgets::text_at(ui, right, line.center().y, galley);
+        right -= GAP;
+    }
+    if let Some(h) = head {
+        let x = line.min.x + DIFF_PAD;
+        let room = (right - x).max(0.0);
+        let (dir, name) = h.path.as_deref().map_or(("", h.name.as_str()), split_path);
+        let y = if h.detail.is_empty() { line.center().y } else { line.min.y + 15.0 };
+        let rect = Rect::from_min_size(line.min + vec2(DIFF_PAD, 0.0), vec2(room, HEAD_H));
+        let resp = ui.interact(rect, ui.scope_id().with("diff-name"), Sense::hover());
+        resp.widget_info(|| WidgetInfo::labeled(egui::Role::Label, true, &h.name));
+        resp.on_hover_text(if h.detail.is_empty() || h.path.is_some() { h.name.clone() } else { format!("{}\n{}", h.name, h.detail) });
+        let name = widgets::line(ui, name, strong, theme::TEXT, room);
+        let after = x + name.size().x + 5.0;
+        widgets::text_at(ui, x, y, name);
+        if right - after > 24.0 {
+            let font = FontId::proportional(14.0);
+            let dir = widgets::elide_to_width(dir.trim_end_matches('/'), right - after, widgets::elide_start, |s| widgets::text_width(ui, s, &font));
+            widgets::text_at(ui, after, y, widgets::line(ui, &dir, font, theme::TEXT_DIM, right - after));
+        }
+        if !h.detail.is_empty() {
+            widgets::text_at(ui, x, line.min.y + 33.0, widgets::line(ui, &h.detail, FontId::proportional(12.0), theme::TEXT_DIM, room));
+        }
+    }
+
+    let mut clicked = None;
+    let row = if one_line { Rect::from_min_max(pos2(line.max.x - wide, line.min.y), line.max) } else { Rect::from_min_max(pos2(line.min.x + LIST_PAD, line.max.y - 6.0), pos2(line.max.x, bottom)) };
+    let mut part = ui.new_child(UiBuilder::new().id_salt("diff-options").max_rect(row).layout(Layout::left_to_right(Align::Center)));
+    part.spacing_mut().item_spacing.x = GAP;
+    for (k, (text, hint, on)) in options.iter().enumerate() {
+        if widgets::segment(&mut part, *on, true, text).on_hover_text(*hint).clicked() {
+            clicked = Some(k);
+        }
+    }
+    let rest = Rect::from_min_max(pos2(area.min.x + DIFF_PAD, bottom + 4.0), area.max);
+    let mut below = ui.new_child(UiBuilder::new().id_salt("diff-body").max_rect(rest).layout(Layout::top_down(Align::Min)));
+    below.shrink_clip_rect(Rect::from_min_max(pos2(area.min.x, bottom), area.max));
+    *ui = below;
+    clicked
+}
+
+/// A count of lines, its right end at `right`, read by assistive tools. Returns its width.
+fn count_at(ui: &Ui, right: f32, y: f32, text: &str, font: FontId, color: Color32) -> f32 {
+    let galley = widgets::line(ui, text, font, color, f32::INFINITY);
+    let size = galley.size();
+    let rect = Rect::from_min_size(pos2(right - size.x, y - size.y / 2.0), size);
+    let resp = ui.interact(rect, ui.scope_id().with(("count", text, y as i32)), Sense::hover());
+    resp.widget_info(|| WidgetInfo::labeled(egui::Role::Label, true, text));
+    widgets::text_at(ui, rect.min.x, y, galley);
+    size.x
+}
+
+/// The title of a part of the list, its count dimmed, the lines added and removed on the right.
+fn title_row(ui: &mut Ui, text: &str, count: Option<usize>, lines: Option<(u64, u64)>) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), TITLE_H), Sense::hover());
+    resp.widget_info(|| WidgetInfo::labeled(egui::Role::Label, true, count.map_or_else(|| text.to_string(), |n| format!("{text} {n}"))));
+    let y = rect.center().y;
+    let mut right = rect.max.x - LIST_PAD;
+    for (text, color) in lines.iter().flat_map(|(a, r)| [(format!("−{r}"), DEL), (format!("+{a}"), ADD)]) {
+        right -= count_at(ui, right, y, &text, FontId::proportional(12.0), color) + 8.0;
+    }
+    let mut x = rect.min.x + ROW_PAD;
+    for (text, font, color) in
+        [Some((text.to_string(), FontId::new(14.0, fonts::strong()), theme::TEXT)), count.map(|n| (n.to_string(), FontId::proportional(14.0), theme::TEXT_DIM))].into_iter().flatten()
+    {
+        let galley = widgets::line(ui, &text, font, color, right - x);
+        let w = galley.size().x;
+        widgets::text_at(ui, x, y, galley);
+        x += w + 7.0;
+    }
+    resp
+}
+
+/// What is not a row in the list, lined up with the content of its rows.
+fn inset<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    Frame::new().inner_margin(Margin { left: ROW_PAD as i8, right: LIST_PAD as i8, top: 2, bottom: 4 }).show(ui, add).inner
+}
+
+/// A dimmed line of the list.
+fn note(ui: &mut Ui, text: &str) {
+    inset(ui, |ui| ui.add(egui::Label::new(RichText::new(text).color(theme::TEXT_DIM)).wrap()));
+}
+
+/// The line between the list and the diff, at `x` in `area`. Returns the list's new width when it is
+/// dragged or double-clicked (back to the default).
+fn split_ui(ui: &Ui, area: Rect, x: f32) -> Option<Option<f32>> {
+    let rect = Rect::from_min_max(pos2(x - 1.0, area.min.y), pos2(x - 1.0 + SPLIT_W, area.max.y));
+    let resp = ui.interact(rect, Id::unique("changes-split"), Sense::click_and_drag());
+    if resp.hovered() || resp.dragged() {
+        ui.painter().vline(x + 0.5, area.y_range(), ui.visuals().widgets.hovered.fg_stroke);
+    }
+    let resp = resp.on_hover_and_drag_cursor(CursorIcon::ResizeHorizontal).on_hover_text(t().changes_split_hint);
+    resp.widget_info(|| WidgetInfo::labeled(egui::Role::Splitter, true, t().changes_split_hint));
     if resp.double_clicked() {
         return Some(None);
     }
-    // Too short to choose anything: the split set in a taller window is kept.
-    if avail <= MIN_LIST + MIN_DIFF {
+    // Too narrow to choose anything: the width set in a wider window is kept.
+    if area.width() <= MIN_LIST + MIN_DIFF {
         return None;
     }
-    let pointer = resp.interact_pointer_pos().filter(|_| resp.dragged() && resp.drag_delta().y != 0.0)?;
-    let height = pointer.y - SPLIT_H / 2.0 - top;
-    Some(Some(list_height(avail, Some(height / avail)) / avail))
+    let pointer = resp.interact_pointer_pos().filter(|_| resp.dragged() && resp.drag_delta().x != 0.0)?;
+    Some(Some(list_width(area.width(), Some(pointer.x - SPLIT_W / 2.0 + 1.0 - area.min.x))))
 }
 
 /// The lines of a diff, colored, then the truncation notice when it was cut.
@@ -933,8 +1079,9 @@ mod tests {
         c.poll(&mut w, &mut vec![]);
         c.handle(&Event::Agent(AgentEvent::Changes(set("api", vec![file("a.rs", 10, 1)]))), &mut w, &mut vec![]);
         assert_eq!(c.panel_key(&w).as_deref(), Some("api"));
-        c.handle(&Event::ViewWorktree("api".into(), Some("/w/api-x".into())), &mut w, &mut vec![]);
-        assert!(w.changes_open, "clicking a worktree opens the panel");
+        let mut out = vec![];
+        c.handle(&Event::ViewWorktree("api".into(), Some("/w/api-x".into())), &mut w, &mut out);
+        assert!(matches!(out.as_slice(), [Event::ShowChanges]), "clicking a worktree opens its tab");
         let key = view_key("api", "/w/api-x");
         assert_eq!(c.panel_key(&w), Some(key.clone()));
         let mut out = vec![];
@@ -1086,8 +1233,6 @@ mod tests {
         let mut out = vec![];
         c.poll(&mut w, &mut out);
         assert_eq!(diff_requests(&out), vec!["w.rs"], "the shown group's diff is requested");
-        c.handle(&Event::ShowChanges, &mut w, &mut vec![]);
-        assert!(w.changes_open, "the badge opens the panel");
         let mut out = vec![];
         c.poll(&mut w, &mut out);
         assert!(diff_requests(&out).is_empty(), "only once");
@@ -1095,15 +1240,16 @@ mod tests {
 
     #[test]
     fn the_split_never_hides_the_list_nor_the_diff() {
-        assert_eq!(list_height(1000.0, None), 420.0, "default share");
-        assert_eq!(list_height(200.0, None), 100.0, "the default list keeps a usable height");
-        assert_eq!(list_height(1000.0, Some(0.7)), 700.0);
-        assert_eq!(list_height(1000.0, Some(0.0)), MIN_LIST, "dragged to the top");
-        assert_eq!(list_height(1000.0, Some(-3.0)), MIN_LIST);
-        assert_eq!(list_height(1000.0, Some(2.0)), 1000.0 - MIN_DIFF, "dragged to the bottom");
-        assert_eq!(list_height(300.0, Some(0.9)), 300.0 - MIN_DIFF, "the window got shorter");
-        assert_eq!(list_height(100.0, Some(0.9)), 50.0, "too short for both: half each");
-        assert_eq!(list_height(-5.0, None), 0.0);
+        assert_eq!(list_width(1152.0, None), LIST_W, "by default");
+        assert_eq!(list_width(584.0, None), 584.0 - MIN_DIFF, "a narrow window");
+        assert_eq!(list_width(1000.0, Some(700.0)), 700.0);
+        for dragged in [0.0, -3.0] {
+            assert_eq!(list_width(1000.0, Some(dragged)), MIN_LIST, "dragged to the left");
+        }
+        assert_eq!(list_width(1000.0, Some(2000.0)), 1000.0 - MIN_DIFF, "dragged to the right");
+        assert_eq!(list_width(600.0, Some(550.0)), 600.0 - MIN_DIFF, "the window got narrower");
+        assert_eq!(list_width(300.0, Some(250.0)), 150.0, "too narrow for both: half each");
+        assert_eq!(list_width(-5.0, None), 0.0);
     }
 
     #[test]
@@ -1394,7 +1540,7 @@ mod tests {
         c.handle(&worktrees("1"), &mut w, &mut out);
         assert!(out.is_empty(), "no review yet");
         c.handle(&Event::ReviewWorktree { project: "api".into(), path: "/home/me/api-wt".into() }, &mut w, &mut out);
-        assert!(c.reviewing("api") && w.changes_open);
+        assert!(c.reviewing("api") && out.iter().any(|e| matches!(e, Event::ShowChanges)), "its tab opens");
         assert!(matches!(review_cmds(&out).as_slice(), [AgentCmd::Review { key, worktree, base: None, .. }] if key == "api" && worktree == "/home/me/api-wt"));
         let first = summary_id(&out);
 

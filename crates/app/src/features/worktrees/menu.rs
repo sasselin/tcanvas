@@ -84,7 +84,7 @@ impl Elsewhere {
     }
 }
 
-/// The worktree whose changes or review the panel shows, if it is open.
+/// The worktree whose changes or review the tab shows, if it is open.
 fn in_panel<'a>(list: &'a WorktreeList, world: &World) -> Option<&'a Worktree> {
     let cwd = world.project(&list.key).and_then(|p| p.cwd.as_deref());
     let path = world.reviewed_worktrees.get(&list.key).or(world.viewed_worktrees.get(&list.key)).map(String::as_str);

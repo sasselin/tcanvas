@@ -17,7 +17,7 @@ pub enum Shortcut {
     CloseCard,
     /// The "Keyboard shortcuts" window.
     Help,
-    /// The "Tasks" panel.
+    /// The "Tasks" tab of the drawer.
     Tasks,
     /// The "Your turn" list.
     Queue,
@@ -160,7 +160,7 @@ pub fn combo_of(s: Shortcut) -> Combo {
     Combo::ctrl_shift(Input::Key(key))
 }
 
-/// The combo of the "Tasks" panel, shown in its button's hint.
+/// The combo of the "Tasks" tab, shown in its button's hint.
 pub fn tasks_combo() -> Combo {
     combo_of(Shortcut::Tasks)
 }
@@ -227,6 +227,8 @@ pub fn sections() -> Vec<Section> {
         Section {
             title: tx.keys_panels,
             rows: vec![
+                row(vec![Combo::plain(Input::Drag)], tx.key_drawer_size),
+                row(vec![Combo::plain(Input::DoubleClick)], tx.key_drawer_size_reset),
                 row(vec![Combo::plain(Input::Drag)], tx.key_changes_split),
                 row(vec![Combo::plain(Input::DoubleClick)], tx.key_changes_split_reset),
                 row(vec![Combo::plain(Input::RightClick)], tx.key_task_menu),
@@ -267,10 +269,12 @@ mod tests {
             ("drag", "Project in the left rail: move it"),
             ("right-click", "Project in the left rail: its menu, or sort them all by name"),
             ("click", "Terminal in the left rail: go to it"),
+            ("drag", "Top edge of the panel at the bottom (Changes, Tasks): resize it"),
+            ("double-click", "Top edge of the panel at the bottom: default size"),
             ("drag", "Changes panel, line between the list and the diff: resize them"),
             ("double-click", "Changes panel, line between the list and the diff: default size"),
             ("right-click", "Task: its menu"),
-            ("Ctrl+click", "Status under the header: add it to the filter"),
+            ("Ctrl+click", "Status at the bottom: add it to the filter"),
         ] {
             assert!(rows.iter().any(|(c, a)| c == combo && *a == action), "{combo}: {action}");
         }

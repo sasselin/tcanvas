@@ -1358,10 +1358,12 @@ fn changes_panel_follows_the_ai_and_shows_diffs() {
     let now = tcanvas::shell::world::unix_now();
     h.state_mut().dispatch(vec![Event::Agent(changes("p-api", &[("src/old.rs", now - 600), ("src/main.rs", now - 1)]))]);
     steps(&mut h, 40);
+    // A view moved by hand: the drawer opening does not move the cards.
+    pan_by_hand(&mut h, Vec2::new(40.0, -30.0));
     let card_rect = |h: &Harness<'_, App>| screen_of(h, h.state().world.cards[0].rect);
     let before = card_rect(&h);
 
-    h.get_by_label("Changements (2)").click();
+    h.get_by_label("Changements 2").click();
     steps(&mut h, 3);
     let after = card_rect(&h);
     assert!((after.min - before.min).length() < 0.5, "opening the panel does not move the cards: {before:?} -> {after:?}");
@@ -1382,8 +1384,8 @@ fn changes_panel_follows_the_ai_and_shows_diffs() {
 
     // The panel state is saved; the canvas makes room for it.
     assert!(h.state().world.changes_open);
-    assert!(h.state().viewport().max.x < 1400.0 - 200.0, "the canvas makes room for the panel");
-    h.get_by_label("Changements (2)").click();
+    assert!(h.state().viewport().max.y < 900.0 - 44.0 - 300.0, "the canvas makes room for the drawer");
+    h.get_by_label("Changements 2").click();
     steps(&mut h, 3);
     assert!(h.query_by_label("Fichier modifié src/main.rs").is_none(), "panel closed");
 }
@@ -1396,13 +1398,13 @@ fn the_interface_follows_the_system_language() {
     h.state_mut().world.projects[0].cwd = Some("~/api".into());
     add_card(&mut h, "a", pos2(40.0, 40.0));
     steps(&mut h, 2);
-    assert!(h.query_by_label("Project").is_some() && h.query_by_label("Show all").is_some());
+    assert!(h.query_by_label("Project").is_some() && h.query_by_label("Fit").is_some());
     h.get_by_label(&project_row("api")).click();
     steps(&mut h, 45);
     let now = tcanvas::shell::world::unix_now();
     h.state_mut().dispatch(vec![Event::Agent(changes("p-api", &[("src/main.rs", now - 1)]))]);
     steps(&mut h, 2);
-    h.get_by_label("Changes (1)").click();
+    h.get_by_label("Changes 1").click();
     steps(&mut h, 3);
     assert!(h.query_by_label("Follow").is_some() && h.query_by_label("Modified file src/main.rs").is_some());
     assert!(h.query_by_label("Suivre").is_none(), "no French left in the panel");
@@ -1411,7 +1413,7 @@ fn the_interface_follows_the_system_language() {
     steps(&mut h, 3);
     assert!(h.query_by_label("No difference from HEAD.").is_some());
     // Framed again in the room the panel leaves.
-    h.get_by_label("Show all").click();
+    h.get_by_label("Fit").click();
     steps(&mut h, 45);
     h.get_by_label("Close terminal a").click();
     steps(&mut h, 3);
@@ -1493,7 +1495,7 @@ fn status_filter_frames_its_terminals_and_clearing_it_brings_the_view_back() {
 
     // During the click, "busy" flips between running / idle (Claude at work): the bar does not move.
     let flip = |h: &mut Harness<'_, App>, k: usize| set_status(h, &busy, if k.is_multiple_of(2) { TermStatus::Running } else { TermStatus::Idle });
-    click_label_while(&mut h, "attend saisie 1", flip);
+    click_label_while(&mut h, "1 en attente", flip);
     steps(&mut h, 45);
     let stuck_rect = h.state().world.card(&stuck).unwrap().rect;
     assert!(h.state().filters.is_active());
@@ -1501,7 +1503,7 @@ fn status_filter_frames_its_terminals_and_clearing_it_brings_the_view_back() {
     assert!(h.query_by_label_contains("Effacer le filtre (1/3)").is_some(), "match count");
 
     // Clicking the chip again clears the filter: everything reappears and the previous view returns.
-    click_label_while(&mut h, "attend saisie 1", flip);
+    click_label_while(&mut h, "1 en attente", flip);
     steps(&mut h, 45);
     assert!(!h.state().filters.is_active(), "filter cleared");
     assert_eq!(h.state().world.camera, before, "back to the view from before the filter");
@@ -1538,8 +1540,8 @@ fn linked_groups(h: &mut Harness<'_, App>) {
 }
 
 #[test]
-fn the_header_and_its_second_row_keep_their_height() {
-    let dir = temp_dir("toolbar-height");
+fn the_header_is_the_only_row_above_the_canvas_and_keeps_its_height() {
+    let dir = temp_dir("header-height");
     let mut h = harness(&dir);
     linked_groups(&mut h);
     // Another project "writing": its row shows a pencil, and says so.
@@ -1549,7 +1551,8 @@ fn the_header_and_its_second_row_keep_their_height() {
     h.get_by_label(&project_row("api")).click();
     for _ in 0..30 {
         h.step();
-        assert!((h.state().viewport().min.y - 86.0).abs() <= 1.0, "52 points, then one row: {:?}", h.state().viewport());
+        assert!((h.state().viewport().min.y - 52.0).abs() <= 1.0, "52 points: {:?}", h.state().viewport());
+        assert!((h.state().viewport().max.y - (900.0 - 44.0)).abs() <= 1.0, "then the status bar: {:?}", h.state().viewport());
     }
     assert!(h.query_by_label("Ouvrir le projet site-web, fichiers en cours d'écriture").is_some());
     let button = h.get_by_label("Terminal").rect();
@@ -1571,9 +1574,12 @@ fn button_names_are_words_without_symbols() {
                 "Projet lié web",
                 "Lier à un projet",
                 "Masquer la liste À vous",
-                "Fermer le panneau Changements",
-                "Fermer le panneau Tâches",
-                "Effacer le filtre",
+                "Changements 0",
+                "Tâches 4",
+                "Agrandir le panneau",
+                "Fermer le panneau",
+                "Filtrer les terminaux",
+                "Tout voir",
                 "Afficher les raccourcis clavier",
             ],
         ),
@@ -1586,9 +1592,12 @@ fn button_names_are_words_without_symbols() {
                 "Linked project web",
                 "Link to a project",
                 "Hide the Your turn list",
-                "Close the Changes panel",
-                "Close the Tasks panel",
-                "Clear filter",
+                "Changes 0",
+                "Tasks 4",
+                "Enlarge the panel",
+                "Close the panel",
+                "Filter the terminals",
+                "Fit",
                 "Show the keyboard shortcuts",
             ],
         ),
@@ -1716,7 +1725,7 @@ fn scrolling_over_a_terminal_or_a_window_never_moves_the_canvas() {
 
 #[test]
 fn scrolling_the_changes_panel_never_moves_the_canvas() {
-    let dir = temp_dir("wheel-panel");
+    let dir = temp_dir("wheel-drawer");
     let mut h = harness(&dir);
     add_project(&mut h, "api", Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 500.0)));
     h.state_mut().world.projects[0].cwd = Some("~/api".into());
@@ -1729,7 +1738,7 @@ fn scrolling_the_changes_panel_never_moves_the_canvas() {
     let files: Vec<(&str, u64)> = files.iter().map(|(p, t)| (p.as_str(), *t)).collect();
     h.state_mut().dispatch(vec![Event::Agent(changes("p-api", &files))]);
     steps(&mut h, 2);
-    h.get_by_label("Changements (60)").click();
+    h.get_by_label("Changements 60").click();
     steps(&mut h, 45);
     let cam = h.state().world.camera;
     let p = h.get_by_label("Fichier modifié src/f3.rs").rect().center();
@@ -1776,7 +1785,7 @@ fn one_click_on_a_filter_is_enough_to_frame_its_terminals() {
     set_status(&mut h, &stuck, TermStatus::Running);
     set_status(&mut h, &stuck, TermStatus::WaitingInput);
     steps(&mut h, 3);
-    let p = h.get_by_label_contains("attend saisie 1").rect().center();
+    let p = h.get_by_label_contains("1 en attente").rect().center();
     h.event(egui::Event::PointerMoved(p));
     h.step();
     for pressed in [true, false] {
@@ -1809,7 +1818,7 @@ fn one_click_on_a_filter_frames_its_terminals_inside_an_open_group() {
     // Looking elsewhere in the group, zoomed in on "a".
     h.state_mut().world.camera = tcanvas::shell::world::Camera { center: h.state().world.card(&a).unwrap().rect.center(), zoom: 1.0 };
     let _ = h.try_run();
-    let p = h.get_by_label_contains("actif 1").rect().center();
+    let p = h.get_by_label_contains("1 actif").rect().center();
     h.event(egui::Event::PointerMoved(p));
     h.step();
     for pressed in [true, false] {
@@ -1917,7 +1926,7 @@ fn the_changes_button_opens_the_panel_on_diffs_and_commits() {
     h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Changes(set))]);
     steps(&mut h, 2);
 
-    h.get_by_label("Changements (0)").click();
+    h.get_by_label("Changements 0").click();
     steps(&mut h, 3);
     assert!(h.state().world.changes_open);
     assert!(h.query_by_label("Rien en cours : tout est commité.").is_some());
@@ -4334,10 +4343,15 @@ fn task_menu(h: &mut Harness<'_, App>, title: &str) {
     right_click_at(h, at);
 }
 
-/// The quick add field (the one text field in the panel, on the left).
+/// The quick add field: the one text field in the drawer.
 fn quick_add_field<'a>(h: &'a Harness<'_, App>) -> egui_kittest::Node<'a> {
-    use egui::accesskit::Role;
-    h.get_all_by_role(Role::TextInput).find(|n| n.rect().min.x < 400.0 && n.rect().min.y > 60.0).expect("the quick add field")
+    in_drawer(h, egui::accesskit::Role::TextInput).next().expect("the quick add field")
+}
+
+/// The widgets of the drawer with that role: between the canvas and the status bar.
+fn in_drawer<'a>(h: &'a Harness<'_, App>, role: egui::accesskit::Role) -> impl Iterator<Item = egui_kittest::Node<'a>> {
+    let (top, bottom) = (h.state().viewport().max.y, h.ctx.content_rect().max.y - 44.0);
+    h.query_all_by_role(role).filter(move |n| n.rect().min.y >= top && n.rect().max.y <= bottom)
 }
 
 #[test]
@@ -4346,7 +4360,7 @@ fn the_tasks_panel_adds_moves_and_removes_tasks() {
     let dir = temp_dir("tasks-panel");
     let mut h = harness(&dir);
     tasks_group(&mut h);
-    assert!(h.query_by_label("Tâches (0)").is_some(), "the toolbar button, before the list arrives");
+    assert!(h.query_by_label("Tâches 0").is_some(), "the toolbar button, before the list arrives");
     ctrl_shift(&h, Key::T);
     steps(&mut h, 3);
     assert!(h.state().world.tasks_open);
@@ -4377,7 +4391,7 @@ fn the_tasks_panel_adds_moves_and_removes_tasks() {
     // The list as the agent keeps it: sections in order, marks.
     h.state_mut().dispatch(vec![task_board("p-shop", shop_tasks())]);
     steps(&mut h, 3);
-    assert!(h.query_by_label("Tâches (4)").is_some(), "open tasks only");
+    assert!(h.query_by_label("Tâches 4").is_some(), "open tasks only");
     for label in ["À faire (3)", "Boîte de réception (1)", "Terminée (1)", "#k3f", "!!!", "attend #k3f", "prête", "2 notes"] {
         assert!(h.query_by_label(label).is_some(), "{label} missing");
     }
@@ -4425,7 +4439,7 @@ fn the_tasks_panel_adds_moves_and_removes_tasks() {
     assert!(h.query_by_label_contains("supprimée").is_none());
 
     // Closed by its button.
-    h.get_by_label("Tâches (4)").click();
+    h.get_by_label("Tâches 4").click();
     steps(&mut h, 3);
     assert!(!h.state().world.tasks_open && h.query_by_label("À faire (3)").is_none());
 }
@@ -4585,7 +4599,7 @@ fn without_the_agent_the_panel_is_read_only() {
     assert!(h.query_by_label("Invoice PDF").is_some(), "still shown");
     assert!(h.query_by_label("Actions de la tâche").is_none(), "no actions");
     use egui::accesskit::Role;
-    assert!(h.get_all_by_role(Role::TextInput).all(|n| n.rect().min.x > 400.0 || n.rect().min.y < 60.0), "no quick add");
+    assert!(in_drawer(&h, Role::TextInput).next().is_none(), "no quick add");
 }
 
 #[test]
@@ -4658,7 +4672,7 @@ fn the_tasks_panel_in_english() {
     let found = vec![protocol::FoundList { key: "/home/me/notes".into(), tasks: 1, why: protocol::FoundWhy::OwnFolder }];
     h.state_mut().dispatch(vec![Event::ToggleTasks, task_board_with("p-shop", shop_tasks(), found)]);
     steps(&mut h, 3);
-    for label in ["Tasks (4)", "Tasks · shop", "To do (3)", "Inbox (1)", "Done (1)", "waits for #k3f", "ready", "2 notes", "Another task list may be this project's: /home/me/notes (1 task)."] {
+    for label in ["Tasks 4", "To do (3)", "Inbox (1)", "Done (1)", "waits for #k3f", "ready", "2 notes", "Another task list may be this project's: /home/me/notes (1 task)."] {
         assert!(h.query_by_label(label).is_some(), "{label} missing");
     }
     task_menu(&mut h, "About page");
@@ -5037,23 +5051,6 @@ fn the_header_fits_a_900_point_window_with_four_links_and_a_long_branch() {
 }
 
 #[test]
-fn the_row_under_the_header_keeps_everything_within_reach_in_a_narrow_window() {
-    let dir = temp_dir("toolbar-narrow");
-    let mut h = harness(&dir);
-    shop_group(&mut h);
-    h.set_size(Vec2::new(640.0, 700.0));
-    steps(&mut h, 3);
-    h.get_by_label("Déplier la colonne").click();
-    steps(&mut h, 4);
-    let row = Rect::from_min_max(pos2(288.0, 52.0), pos2(640.0, h.state().viewport().min.y));
-    assert!(row.contains_rect(widget_rect(&h, "Tâches (0)")), "the panels' buttons first");
-    let fit = widget_rect(&h, "Tout voir");
-    assert!(!row.contains_rect(fit), "further right: {fit:?}");
-    wheel_at(&mut h, row.center(), -3000.0);
-    assert!(row.contains_rect(widget_rect(&h, "Tout voir")), "the wheel brings it");
-}
-
-#[test]
 fn a_name_is_typed_in_a_narrow_window_too() {
     let dir = temp_dir("rename-narrow");
     let mut h = harness(&dir);
@@ -5326,9 +5323,9 @@ fn closing_a_project_during_a_camera_flight_still_frames_the_next_one() {
     assert!(sees_whole(&h, project_rect(&h, "p-web")));
 }
 
-// --- Changes panel: split and line wrap ------------------------------------------------------
+// --- Changes: split and line wrap ------------------------------------------------------
 
-/// The `api` project with its Changes panel open on two files, and the diff of the first one.
+/// The `api` project with its Changes open on two files, and the diff of the first one.
 fn changes_open(h: &mut Harness<'_, App>, diff: &str) {
     if h.state().world.project("p-api").is_none() {
         add_project(h, "api", Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 500.0)));
@@ -5348,42 +5345,47 @@ const SPLIT_EN: &str = "Drag to resize the list and the diff · double-click: de
 #[test]
 fn the_list_and_the_diff_are_resized_by_dragging_the_line_between_them() {
     let dir = temp_dir("changes-split");
-    let y;
+    let x;
     {
         let mut h = harness(&dir);
         changes_open(&mut h, "+new\n");
         let start = widget_rect(&h, SPLIT_FR).center();
-        let diff = h.get_by_label("+new").rect().min.y;
-        drag(&mut h, start, start + Vec2::new(0.0, 250.0));
-        y = widget_rect(&h, SPLIT_FR).center().y;
-        assert!((y - start.y - 250.0).abs() < 12.0, "follows the pointer even with a short list: {} -> {y}", start.y);
-        assert!((h.get_by_label("+new").rect().min.y - diff - (y - start.y)).abs() < 1.0, "the diff starts lower");
+        assert!((start.x - 288.0 - 344.0).abs() < 6.0, "344 points by default: {start:?}");
+        let diff = h.get_by_label("+new").rect().min.x;
+        drag(&mut h, start, start + Vec2::new(250.0, 0.0));
+        x = widget_rect(&h, SPLIT_FR).center().x;
+        assert!((x - start.x - 250.0).abs() < 12.0, "follows the pointer: {} -> {x}", start.x);
+        assert!((h.get_by_label("+new").rect().min.x - diff - (x - start.x)).abs() < 1.0, "the diff starts further right");
 
         // Never out of sight, at either end.
         let at = widget_rect(&h, SPLIT_FR).center();
-        drag(&mut h, at, pos2(at.x, 895.0));
-        let low = widget_rect(&h, SPLIT_FR).center();
-        assert!(low.y < 900.0 - 80.0 && low.y > y, "room left for the diff: {low:?}");
-        drag(&mut h, low, pos2(low.x, 5.0));
-        let high = widget_rect(&h, SPLIT_FR).center();
-        assert!(high.y > h.get_by_label("Fichier modifié src/main.rs").rect().max.y, "room left for the list: {high:?}");
+        drag(&mut h, at, pos2(1395.0, at.y));
+        let right = widget_rect(&h, SPLIT_FR).center();
+        assert!(right.x < 1400.0 - 250.0 && right.x > x, "room left for the diff: {right:?}");
+        drag(&mut h, right, pos2(292.0, right.y));
+        let left = widget_rect(&h, SPLIT_FR).center();
+        assert!(left.x > 288.0 + 180.0 && left.x >= h.get_by_label("Fichier modifié src/main.rs").rect().max.x, "room left for the list: {left:?}");
 
-        drag(&mut h, high, pos2(high.x, y));
+        drag(&mut h, left, pos2(x, left.y));
         h.state_mut().save_now();
     }
     // Kept after a restart, then back to the default with a double-click.
     let mut h = harness(&dir);
     changes_open(&mut h, "+new\n");
     let split = widget_rect(&h, SPLIT_FR).center();
-    assert!((split.y - y).abs() < 12.0, "{} vs {y}", split.y);
+    assert!((split.x - x).abs() < 12.0, "{} vs {x}", split.x);
+    double_click_at(&mut h, split);
+    assert!((widget_rect(&h, SPLIT_FR).center().x - 288.0 - 344.0).abs() < 6.0, "back to the default");
+}
+
+fn double_click_at(h: &mut Harness<'_, App>, p: Pos2) {
     for _ in 0..2 {
-        h.drag_at(split);
+        h.drag_at(p);
         h.step();
-        h.drop_at(split);
+        h.drop_at(p);
         h.step();
     }
-    steps(&mut h, 3);
-    assert!(widget_rect(&h, SPLIT_FR).center().y < split.y - 100.0, "default: the list takes what it needs");
+    steps(h, 3);
 }
 
 #[test]
@@ -7148,4 +7150,678 @@ fn an_interrupted_merge_is_said_at_the_agent_start() {
         }
     }
     assert_eq!(h.state().changes.interrupted("p-shop"), None, "closed");
+}
+
+// --- Status bar and drawer -------------------------------------------------------------------
+
+const EDGE_FR: &str = "Glisser pour redimensionner le panneau · double-clic : taille par défaut";
+
+/// The `shop` project, opened and framed, with a terminal, its tasks and two modified files.
+fn drawer_scene(h: &mut Harness<'_, App>) -> String {
+    let card = {
+        add_project(h, "shop", Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 500.0)));
+        h.state_mut().world.projects[0].cwd = Some("/home/me/shop".into());
+        add_card(h, "server", pos2(40.0, 40.0))
+    };
+    agent_hello(h);
+    let now = tcanvas::shell::world::unix_now();
+    let files = changes("p-shop", &[("src/main.rs", now - 60), ("src/old.rs", now - 600)]);
+    h.state_mut().dispatch(vec![Event::EnterSpace("p-shop".into()), task_board("p-shop", shop_tasks()), Event::Agent(files)]);
+    steps(h, 45);
+    card
+}
+
+fn drawer_tab(h: &Harness<'_, App>) -> Option<tcanvas::features::drawer::Tab> {
+    tcanvas::features::drawer::open_tab(&h.state().world)
+}
+
+/// The view is the app's framing of the open project.
+fn framed(h: &Harness<'_, App>) -> bool {
+    let project = project_rect(h, "p-shop");
+    (screen_of(h, project).center() - h.state().viewport().center()).length() < 1.0 && sees_whole(h, project)
+}
+
+fn type_text(h: &mut Harness<'_, App>, text: &str) {
+    h.event(egui::Event::Text(text.into()));
+    steps(h, 2);
+}
+
+#[test]
+fn the_status_bar_opens_and_closes_each_tab() {
+    use tcanvas::features::drawer::Tab;
+    let dir = temp_dir("drawer-tabs");
+    {
+        let mut h = harness(&dir);
+        drawer_scene(&mut h);
+        assert_eq!(drawer_tab(&h), None, "closed by default");
+        let full = h.state().viewport();
+        assert!(h.query_by_label("Fermer le panneau").is_none() && h.query_by_label(EDGE_FR).is_none());
+        for (button, tab, shown) in [("Changements 2", Tab::Changes, "Fichier modifié src/main.rs"), ("Tâches 4", Tab::Tasks, "Invoice PDF")] {
+            h.get_by_label(button).click();
+            steps(&mut h, 3);
+            assert_eq!(drawer_tab(&h), Some(tab));
+            assert!(h.get_by_label(shown).rect().min.y > h.state().viewport().max.y, "{shown}: under the canvas");
+            h.get_by_label(button).click();
+            steps(&mut h, 3);
+            assert_eq!(drawer_tab(&h), None);
+            assert!(h.query_by_label(shown).is_none() && h.state().viewport() == full, "{button}: closed");
+        }
+        // One at a time: the other tab takes its place, at the same height.
+        h.get_by_label("Tâches 4").click();
+        steps(&mut h, 3);
+        let canvas = h.state().viewport();
+        h.get_by_label("Changements 2").click();
+        steps(&mut h, 3);
+        assert_eq!((drawer_tab(&h), h.state().viewport()), (Some(Tab::Changes), canvas));
+        h.get_by_label("Fermer le panneau").click();
+        steps(&mut h, 3);
+        assert_eq!(drawer_tab(&h), None);
+        h.get_by_label("Tâches 4").click();
+        steps(&mut h, 3);
+        h.state_mut().save_now();
+    }
+    let h = harness(&dir);
+    assert_eq!(drawer_tab(&h), Some(Tab::Tasks), "kept after a restart");
+}
+
+#[test]
+fn the_drawer_is_resized_enlarged_and_its_height_kept() {
+    let dir = temp_dir("drawer-height");
+    let room = 900.0 - 52.0 - 44.0;
+    let height = |h: &Harness<'_, App>| 900.0 - 44.0 - h.state().viewport().max.y;
+    {
+        let mut h = harness(&dir);
+        drawer_scene(&mut h);
+        h.get_by_label("Changements 2").click();
+        steps(&mut h, 3);
+        assert!((height(&h) - room * 0.45).abs() < 2.0, "{}", height(&h));
+        h.get_by_label("Agrandir le panneau").click();
+        steps(&mut h, 3);
+        assert!((height(&h) - room * 0.7).abs() < 2.0, "{}", height(&h));
+        h.get_by_label("Réduire le panneau").click();
+        steps(&mut h, 3);
+        assert!((height(&h) - room * 0.45).abs() < 2.0);
+
+        let edge = widget_rect(&h, EDGE_FR).center();
+        drag(&mut h, edge, edge - Vec2::new(0.0, 60.0));
+        assert!((height(&h) - room * 0.45 - 60.0).abs() < 8.0, "follows the pointer: {}", height(&h));
+        for (to, expected) in [(5.0, room - 160.0), (890.0, 180.0)] {
+            let edge = widget_rect(&h, EDGE_FR).center();
+            drag(&mut h, edge, pos2(edge.x, to));
+            assert!((height(&h) - expected).abs() < 1.0, "dragged to {to}: {}", height(&h));
+        }
+        let edge = widget_rect(&h, EDGE_FR).center();
+        drag(&mut h, edge, pos2(edge.x, 856.0 - 300.0));
+        h.state_mut().save_now();
+    }
+    let mut h = harness(&dir);
+    steps(&mut h, 3);
+    let kept = height(&h);
+    assert!((kept - 300.0).abs() < 8.0, "kept after a restart: {kept}");
+    // A short window gives way to the canvas without forgetting the height; a shorter one is shared.
+    h.set_size(Vec2::new(1400.0, 480.0));
+    steps(&mut h, 3);
+    assert_eq!(h.state().viewport().height(), 160.0);
+    h.get_by_label("Agrandir le panneau").click();
+    steps(&mut h, 3);
+    assert_eq!(h.state().viewport().height(), 160.0, "enlarged too");
+    h.set_size(Vec2::new(1400.0, 400.0));
+    steps(&mut h, 3);
+    assert_eq!(h.state().viewport().height(), (400.0 - 96.0) / 2.0);
+    h.set_size(Vec2::new(1400.0, 900.0));
+    steps(&mut h, 3);
+    h.get_by_label("Réduire le panneau").click();
+    steps(&mut h, 3);
+    assert_eq!(height(&h), kept);
+    // Long after that click: not the third of a triple one.
+    steps(&mut h, 45);
+    let edge = widget_rect(&h, EDGE_FR).center();
+    double_click_at(&mut h, edge);
+    assert!((height(&h) - room * 0.45).abs() < 2.0, "a double-click: the default height");
+}
+
+#[test]
+fn ctrl_shift_t_opens_tasks_and_focuses_the_quick_add() {
+    use tcanvas::features::drawer::Tab;
+    let dir = temp_dir("drawer-ctrl-t");
+    let mut h = harness(&dir);
+    let card = drawer_scene(&mut h);
+    h.state_mut().dispatch(vec![Event::FocusCard(card.clone()), Event::ToggleChanges]);
+    steps(&mut h, 3);
+    ctrl_shift(&h, Key::T);
+    steps(&mut h, 3);
+    assert_eq!(drawer_tab(&h), Some(Tab::Tasks), "in place of the changes");
+    type_text(&mut h, "Dark mode");
+    assert_eq!(h.state().tasks.quick_text(), "Dark mode");
+    assert!(h.state().cards.written(&card).is_empty(), "{:?}", h.state().cards.written(&card));
+    // Closed by the same shortcut: the terminal has the keyboard again, the text waits.
+    ctrl_shift(&h, Key::T);
+    steps(&mut h, 3);
+    assert_eq!(drawer_tab(&h), None);
+    type_text(&mut h, "ls");
+    assert_eq!(String::from_utf8_lossy(&h.state().cards.written(&card)), "ls");
+    assert_eq!(h.state().tasks.quick_text(), "Dark mode");
+}
+
+#[test]
+fn escape_in_the_quick_add_gives_the_keyboard_back_and_never_reaches_the_terminal() {
+    let dir = temp_dir("drawer-escape");
+    let mut h = harness(&dir);
+    let card = drawer_scene(&mut h);
+    h.state_mut().dispatch(vec![Event::FocusCard(card.clone())]);
+    ctrl_shift(&h, Key::T);
+    steps(&mut h, 3);
+    type_text(&mut h, "Dark mode");
+    h.key_press(Key::Escape);
+    steps(&mut h, 3);
+    assert!(h.state().cards.written(&card).is_empty(), "Escape would interrupt what runs there");
+    assert_eq!(h.state().world.focused.as_deref(), Some(card.as_str()));
+    type_text(&mut h, "ls");
+    assert_eq!(String::from_utf8_lossy(&h.state().cards.written(&card)), "ls");
+}
+
+/// Typed text stays, whatever the drawer does.
+#[test]
+fn text_typed_in_the_drawer_survives_its_tabs_its_size_and_the_open_project() {
+    let dir = temp_dir("drawer-text");
+    let mut h = harness(&dir);
+    drawer_scene(&mut h);
+    add_project(&mut h, "web", Rect::from_min_size(pos2(9000.0, 0.0), Vec2::new(800.0, 500.0)));
+    ctrl_shift(&h, Key::T);
+    steps(&mut h, 3);
+    type_text(&mut h, "Dark mode");
+    for label in ["Agrandir le panneau", "Changements 2", "Tâches 4", "Réduire le panneau", "Fermer le panneau", "Tâches 4"] {
+        h.get_by_label(label).click();
+        steps(&mut h, 3);
+        assert_eq!(h.state().tasks.quick_text(), "Dark mode", "{label}");
+    }
+    // The task editor, over the drawer.
+    h.get_by_label("Invoice PDF").click();
+    steps(&mut h, 3);
+    let title = h.get_all_by_role(egui::accesskit::Role::TextInput).find(|n| n.value().as_deref() == Some("Invoice PDF")).expect("the title's field");
+    title.focus();
+    title.type_text(" v2");
+    steps(&mut h, 2);
+    for ev in [Event::ToggleChanges, Event::ToggleChanges, Event::EnterSpace("p-web".into()), Event::EnterSpace("p-shop".into()), Event::ShowChanges] {
+        h.state_mut().dispatch(vec![ev.clone()]);
+        steps(&mut h, 3);
+        assert_eq!(h.state().tasks.editor().map(|e| e.title.as_str()), Some("Invoice PDF v2"), "{ev:?}");
+    }
+    assert_eq!(h.state().tasks.quick_text(), "Dark mode");
+}
+
+#[test]
+fn showing_a_task_borrows_the_keyboard_until_the_drawer_closes() {
+    use tcanvas::features::drawer::Tab;
+    let dir = temp_dir("drawer-show-task");
+    let mut h = harness(&dir);
+    let card = drawer_scene(&mut h);
+    h.state_mut().dispatch(vec![Event::FocusCard(card.clone()), Event::ShowChanges]);
+    steps(&mut h, 3);
+    h.state_mut().dispatch(vec![Event::ShowTask { project: "p-shop".into(), task: "pdf".into() }]);
+    steps(&mut h, 3);
+    assert_eq!(drawer_tab(&h), Some(Tab::Tasks), "the right tab, even with the other one open");
+    assert_eq!(h.state().world.focused, None);
+    h.get_by_label("Fermer le panneau").click();
+    steps(&mut h, 3);
+    assert_eq!(h.state().world.focused.as_deref(), Some(card.as_str()), "given back");
+    // Left for good meanwhile (a click on the empty canvas): not given back.
+    h.state_mut().dispatch(vec![Event::ShowTask { project: "p-shop".into(), task: "pdf".into() }]);
+    steps(&mut h, 3);
+    h.state_mut().dispatch(vec![Event::Unfocus]);
+    h.get_by_label("Fermer le panneau").click();
+    steps(&mut h, 3);
+    assert_eq!(h.state().world.focused, None);
+}
+
+#[test]
+fn one_click_on_a_chip_filters_even_while_counts_change() {
+    let dir = temp_dir("chips-click");
+    let mut h = harness(&dir);
+    let stuck = add_card(&mut h, "stuck", pos2(6000.0, 4000.0));
+    let busy = add_card(&mut h, "busy", pos2(0.0, 0.0));
+    set_status(&mut h, &stuck, TermStatus::WaitingInput);
+    set_status(&mut h, &busy, TermStatus::Running);
+    steps(&mut h, 3);
+    assert!(h.query_by_label("1 actif").is_some() && h.query_by_label_contains("0 ").is_none(), "no chip at zero");
+    let before = widget_rect(&h, "1 en attente");
+    // Every frame of the click, another status comes and goes, and tmux goes missing.
+    let flip = |h: &mut Harness<'_, App>, k: usize| {
+        set_status(h, &busy, [TermStatus::Idle, TermStatus::Exited(1), TermStatus::Idle][k]);
+        h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Error { problem: protocol::Problem::TmuxMissing { detail: "x".into() } })]);
+        assert_eq!(widget_rect(h, if k == 0 { "1 en attente" } else { "0 actif" }).min.y, before.min.y);
+    };
+    click_label_while(&mut h, "1 en attente", flip);
+    h.step();
+    assert_eq!(widget_rect(&h, "1 en attente"), before, "still under the pointer, now that it is on");
+    assert!(h.query_by_label("0 actif").is_some() && h.query_by_label("1 inactif").is_none() && h.query_by_label("tmux absent").is_none());
+    assert!(h.query_by_label("Effacer le filtre (1/2)").is_some(), "one click was enough");
+    // The pointer leaves: the chips follow the statuses again.
+    h.event(egui::Event::PointerMoved(pos2(700.0, 400.0)));
+    steps(&mut h, 45);
+    assert!(h.query_by_label("0 actif").is_none() && h.query_by_label("1 inactif").is_some() && h.query_by_label("tmux absent").is_some());
+    assert!(sees_whole(&h, h.state().world.card(&stuck).unwrap().rect));
+}
+
+#[test]
+fn ctrl_shift_f_opens_the_filter_field_and_escape_gives_the_keyboard_back() {
+    use egui::accesskit::Role;
+    let dir = temp_dir("filter-field");
+    let mut h = harness(&dir);
+    let card = drawer_scene(&mut h);
+    h.state_mut().dispatch(vec![Event::FocusCard(card.clone())]);
+    steps(&mut h, 2);
+    let fields = |h: &Harness<'_, App>| h.query_all_by_role(Role::TextInput).count();
+    assert_eq!(fields(&h), 0, "a magnifier");
+    ctrl_shift(&h, Key::F);
+    steps(&mut h, 2);
+    assert_eq!(fields(&h), 1);
+    assert!(h.query_by_label("Filtrer les terminaux").is_none());
+    h.key_press(Key::Escape);
+    steps(&mut h, 3);
+    assert_eq!(fields(&h), 0, "empty: a magnifier again");
+    assert_eq!(h.state().world.focused.as_deref(), Some(card.as_str()));
+    // With some text it stays, and the filter with it.
+    h.get_by_label("Filtrer les terminaux").click();
+    steps(&mut h, 3);
+    type_text(&mut h, "serv");
+    h.key_press(Key::Escape);
+    steps(&mut h, 3);
+    assert_eq!((fields(&h), h.state().filters.text.as_str()), (1, "serv"));
+    type_text(&mut h, "ls");
+    assert_eq!(String::from_utf8_lossy(&h.state().cards.written(&card)), "ls", "nothing but what was typed after Escape");
+    h.get_by_label("Effacer le filtre (1/1)").click();
+    steps(&mut h, 3);
+    assert_eq!(fields(&h), 0);
+}
+
+#[test]
+fn closing_the_drawer_while_filtering_leaves_the_keyboard_to_the_filter() {
+    let dir = temp_dir("filter-drawer-close");
+    let mut h = harness(&dir);
+    let card = drawer_scene(&mut h);
+    h.state_mut().dispatch(vec![Event::FocusCard(card.clone()), Event::ToggleTasks]);
+    steps(&mut h, 3);
+    ctrl_shift(&h, Key::F);
+    steps(&mut h, 3);
+    type_text(&mut h, "se");
+    ctrl_shift(&h, Key::T);
+    steps(&mut h, 3);
+    type_text(&mut h, "rv");
+    assert_eq!((h.state().filters.text.as_str(), h.state().world.focused.as_deref()), ("serv", None));
+    h.key_press(Key::Escape);
+    steps(&mut h, 3);
+    assert!(h.state().cards.written(&card).is_empty(), "Escape leaves the filter, it interrupts nothing");
+    assert_eq!(h.state().world.focused.as_deref(), Some(card.as_str()));
+}
+
+#[test]
+fn escape_gives_the_keyboard_back_after_a_click_in_the_drawer() {
+    let dir = temp_dir("drawer-click-escape");
+    let mut h = harness(&dir);
+    let card = drawer_scene(&mut h);
+    h.state_mut().dispatch(vec![Event::FocusCard(card.clone())]);
+    steps(&mut h, 2);
+    ctrl_shift(&h, Key::T);
+    steps(&mut h, 3);
+    type_text(&mut h, "abc");
+    h.get_by_label("Agrandir le panneau").click();
+    steps(&mut h, 3);
+    assert_eq!(h.state().world.focused, None);
+    h.key_press(Key::Escape);
+    steps(&mut h, 3);
+    assert_eq!(h.state().world.focused.as_deref(), Some(card.as_str()));
+    type_text(&mut h, "ls");
+    assert_eq!(h.state().cards.written(&card), b"ls", "not the Escape");
+    assert_eq!(h.state().tasks.quick_text(), "abc", "and nothing typed is lost");
+}
+
+#[test]
+fn a_pointer_left_on_the_chips_does_not_hide_problems_for_long() {
+    let dir = temp_dir("chips-rest");
+    let mut h = harness(&dir);
+    let card = drawer_scene(&mut h);
+    set_status(&mut h, &card, TermStatus::Running);
+    steps(&mut h, 3);
+    h.event(egui::Event::PointerMoved(widget_rect(&h, "1 actif").center()));
+    steps(&mut h, 3);
+    h.state_mut().agent_failed("no WSL");
+    set_status(&mut h, &card, TermStatus::WaitingInput);
+    steps(&mut h, 3);
+    assert!(h.query_by_label("agent absent").is_none(), "someone may be about to click");
+    for _ in 0..300 {
+        h.step();
+        if h.query_by_label("agent absent").is_some() {
+            break;
+        }
+    }
+    assert!(h.query_by_label("agent absent").is_some() && h.query_by_label("1 en attente").is_some() && h.query_by_label("0 actif").is_none());
+}
+
+#[test]
+fn undo_and_errors_stay_in_view_when_the_tasks_are_scrolled() {
+    let dir = temp_dir("tasks-outcome");
+    let mut h = harness(&dir);
+    drawer_scene(&mut h);
+    let model = shop_tasks()[0].clone();
+    let tasks = (0..40)
+        .map(|i| protocol::Task { id: format!("id{i}"), reference: format!("r{i}"), title: format!("Task number {i}"), status: protocol::TaskStatus::Todo, depends_on: vec![], ..model.clone() })
+        .collect();
+    h.state_mut().dispatch(vec![task_board("p-shop", tasks), Event::ToggleTasks]);
+    steps(&mut h, 4);
+    let at = widget_rect(&h, "Task number 3").center();
+    wheel_at(&mut h, at, -600.0);
+    steps(&mut h, 30);
+    let top = h.state().viewport().max.y;
+    let in_view = |h: &Harness<'_, App>, label: &str| h.query_by_label(label).is_some_and(|n| n.rect().min.y > top && n.rect().max.y < h.ctx.content_rect().max.y - 40.0);
+    let seen: Vec<String> = (4..40)
+        .map(|i| format!("Task number {i}"))
+        .filter(|l| h.query_all_by_label(l).next().is_some_and(|n| n.rect().min.y > top + 60.0 && n.rect().max.y < h.ctx.content_rect().max.y - 60.0))
+        .collect();
+    h.event(egui::Event::PointerGone);
+    steps(&mut h, 5);
+    task_menu(&mut h, &seen[2]);
+    h.get_by_label("Supprimer").click();
+    steps(&mut h, 3);
+    let (id, ..) = last_edit(&h);
+    edited(&mut h, id, None);
+    steps(&mut h, 3);
+    assert!(in_view(&h, "Rétablir"));
+    h.event(egui::Event::PointerGone);
+    steps(&mut h, 5);
+    task_menu(&mut h, &seen[1]);
+    h.get_by_label("Monter").click();
+    steps(&mut h, 3);
+    let (id, ..) = last_edit(&h);
+    edited(&mut h, id, Some(protocol::Problem::TasksFailed { detail: "disk full".into() }));
+    steps(&mut h, 3);
+    assert!(in_view(&h, "Liste de tâches non enregistrée : disk full") && in_view(&h, "Rétablir"));
+}
+
+#[test]
+fn typing_a_filter_never_reaches_a_terminal() {
+    let dir = temp_dir("filter-typing");
+    let mut h = harness(&dir);
+    let card = drawer_scene(&mut h);
+    h.state_mut().dispatch(vec![Event::FocusCard(card.clone())]);
+    steps(&mut h, 2);
+    ctrl_shift(&h, Key::F);
+    h.step();
+    for text in ["s", "e", "r"] {
+        h.event(egui::Event::Text(text.into()));
+        h.step();
+    }
+    h.key_press(Key::Enter);
+    steps(&mut h, 3);
+    // After Enter the matches are looked at: nothing has the keyboard.
+    type_text(&mut h, "rm");
+    assert_eq!(h.state().filters.text, "ser");
+    assert!(h.state().cards.written(&card).is_empty(), "{:?}", h.state().cards.written(&card));
+}
+
+#[test]
+fn hooks_and_agent_problems_show_with_their_button() {
+    let dir = temp_dir("problems");
+    let mut h = harness(&dir);
+    drawer_scene(&mut h);
+    for label in ["hooks", "agent absent", "tmux absent", "Installer", "Réessayer"] {
+        assert!(h.query_by_label(label).is_none(), "{label}: all is well");
+    }
+    let hooks = |hooks| Event::Agent(AgentEvent::HooksChanged { hooks });
+    h.state_mut().dispatch(vec![hooks(protocol::Hooks::Missing)]);
+    steps(&mut h, 2);
+    assert!(h.query_by_label("hooks").is_some());
+    h.get_by_label("Installer").click();
+    steps(&mut h, 2);
+    assert!(h.state().agent_sent().contains(&protocol::AgentCmd::InstallHooks));
+    h.state_mut().dispatch(vec![hooks(protocol::Hooks::Installed)]);
+    steps(&mut h, 2);
+    assert!(h.query_by_label("hooks").is_none());
+
+    h.state_mut().agent_failed("no WSL");
+    steps(&mut h, 2);
+    assert!(h.query_by_label("agent absent").is_some());
+    h.get_by_label("Réessayer").click();
+    steps(&mut h, 2);
+    assert!(h.query_by_label("agent absent").is_none(), "started again");
+}
+
+/// Every problem at once, a tab open, a filter typed, terminals in every status: whatever the width,
+/// the problems and their button are within reach, and nothing overlaps.
+#[test]
+fn problems_stay_within_reach_in_a_narrow_window() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT as _;
+    for (width, agent_missing) in [(640.0, false), (640.0, true), (1000.0, false), (1000.0, true), (1400.0, false), (2400.0, true)] {
+        let dir = temp_dir(&format!("problems-{width}-{agent_missing}"));
+        let mut h = harness(&dir);
+        drawer_scene(&mut h);
+        for (k, status) in [TermStatus::WaitingInput, TermStatus::Running, TermStatus::Idle, TermStatus::Exited(1), TermStatus::Dead].into_iter().enumerate() {
+            let id = add_card(&mut h, &format!("t{k}"), pos2(700.0 * (k + 1) as f32, 40.0));
+            set_status(&mut h, &id, status);
+        }
+        h.set_size(Vec2::new(width, 700.0));
+        // The layout cannot be written.
+        std::fs::create_dir_all(dir.join("layout.json.tmp")).unwrap();
+        h.state_mut().save_now();
+        let tmux = Event::Agent(AgentEvent::Error { problem: protocol::Problem::TmuxMissing { detail: "not found".into() } });
+        h.state_mut().dispatch(vec![tmux, Event::Agent(AgentEvent::HooksChanged { hooks: protocol::Hooks::Missing }), Event::ShowChanges]);
+        if agent_missing {
+            h.state_mut().agent_failed("no WSL");
+        }
+        ctrl_shift(&h, Key::F);
+        steps(&mut h, 2);
+        type_text(&mut h, "shop");
+        let bar = Rect::from_min_max(pos2(h.state().viewport().min.x, 700.0 - 44.0), pos2(width, 700.0));
+        let mut parts: Vec<(String, Rect)> = h
+            .query_all_by_role(Role::Button)
+            .filter(|n| bar.contains(n.rect().center()))
+            .map(|n| (n.accesskit_node().label().map(|l| l.to_string()).unwrap_or_default(), n.rect()))
+            // Scrolled out of their part of the bar when narrow.
+            .filter(|(name, _)| !name.starts_with(|c: char| c.is_ascii_digit()) || name.ends_with("problèmes"))
+            .collect();
+        parts.sort_by(|a, b| a.1.min.x.total_cmp(&b.1.min.x));
+        for (name, rect) in &parts {
+            assert!(bar.contains_rect(*rect), "{width}: {name} out of the bar: {rect:?}");
+        }
+        for pair in parts.windows(2) {
+            assert!(pair[0].1.max.x <= pair[1].1.min.x, "{width}: {} over {}", pair[0].0, pair[1].0);
+        }
+        for name in ["Changements 2", "Tâches 4", "Agrandir le panneau", "Fermer le panneau", "Tout voir", "Effacer le filtre (6/6)"] {
+            assert!(parts.iter().any(|(n, _)| n == name), "{width}: {name} missing: {parts:?}");
+        }
+        if h.query_by_label("3 problèmes").is_some() {
+            assert!(width < 2000.0);
+            h.get_by_label("3 problèmes").click();
+            steps(&mut h, 3);
+        }
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 700.0));
+        let (what, button) = if agent_missing { ("agent absent", "Réessayer") } else { ("hooks", "Installer") };
+        for label in ["tmux absent", "disposition non enregistrée", what, button] {
+            assert!(screen.contains_rect(widget_rect(&h, label)), "{width}: {label} out of sight");
+        }
+        let sent = h.state().agent_sent().len();
+        h.get_by_label(button).click();
+        steps(&mut h, 3);
+        if agent_missing {
+            assert!(h.query_by_label("agent absent").is_none(), "{width}: started again");
+        } else {
+            assert_eq!(h.state().agent_sent()[sent..], [protocol::AgentCmd::InstallHooks], "{width}");
+        }
+    }
+}
+
+#[test]
+fn the_status_chips_scroll_when_the_bar_is_too_narrow() {
+    let dir = temp_dir("bar-narrow");
+    let mut h = harness(&dir);
+    drawer_scene(&mut h);
+    for (k, status) in [TermStatus::WaitingInput, TermStatus::Running, TermStatus::Idle, TermStatus::Exited(1), TermStatus::Dead].into_iter().enumerate() {
+        let id = add_card(&mut h, &format!("t{k}"), pos2(700.0 * (k + 1) as f32, 40.0));
+        set_status(&mut h, &id, status);
+    }
+    h.set_size(Vec2::new(640.0, 700.0));
+    steps(&mut h, 3);
+    let fit = widget_rect(&h, "Tout voir");
+    let inside = |h: &Harness<'_, App>| widget_rect(h, "1 arrêté").max.x <= widget_rect(h, "Tout voir").min.x;
+    assert!(!inside(&h), "the last chip is further right");
+    let over = widget_rect(&h, "1 en attente").center();
+    let cam = h.state().world.camera;
+    wheel_at(&mut h, over, -3000.0);
+    assert!(inside(&h), "the wheel brings it");
+    assert_eq!((h.state().world.camera, widget_rect(&h, "Tout voir")), (cam, fit));
+    // The rail expanded in that window leaves no room at all: the whole bar scrolls.
+    h.get_by_label("Déplier la colonne").click();
+    h.state_mut().dispatch(vec![Event::ShowChanges]);
+    steps(&mut h, 4);
+    let bar = Rect::from_min_max(pos2(288.0, 656.0), pos2(640.0, 700.0));
+    assert!(bar.contains_rect(widget_rect(&h, "Changements 2")));
+    wheel_at(&mut h, bar.center(), -3000.0);
+    assert!(bar.contains_rect(widget_rect(&h, "Tout voir")), "{:?}", widget_rect(&h, "Tout voir"));
+}
+
+#[test]
+fn a_framed_view_is_framed_again_when_the_drawer_opens() {
+    let dir = temp_dir("drawer-framed");
+    let mut h = harness(&dir);
+    drawer_scene(&mut h);
+    assert!(framed(&h));
+    let zoom = h.state().world.camera.zoom;
+    for label in ["Changements 2", "Agrandir le panneau", "Tâches 4", "Fermer le panneau"] {
+        h.get_by_label(label).click();
+        steps(&mut h, 3);
+        assert!(framed(&h), "{label}: {:?} in {:?}", screen_of(&h, project_rect(&h, "p-shop")), h.state().viewport());
+    }
+    assert!((h.state().world.camera.zoom - zoom).abs() < 1e-4, "back as it was");
+    h.get_by_label("Changements 2").click();
+    steps(&mut h, 3);
+    let edge = widget_rect(&h, EDGE_FR).center();
+    drag(&mut h, edge, edge - Vec2::new(0.0, 80.0));
+    assert!(framed(&h), "resized by hand");
+    // The window gets smaller: the cards stay where they are, as without a drawer.
+    let before = screen_of(&h, project_rect(&h, "p-shop"));
+    h.set_size(Vec2::new(1300.0, 800.0));
+    steps(&mut h, 3);
+    assert!((screen_of(&h, project_rect(&h, "p-shop")).min - before.min).length() < 0.5);
+}
+
+#[test]
+fn a_moved_view_stays_put_when_the_drawer_opens() {
+    let dir = temp_dir("drawer-moved");
+    let mut h = harness(&dir);
+    drawer_scene(&mut h);
+    pan_by_hand(&mut h, Vec2::new(40.0, -30.0));
+    let before = screen_of(&h, project_rect(&h, "p-shop"));
+    for label in ["Changements 2", "Agrandir le panneau", "Tâches 4", "Fermer le panneau"] {
+        h.get_by_label(label).click();
+        steps(&mut h, 3);
+        let now = screen_of(&h, project_rect(&h, "p-shop"));
+        assert!((now.min - before.min).length() < 0.5 && (now.max - before.max).length() < 0.5, "{label}: {before:?} -> {now:?}");
+    }
+}
+
+#[test]
+fn scrolling_the_drawer_never_moves_the_canvas() {
+    let dir = temp_dir("drawer-scroll");
+    let mut h = harness(&dir);
+    drawer_scene(&mut h);
+    let diff: String = (0..300).map(|i| format!("+line {i}\n")).collect();
+    h.state_mut().dispatch(vec![Event::ShowChanges]);
+    steps(&mut h, 3);
+    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Diff { key: "p-shop".into(), file: "src/main.rs".into(), text: diff, truncated: false, problem: None })]);
+    steps(&mut h, 3);
+    let cam = h.state().world.camera;
+    let over_diff = h.get_by_label("+line 3").rect().left_center() + Vec2::new(5.0, 0.0);
+    let over_list = widget_rect(&h, "Fichier modifié src/main.rs").center();
+    let over_bar = pos2(900.0, 878.0);
+    for p in [over_diff, over_list, over_bar] {
+        wheel_at(&mut h, p, -300.0);
+        assert_eq!(h.state().world.camera, cam, "wheel at {p:?}");
+        drag(&mut h, p, p - Vec2::new(0.0, 40.0));
+        assert_eq!(h.state().world.camera, cam, "drag at {p:?}");
+    }
+    assert!(h.query_by_label("+line 3").is_none(), "the diff scrolled");
+    h.state_mut().dispatch(vec![Event::ToggleTasks]);
+    steps(&mut h, 3);
+    let p = widget_rect(&h, "Invoice PDF").center();
+    wheel_at(&mut h, p, -300.0);
+    assert_eq!(h.state().world.camera, cam);
+}
+
+#[test]
+fn a_merge_message_being_typed_survives_the_drawer() {
+    use egui::accesskit::Role;
+    let dir = temp_dir("drawer-merge-text");
+    let mut h = harness(&dir);
+    merge_review(&mut h, review_summary(protocol::ReviewState::Ahead));
+    add_project(&mut h, "web", Rect::from_min_size(pos2(9000.0, 0.0), Vec2::new(800.0, 500.0)));
+    assert!(click_merge(&mut h, "Fusionner…"));
+    steps(&mut h, 30);
+    h.get_by_label("Squash en un seul commit").click();
+    steps(&mut h, 4);
+    let message = h.get_all_by_role(Role::MultilineTextInput).next().expect("the message");
+    message.focus();
+    message.type_text(" (v2)");
+    steps(&mut h, 2);
+    for ev in [Event::ToggleTasks, Event::ToggleTasks, Event::SetDrawerHeight(Some(500.0)), Event::EnterSpace("p-web".into()), Event::EnterSpace("p-shop".into()), Event::ShowChanges] {
+        h.state_mut().dispatch(vec![ev.clone()]);
+        steps(&mut h, 3);
+        let typed = h.query_all_by_role(Role::MultilineTextInput).next().and_then(|n| n.value()).unwrap_or_default();
+        assert!(typed.contains("(v2)"), "{ev:?}: {typed:?}");
+    }
+}
+
+/// The header names the group's own folder: the list says when it shows another one.
+#[test]
+fn a_worktree_shown_in_the_drawer_is_named_there() {
+    let dir = temp_dir("drawer-worktree");
+    let mut h = harness(&dir);
+    shop_group(&mut h);
+    h.state_mut().dispatch(vec![shop_worktrees("p-shop"), worktree_changes("p-shop", "/home/me/shop", "main", "own.rs"), Event::ShowChanges]);
+    steps(&mut h, 3);
+    let in_list = |h: &Harness<'_, App>, label: &str| h.query_all_by_label(label).any(|n| n.rect().min.y > h.state().viewport().max.y);
+    assert!(in_list(&h, "Fichier modifié own.rs") && !in_list(&h, "/home/me/shop") && !in_list(&h, "main"));
+    h.state_mut().dispatch(vec![Event::ViewWorktree("p-shop".into(), Some(INVOICES.into()))]);
+    steps(&mut h, 3);
+    assert!(in_list(&h, INVOICES), "named before its changes arrive");
+    let key = tcanvas::features::changes::view_key("p-shop", INVOICES);
+    h.state_mut().dispatch(vec![worktree_changes(&key, INVOICES, "feat/invoices", "pdf.rs")]);
+    steps(&mut h, 3);
+    assert!(in_list(&h, "Fichier modifié pdf.rs") && in_list(&h, INVOICES) && in_list(&h, "feat/invoices"));
+}
+
+#[test]
+fn a_project_without_a_folder_says_why_it_has_no_changes() {
+    for (lang, text) in [
+        (Lang::Fr, "Ce projet n'est relié à aucun dossier : il n'a pas de changements à montrer. Reliez-le à son dossier depuis l'en-tête."),
+        (Lang::En, "This project is not linked to a folder, so it has no changes to show. Link it to its folder from the header."),
+    ] {
+        let dir = temp_dir(&format!("changes-unlinked-{lang:?}"));
+        let mut h = harness_in(&dir, lang);
+        let id = add_project(&mut h, "draft", Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 500.0)));
+        h.state_mut().dispatch(vec![Event::EnterSpace(id), Event::ToggleChanges]);
+        steps(&mut h, 3);
+        assert!(h.query_by_label(text).is_some());
+    }
+}
+
+#[test]
+fn the_status_bar_and_the_drawer_in_english() {
+    let dir = temp_dir("drawer-english");
+    let mut h = harness_in(&dir, Lang::En);
+    let card = drawer_scene(&mut h);
+    set_status(&mut h, &card, TermStatus::WaitingInput);
+    h.state_mut().agent_failed("no WSL");
+    steps(&mut h, 3);
+    for label in ["Changes 2", "Tasks 4", "Filter the terminals", "1 waiting", "Fit", "agent missing", "Retry"] {
+        assert!(h.query_by_label(label).is_some(), "{label} missing");
+    }
+    h.get_by_label("Changes 2").click();
+    steps(&mut h, 3);
+    for label in ["Enlarge the panel", "Close the panel", "Drag to resize the panel · double-click: default size", "Working changes", "Review branch", "Uncommitted 2", "Wrap", "Follow"] {
+        assert!(h.query_by_label(label).is_some(), "{label} missing");
+    }
+    h.get_by_label("1 waiting").click();
+    steps(&mut h, 3);
+    assert!(h.query_by_label("Clear filter (1/1)").is_some());
 }

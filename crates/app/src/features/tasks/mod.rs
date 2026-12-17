@@ -1,11 +1,11 @@
 //! Tasks: what to do next in the open group's project. The list lives in the agent, outside the
 //! repository (one per repository, shared by its worktrees); this slice subscribes the open
-//! group's folder (and the folder of a task being edited), shows the side panel and the task
-//! editor, and sends small typed changes.
+//! group's folder (and the folder of a task being edited), draws the drawer's "Tasks" tab and the
+//! task editor, and sends small typed changes.
 //!
-//! Every change waits for the agent's answer: the panel shows the list the agent sends back, so
+//! Every change waits for the agent's answer: the tab shows the list the agent sends back, so
 //! what is on screen is what is on disk, and typed text stays where it was typed until the agent
-//! took it. Without the agent the panel is read-only. Removed tasks can be put back (Undo, last
+//! took it. Without the agent the tab is read-only. Removed tasks can be put back (Undo, last
 //! removed first) for the rest of the session; the agent keeps them in the list's trash for a
 //! week.
 //!
@@ -20,9 +20,10 @@ mod starter;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use egui::{Button, CollapsingHeader, Color32, ComboBox, Id, Key, Modal, Panel, RichText, ScrollArea, Sides, TextEdit, Ui};
+use egui::{Align, Button, CollapsingHeader, Color32, ComboBox, Frame, Id, Key, Layout, Margin, Modal, Rect, RichText, ScrollArea, Sides, Stroke, TextEdit, Ui, UiBuilder, vec2};
 use protocol::{AgentCmd, AgentEvent, Author, FoundList, FoundWhy, LinkChange, Priority, Problem, SessionInfo, Task, TaskBoard, TaskHooks, TaskOp, TaskStatus, WorktreeList};
 
+use crate::features::drawer::{Tab, status_bar::TabLabel};
 use crate::features::shortcuts::keymap::tasks_combo;
 use crate::shell::event::Event;
 use crate::shell::fonts;
@@ -39,6 +40,14 @@ use start::{Blocked, RowAction};
 const ERROR: Color32 = theme::FAILED;
 const READY: Color32 = theme::RUNNING;
 const QUICK_ADD_ID: &str = "tasks-quick-add";
+/// Widest the list gets, and around it.
+const LIST_W: f32 = 820.0;
+const PAD: f32 = 12.0;
+const QUICK_ADD_H: f32 = 36.0;
+const ROW_H: f32 = 40.0;
+/// Width of a row's reference, with what follows it.
+const REF_W: f32 = 38.0;
+const LONG_REF_W: f32 = 48.0;
 
 pub fn priority_color(p: Priority) -> Color32 {
     match p {
@@ -52,7 +61,7 @@ pub fn priority_color(p: Priority) -> Color32 {
 /// What an answer from the agent closes.
 #[derive(Clone, Debug, PartialEq)]
 enum Pending {
-    /// A change from the panel: a refusal shows there.
+    /// A change from the tab: a refusal shows there.
     Panel,
     /// A quick add: its text leaves the field once added.
     Quick { text: String },
@@ -143,7 +152,7 @@ impl Editor {
     }
 }
 
-/// What a click in the panel asks for: done once the frame's board is back in place.
+/// What a click in the tab asks for: done once the frame's board is back in place.
 enum Action {
     Open(String),
     Op(TaskOp, Pending),
@@ -157,7 +166,7 @@ enum Action {
         ask: bool,
     },
     GoTo(CardId),
-    /// Review the task's worktree (its folder) in the Changes panel.
+    /// Review the task's worktree (its folder) in the Changes tab.
     Review(String),
 }
 
@@ -186,16 +195,16 @@ pub struct Tasks {
     quick: String,
     /// A quick add not answered yet.
     quick_pending: Option<u64>,
-    /// Give the quick add the keyboard: asked by opening the panel, valid for one frame only.
+    /// Give the quick add the keyboard: asked by opening the tab, valid for one frame only.
     focus_quick: bool,
     editor: Option<Editor>,
     /// Removals that can be undone, last one last.
     undo: Vec<Undo>,
-    /// The last refusal of a change from the panel, translated.
+    /// The last refusal of a change from the tab, translated.
     error: Option<(ProjectId, String)>,
-    /// The task shown to the user (`Event::ShowTask`): highlighted in the panel, Enter opens it.
+    /// The task shown to the user (`Event::ShowTask`): highlighted in the tab, Enter opens it.
     selected: Option<(ProjectId, String)>,
-    /// Scroll the panel to it at the next frame.
+    /// Scroll the tab to it at the next frame.
     reveal: bool,
     /// Merging another list into a group's, waiting for confirmation.
     merge: Option<(ProjectId, FoundList)>,
@@ -276,7 +285,7 @@ impl Tasks {
         &self.quick
     }
 
-    /// The group the panel is about: the open one.
+    /// The group the tab is about: the open one.
     pub fn panel_project<'a>(&self, world: &'a World) -> Option<&'a Project> {
         world.open_group()
     }
@@ -285,10 +294,10 @@ impl Tasks {
         self.boards.get(key).and_then(|b| b.list.as_ref()).map(|l| l.tasks.as_slice()).unwrap_or_default()
     }
 
-    /// Every frame: the agent follows the list of every group linked to a folder (the panel's, a
+    /// Every frame: the agent follows the list of every group linked to a folder (the tab's, a
     /// task's card shows its task and its status follows its agent, and the "Your turn" queue
-    /// lists what needs the user in all of them), the panel's group first; the count shows on the
-    /// toolbar even when the panel is closed. Which task each card was started for goes to the
+    /// lists what needs the user in all of them), the tab's group first; the count shows in
+    /// the status bar even when the drawer is closed. Which task each card was started for goes to the
     /// world (computed again only when a list or the cards changed), and so does every list
     /// received (`World::task_lists`).
     pub fn poll(&mut self, world: &mut World, events: &mut Vec<Event>) {
@@ -312,7 +321,7 @@ impl Tasks {
             }
             keep
         });
-        // The panel's list first: the agent answers in order, and it is the one on screen.
+        // The tab's list first: the agent answers in order, and it is the one on screen.
         let first = self.panel_project(world).map(|p| p.id.clone());
         let mut new: Vec<(ProjectId, String)> = wanted.into_iter().filter(|(k, _)| !self.watched.contains_key(k)).collect();
         new.sort_by_key(|(k, _)| Some(k) != first.as_ref());
@@ -502,11 +511,8 @@ impl Tasks {
                 self.watched.clear();
                 self.lost();
             }
-            Event::ToggleTasks => {
-                world.tasks_open = !world.tasks_open;
-                self.focus_quick = world.tasks_open;
-                world.touch();
-            }
+            // After the `drawer` slice, which opens or closes the tab.
+            Event::ToggleTasks => self.focus_quick = world.tasks_open,
             Event::Agent(AgentEvent::Tasks(board)) => {
                 if world.project(&board.key).is_some_and(|p| p.cwd.is_some()) {
                     if let Some(list) = &board.list {
@@ -571,13 +577,10 @@ impl Tasks {
                 }
             }
             Event::ShowTask { project, task } => {
-                if !world.tasks_open {
-                    world.tasks_open = true;
-                    world.touch();
-                }
                 (self.selected, self.reveal) = (Some((project.clone(), task.clone())), true);
-                // The panel takes the keyboard (Enter opens the task), not the focused terminal.
-                out.push(Event::Unfocus);
+                // The tab takes the keyboard (Enter opens the task) from the focused terminal, until the
+                // drawer closes.
+                out.push(Event::BorrowKeyboard);
                 let reference = find(self.tasks_of(project), task).map_or_else(|| "?".to_string(), |t| t.reference.clone());
                 match &mut self.editor {
                     Some(e) if e.key == *project && e.task == *task => {}
@@ -742,29 +745,29 @@ impl Tasks {
         }
     }
 
-    /// Top bar button: opens or closes the panel, with the count of open tasks.
-    pub fn toolbar_ui(&mut self, ui: &mut Ui, world: &World, events: &mut Vec<Event>) {
-        let Some(p) = self.panel_project(world) else { return };
-        let n = open_count(self.tasks_of(&p.id));
-        let on = world.tasks_open;
-        let hint = format!("{} · {}", t().tasks_button_hint, tasks_combo().format());
-        if widgets::toggle(ui, on, Icon::Tasks, RichText::new((t().tasks_button)(n))).on_hover_text(hint).clicked() {
-            events.push(Event::ToggleTasks);
-        }
+    /// The tab's button in the status bar, with the count of open tasks.
+    pub fn tab_label(&self, world: &World) -> TabLabel {
+        let count = self.panel_project(world).map_or(0, |p| open_count(self.tasks_of(&p.id)));
+        TabLabel { tab: Tab::Tasks, count, hint: format!("{} · {}", t().tasks_button_hint, tasks_combo().format()) }
     }
 
-    /// Side panel, on the left of the canvas. Call before the canvas (it takes space from it).
-    pub fn panel_ui(&mut self, ui: &mut Ui, world: &World, events: &mut Vec<Event>) {
-        // Valid for this frame only: never later, when the user may be typing in a terminal.
-        let focus = std::mem::take(&mut self.focus_quick);
-        if !world.tasks_open {
-            return;
-        }
+    /// Once per frame, whether the tab is drawn or not: a request to give the quick add the keyboard
+    /// holds for this frame only, never later, when the user may be typing in a terminal.
+    pub fn take_focus_request(&mut self) -> bool {
+        std::mem::take(&mut self.focus_quick)
+    }
+
+    /// The drawer's "Tasks" tab. `focus`: give the quick add the keyboard (`take_focus_request`).
+    pub fn body_ui(&mut self, ui: &mut Ui, world: &World, focus: bool, events: &mut Vec<Event>) {
         let Some(project) = self.panel_project(world).cloned() else { return };
         // Borrowed out for the frame (no copy), put back after.
         let board = self.boards.remove(&project.id);
         let mut actions = Vec::new();
-        Panel::left("tasks").resizable(true).default_size(360.0).min_size(260.0).show(ui, |ui| self.panel_body(ui, world, &project, board.as_ref(), focus, &mut actions, events));
+        let area = ui.max_rect();
+        let column = Rect::from_min_size(area.min, vec2(area.width().min(LIST_W), area.height())).shrink2(vec2(PAD, 0.0));
+        let mut column = ui.new_child(UiBuilder::new().id_salt("tasks").max_rect(column).layout(Layout::top_down(Align::Min)));
+        column.add_space(PAD);
+        self.column_ui(&mut column, world, &project, board.as_ref(), focus, &mut actions, events);
         if let Some(board) = board {
             self.boards.entry(project.id.clone()).or_insert(board);
         }
@@ -773,18 +776,24 @@ impl Tasks {
         }
     }
 
+    /// The quick add and what the last actions came to, then all the rest, which scrolls.
     #[allow(clippy::too_many_arguments)]
-    fn panel_body(&mut self, ui: &mut Ui, world: &World, project: &Project, board: Option<&TaskBoard>, focus: bool, actions: &mut Vec<Action>, events: &mut Vec<Event>) {
-        ui.add_space(6.0);
-        Sides::new().shrink_left().show(
-            ui,
-            |ui| widgets::atom_label(ui, widgets::project_atom(project.color), widgets::strong((t().tasks_title)(&project.name), 15.0).color(theme::TEXT)),
-            |ui| {
-                if widgets::icon_button(ui, Icon::Close, t().close_tasks, false).on_hover_text(t().close_tasks).clicked() {
-                    events.push(Event::ToggleTasks);
-                }
-            },
-        );
+    fn column_ui(&mut self, ui: &mut Ui, world: &World, project: &Project, board: Option<&TaskBoard>, focus: bool, actions: &mut Vec<Action>, events: &mut Vec<Event>) {
+        let writable = self.capable == Some(true) && board.is_some_and(|b| !b.read_only && b.list.is_some()) && project.cwd.is_some();
+        if writable {
+            self.quick_add(ui, focus, actions, events);
+        }
+        if board.is_some_and(|b| b.list.is_some()) && project.cwd.is_some() && self.capable != Some(false) {
+            self.outcome_ui(ui, project, writable, actions);
+        }
+        ScrollArea::vertical().id_salt("tasks-list").auto_shrink([false, false]).show(ui, |ui| {
+            self.list_ui(ui, world, project, board, writable, actions, events);
+            ui.add_space(PAD);
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn list_ui(&mut self, ui: &mut Ui, world: &World, project: &Project, board: Option<&TaskBoard>, writable: bool, actions: &mut Vec<Action>, events: &mut Vec<Event>) {
         if project.cwd.is_none() {
             ui.label(RichText::new(t().tasks_unlinked).color(theme::TEXT_DIM));
             return;
@@ -804,24 +813,10 @@ impl Tasks {
         if let Some(p) = &board.problem {
             widgets::warning(ui, t().problem(p), ERROR);
         }
-        let writable = self.capable == Some(true) && !board.read_only && board.list.is_some();
         for found in &board.found {
             self.found_bar(ui, &project.id, board, found, writable, actions);
         }
         let Some(list) = &board.list else { return };
-        self.undo_bar(ui, &project.id, writable, actions);
-        if let Some((_, text)) = self.error.clone().filter(|(k, _)| *k == project.id) {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(text).color(ERROR));
-                if widgets::icon_button(ui, Icon::Close, t().dismiss_error_a11y, false).clicked() {
-                    self.error = None;
-                }
-            });
-        }
-        if writable {
-            self.quick_add(ui, focus, actions);
-        }
-        ui.separator();
         if logic::live(&list.tasks).next().is_none() {
             ui.label(RichText::new(t().tasks_empty).color(theme::TEXT_DIM));
             return;
@@ -832,7 +827,7 @@ impl Tasks {
         let ctx = StartCtx { world, blocked: &blocked };
         let selected = self.selected.as_ref().filter(|(p, _)| *p == project.id).map(|(_, id)| id.clone());
         // Enter opens the task shown, unless something else has the keyboard (a field, a terminal,
-        // a window above the panel).
+        // a window above the drawer).
         let free = ui.ctx().memory(|m| m.focused().is_none() && m.allows_interaction(ui.layer_id())) && world.focused.is_none();
         if let Some(id) = selected.as_ref().filter(|_| free)
             && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter))
@@ -840,31 +835,27 @@ impl Tasks {
             actions.push(Action::Open(id.clone()));
         }
         let reveal = std::mem::take(&mut self.reveal);
-        ScrollArea::vertical().id_salt("tasks-list").auto_shrink([false, false]).show(ui, |ui| {
-            for (status, tasks) in sections(&list.tasks) {
-                let header = format!("{} ({})", t().task_status(status), tasks.len());
-                let holds = reveal && tasks.iter().any(|t| Some(&t.id) == selected.as_ref());
-                let section =
-                    CollapsingHeader::new(RichText::new(header).small().family(fonts::strong()).color(theme::TEXT_DIM)).id_salt(("tasks-section", status as u8)).default_open(!status.finished());
-                section.open(holds.then_some(true)).show(ui, |ui| {
-                    for task in tasks {
-                        if Some(&task.id) != selected.as_ref() {
-                            actions.extend(row(ui, task, &list.tasks, writable, &ctx));
-                            continue;
-                        }
-                        let shown = egui::Frame::new()
-                            .fill(theme::SURFACE_HI)
-                            .stroke(egui::Stroke::new(1.0, theme::FOCUS))
-                            .corner_radius(f32::from(theme::RADIUS))
-                            .show(ui, |ui| row(ui, task, &list.tasks, writable, &ctx));
-                        if reveal {
-                            shown.response.scroll_to_me(Some(egui::Align::Center));
-                        }
-                        actions.extend(shown.inner);
+        for (status, tasks) in sections(&list.tasks) {
+            let header = format!("{} ({})", t().task_status(status), tasks.len());
+            let holds = reveal && tasks.iter().any(|t| Some(&t.id) == selected.as_ref());
+            let section = CollapsingHeader::new(RichText::new(header).small().family(fonts::strong()).color(theme::TEXT_DIM)).id_salt(("tasks-section", status as u8)).default_open(!status.finished());
+            section.open(holds.then_some(true)).show_unindented(ui, |ui| {
+                for task in tasks {
+                    let on = Some(&task.id) == selected.as_ref();
+                    let frame = Frame::new().inner_margin(Margin::symmetric(4, 0));
+                    let frame = if on { frame.fill(theme::SURFACE_HI).stroke(Stroke::new(1.0, theme::FOCUS)).corner_radius(f32::from(theme::RADIUS)) } else { frame };
+                    let shown = frame.show(ui, |ui| row(ui, task, &list.tasks, writable, &ctx));
+                    let rect = shown.response.rect;
+                    if !on {
+                        ui.painter().hline(rect.x_range(), rect.max.y + 1.0, Stroke::new(1.0, theme::LINE));
                     }
-                });
-            }
-        });
+                    if on && reveal {
+                        shown.response.scroll_to_me(Some(Align::Center));
+                    }
+                    actions.extend(shown.inner);
+                }
+            });
+        }
     }
 
     /// Whether coding agents see these tasks, and the action that changes it (opt-in, separate
@@ -909,6 +900,19 @@ impl Tasks {
         }
     }
 
+    /// The undo of a deletion and why an edit failed: in view wherever the list is scrolled.
+    fn outcome_ui(&mut self, ui: &mut Ui, project: &Project, writable: bool, actions: &mut Vec<Action>) {
+        self.undo_bar(ui, &project.id, writable, actions);
+        if let Some((_, text)) = self.error.clone().filter(|(k, _)| *k == project.id) {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(text).color(ERROR));
+                if widgets::icon_button(ui, Icon::Close, t().dismiss_error_a11y, false).clicked() {
+                    self.error = None;
+                }
+            });
+        }
+    }
+
     fn undo_bar(&mut self, ui: &mut Ui, key: &str, writable: bool, actions: &mut Vec<Action>) {
         let Some(at) = self.undo.iter().rposition(|u| u.key == key) else { return };
         let undo = self.undo[at].clone();
@@ -924,11 +928,14 @@ impl Tasks {
     }
 
     /// One line: Enter adds an inbox task; its text leaves the field once the agent added it.
-    fn quick_add(&mut self, ui: &mut Ui, focus: bool, actions: &mut Vec<Action>) {
-        let edit = ui.add(TextEdit::singleline(&mut self.quick).hint_text(t().tasks_quick_add_hint).desired_width(f32::INFINITY).id(Id::unique(QUICK_ADD_ID)));
+    fn quick_add(&mut self, ui: &mut Ui, focus: bool, actions: &mut Vec<Action>, events: &mut Vec<Event>) {
+        let field = TextEdit::singleline(&mut self.quick).hint_text(t().tasks_quick_add_hint).margin(Margin::symmetric(12, 8)).min_size(vec2(0.0, QUICK_ADD_H));
+        let edit = ui.add(field.desired_width(f32::INFINITY).id(Id::unique(QUICK_ADD_ID)));
         if focus {
             edit.request_focus();
         }
+        widgets::field_border(ui, &edit);
+        widgets::borrow_keyboard(ui, &edit, events);
         if edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
             let title = self.quick.trim().to_string();
             if !title.is_empty() && self.quick_pending.is_none() {
@@ -940,7 +947,7 @@ impl Tasks {
     }
 
     /// The task editor (a modal window), the merge confirmation, and a start's dialogs. Call after
-    /// the panels.
+    /// the drawer.
     pub fn dialogs(&mut self, ctx: &egui::Context, world: &World, events: &mut Vec<Event>) {
         if self.starter.is_some() {
             self.starter_ui(ctx, world, events);
@@ -1238,11 +1245,15 @@ fn start_button(ui: &mut Ui, task: &Task, ctx: &StartCtx) -> Option<Action> {
 /// holds it up (or "ready"), its notes and the actions menu.
 fn row(ui: &mut Ui, task: &Task, tasks: &[Task], writable: bool, start_ctx: &StartCtx) -> Vec<Action> {
     let mut actions = Vec::new();
-    let (left, right) = Sides::new().shrink_left().show(
+    let (left, right) = Sides::new().height(ROW_H).shrink_left().show(
         ui,
         |ui| {
             let mut pick = None;
-            ui.label(RichText::new(format!("#{}", task.reference)).monospace().color(theme::TEXT_DIM));
+            // The titles line up, whatever their references.
+            let left = ui.cursor().min.x;
+            ui.label(RichText::new(format!("#{}", task.reference)).size(13.0).color(theme::TEXT_DIM));
+            let used = ui.cursor().min.x - left;
+            ui.add_space(if used <= REF_W { REF_W } else { LONG_REF_W.max(used) } - used);
             let mark = priority_mark(task.priority);
             if !mark.is_empty() {
                 ui.label(RichText::new(mark).family(fonts::strong()).color(priority_color(task.priority))).on_hover_text(t().priority(task.priority));
@@ -1467,10 +1478,9 @@ mod tests {
         tasks.handle(&board("blog", vec![task("a"), task("b")]), &mut w, &mut vec![]);
         let mut out = vec![];
         tasks.handle(&Event::ShowTask { project: "blog".into(), task: "a".into() }, &mut w, &mut out);
-        assert!(w.tasks_open);
         assert_eq!(tasks.selected, Some(("blog".into(), "a".into())));
         assert!(tasks.reveal && tasks.editor().is_none(), "revealed, not opened");
-        assert!(matches!(out.as_slice(), [Event::Unfocus]), "the panel takes the keyboard");
+        assert!(matches!(out.as_slice(), [Event::BorrowKeyboard]), "the tab takes the keyboard");
         // An editor with typed text stays, and says why the other task does not show.
         tasks.open_editor("blog", "b");
         tasks.editor.as_mut().unwrap().title = "typed".into();
@@ -1478,7 +1488,7 @@ mod tests {
         let ed = tasks.editor().expect("kept");
         assert_eq!((ed.task.as_str(), ed.title.as_str()), ("b", "typed"));
         assert_eq!(ed.error.as_deref(), Some("#ra est affichée dans le panneau : enregistrez ou fermez cette tâche pour la voir"));
-        // Without typed text, it closes to let the panel show.
+        // Without typed text, it closes to let the tab show.
         tasks.editor.as_mut().unwrap().title = "b".into();
         tasks.handle(&Event::ShowTask { project: "blog".into(), task: "a".into() }, &mut w, &mut vec![]);
         assert!(tasks.editor().is_none());
@@ -1503,7 +1513,7 @@ mod tests {
         tasks.handle(&edited(2, None, None), &mut w, &mut vec![]);
         assert_eq!(tasks.undo().iter().map(|u| u.task.as_str()).collect::<Vec<_>>(), vec!["a", "b"], "a stack, last removed last");
 
-        // A refusal from the panel shows there, translated.
+        // A refusal from the tab shows there, translated.
         let id = tasks.send("shop", TaskOp::Remove { task: "zz".into() }, None, Pending::Panel, &mut vec![]);
         tasks.handle(&edited(id, Some(Problem::TaskNotFound { task: "zz".into() }), None), &mut w, &mut vec![]);
         assert_eq!(tasks.error.as_ref().map(|(_, e)| e.as_str()), Some("Cette tâche n'existe plus (supprimée entre-temps ?)."));
