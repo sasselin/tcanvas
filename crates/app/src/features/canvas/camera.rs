@@ -46,12 +46,12 @@ impl Camera {
     }
 
     /// Follows a viewport resize (side panel, window, a bar appearing above) so that content
-    /// does not drift with the viewport's center. On each axis it stays fixed relative to the
-    /// viewport's top-left corner, except when only the top (left) edge moved: then it stays
-    /// where it is on screen, and the bar simply covers or uncovers a strip of it.
+    /// does not drift with the viewport's center: it stays where it is on screen, and the bar or
+    /// the panel simply covers or uncovers a strip of it. That holds when both edges of an axis
+    /// move at once (the rail collapses as the window gets narrow); only a viewport moved as a
+    /// whole takes its content along.
     pub fn keep_anchor(&mut self, old_vp: Rect, new_vp: Rect) {
-        let moved = |a: f32, b: f32| (a - b).abs() > 0.01;
-        let follow = |old_min: f32, new_min: f32, old_max: f32, new_max: f32| if moved(old_min, new_min) && !moved(old_max, new_max) { 0.0 } else { new_min - old_min };
+        let follow = |old_min: f32, new_min: f32, old_max: f32, new_max: f32| if ((new_min - old_min) - (new_max - old_max)).abs() < 0.01 { new_min - old_min } else { 0.0 };
         let corner = Vec2::new(follow(old_vp.min.x, new_vp.min.x, old_vp.max.x, new_vp.max.x), follow(old_vp.min.y, new_vp.min.y, old_vp.max.y, new_vp.max.y));
         let delta = (new_vp.center() - old_vp.center()) - corner;
         self.center += delta / self.zoom;
@@ -178,6 +178,18 @@ mod tests {
         let narrower = Rect::from_min_max(vp().min + Vec2::new(40.0, 0.0), vp().max);
         cam.keep_anchor(vp(), narrower);
         assert!(close(cam.to_screen(p, narrower), before));
+    }
+
+    #[test]
+    fn a_rail_collapsing_as_the_window_narrows_leaves_content_in_place() {
+        let mut cam = Camera { center: pos2(300.0, -80.0), zoom: 0.6 };
+        let p = pos2(512.0, 77.0);
+        let wide = Rect::from_min_max(pos2(288.0, 60.0), pos2(1010.0, 800.0));
+        let before = cam.to_screen(p, wide);
+        // Both edges move in the same frame, not by as much.
+        let narrow = Rect::from_min_max(pos2(56.0, 60.0), pos2(990.0, 800.0));
+        cam.keep_anchor(wide, narrow);
+        assert!(close(cam.to_screen(p, narrow), before));
     }
 
     #[test]
