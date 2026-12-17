@@ -24,7 +24,14 @@ struct Agent {
 impl Agent {
     fn spawn() -> Self {
         // Nonexistent tmux socket: no sessions, nothing gets touched.
-        let mut child = Command::new(AGENT).env("TCANVAS_TMUX_SOCKET", format!("tcanvas-changes-test-{}", std::process::id())).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let mut child = Command::new(AGENT)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("TCANVAS_TMUX_SOCKET", format!("tcanvas-changes-test-{}", std::process::id()))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
         let stdin = child.stdin.take().unwrap();
         let stdout = child.stdout.take().unwrap();
         let (tx, events) = mpsc::channel();
@@ -83,7 +90,17 @@ fn temp_dir(name: &str) -> PathBuf {
 }
 
 fn git(dir: &Path, args: &[&str]) {
-    let ok = Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]).args(args).stdout(Stdio::null()).status().unwrap().success();
+    let ok = Command::new("git")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+        .args(args)
+        .stdout(Stdio::null())
+        .status()
+        .unwrap()
+        .success();
     assert!(ok, "git {args:?}");
 }
 
@@ -147,7 +164,8 @@ fn lists_git_changes_and_serves_diffs() {
     let _ = std::fs::remove_dir_all(&repo);
 }
 
-/// The user's settings never change how paths are written: always `a/` and `b/`, never escaped.
+/// The user's settings never change how a diff is written: paths always have `a/` and `b/` and are
+/// never escaped, the first commit shows its files, the text is UTF-8.
 #[test]
 fn unusual_git_settings_do_not_change_the_paths() {
     if !has_git() {
@@ -163,14 +181,19 @@ fn unusual_git_settings_do_not_change_the_paths() {
         ("diff.dstPrefix", "new/"),
         ("diff.submodule", "log"),
         ("log.showSignature", "true"),
+        ("log.showRoot", "false"),
+        ("diff.relative", "true"),
+        ("i18n.logOutputEncoding", "ISO-8859-1"),
+        ("diff.shout.textconv", "tr a-z A-Z <"),
         ("core.quotepath", "on"),
     ] {
         git(&repo, &["config", name, value]);
     }
     let (old, new) = ("\u{e9}t\u{e9} 1.txt", "caf\u{e9}.txt");
     std::fs::write(repo.join(old), "one\n").unwrap();
+    std::fs::write(repo.join(".git/info/attributes"), "*.txt diff=shout\n").unwrap();
     git(&repo, &["add", "."]);
-    git(&repo, &["commit", "-q", "-m", "init"]);
+    git(&repo, &["commit", "-q", "-m", "d\u{e9}but\n\nLe pourquoi."]);
     std::fs::write(repo.join(old), "two\n").unwrap();
     std::fs::write(repo.join(new), "espresso\n").unwrap();
 
@@ -186,6 +209,11 @@ fn unusual_git_settings_do_not_change_the_paths() {
     for (asked, name) in [(sha.as_str(), old), (old, old), (new, new)] {
         let AgentEvent::Diff { text, .. } = agent.wait_for(asked, |ev| matches!(ev, AgentEvent::Diff { file, .. } if file == asked)) else { unreachable!() };
         assert!(text.contains(&format!("diff --git a/{name} b/{name}\n")) && text.contains(&format!("\n+++ b/{name}")), "{text}");
+        assert!(!text.contains("ONE") && !text.contains("TWO") && !text.contains("ESPRESSO"), "the file itself, not a conversion: {text}");
+        if asked == sha {
+            assert!(text.starts_with(&format!("commit {sha}\nParents: \nAuthor: t <t@t>\nDate: ")), "{text}");
+            assert!(text.contains("\n\n    d\u{e9}but\n") && text.contains("\n    Le pourquoi.\n") && text.contains("\n+one\n"), "{text}");
+        }
     }
     let _ = std::fs::remove_dir_all(&repo);
 }
@@ -222,4 +250,50 @@ fn plain_folder_lists_recent_files_and_missing_folder_errors() {
     let names: Vec<&str> = l.dirs.iter().map(|d| d.name.as_str()).collect();
     assert!(names.contains(&"subfolder") && !l.git, "{l:?}");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A commit of two files from a subfolder, a merge without conflicts and one with: what the app reads.
+#[test]
+fn a_commit_shows_all_its_files_and_a_merge_its_parents() {
+    if !has_git() {
+        eprintln!("git missing: test skipped");
+        return;
+    }
+    let repo = temp_dir("commits");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "diff.relative", "true"]);
+    let write = |name: &str, text: &str| std::fs::write(repo.join(name), text).unwrap();
+    let commit = |message: &str| {
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", message]);
+    };
+    std::fs::create_dir_all(repo.join("sub")).unwrap();
+    write("a.txt", "one\n");
+    write("sub/b.txt", "one\n");
+    commit("init");
+    write("a.txt", "two\n");
+    write("sub/b.txt", "two\n");
+    commit("both");
+    git(&repo, &["checkout", "-q", "-b", "side", "HEAD~1"]);
+    write("side.txt", "side\n");
+    commit("side");
+    git(&repo, &["checkout", "-q", "main"]);
+    git(&repo, &["merge", "-q", "--no-ff", "-m", "clean merge", "side"]);
+
+    let mut agent = Agent::spawn();
+    agent.send(&AgentCmd::Watch { key: "c".into(), path: repo.join("sub").display().to_string() });
+    let set = agent.wait_changes("c", "the commits", |s| s.commits.len() == 4);
+    let mut show = |summary: &str| {
+        let sha = set.commits.iter().find(|c| c.summary == summary).unwrap().sha.clone();
+        agent.send(&AgentCmd::ShowCommit { key: "c".into(), sha: sha.clone() });
+        let AgentEvent::Diff { text, .. } = agent.wait_for(summary, |ev| matches!(ev, AgentEvent::Diff { file, .. } if *file == sha)) else { unreachable!() };
+        text
+    };
+    let parents = |text: &str| text.lines().find_map(|l| l.strip_prefix("Parents:")).map(|p| p.split_whitespace().count());
+    let both = show("both");
+    assert!(both.contains("diff --git a/a.txt b/a.txt\n") && both.contains("diff --git a/sub/b.txt b/sub/b.txt\n"), "{both}");
+    assert_eq!(parents(&both), Some(1));
+    let merge = show("clean merge");
+    assert!(parents(&merge) == Some(2) && !merge.contains("diff --"), "{merge}");
+    let _ = std::fs::remove_dir_all(&repo);
 }

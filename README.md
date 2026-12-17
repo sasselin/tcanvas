@@ -38,7 +38,8 @@ also keeps the **worktrees** your agents work in, a **task list** they can read 
   at work or with changes. It collapses to the projects where something waits.
 - **Terminals that never overlap**: the one you drop keeps its place, its neighbors move aside.
 - **Linked folder**: new terminals in a group open in its folder, picked with a WSL folder browser.
-- **Live changes**: modified files, their diffs against `HEAD`, and the branch's recent commits.
+- **Live changes**: modified files, their diffs against `HEAD` with line numbers, and the branch's
+  recent commits, file by file.
 - **A whole canvas per group**: one header above it holds all that is about the open project (its
   name and menu, branch and worktrees, folder, linked projects, new terminal), and terminals stay
   in the group wherever they are dropped.
@@ -80,6 +81,8 @@ also keeps the **worktrees** your agents work in, a **task list** they can read 
 ![Linking a folder to a new group: the WSL folder browser, git repositories marked](docs/screenshots/folder.png)
 
 ![The "Changes" panel: uncommitted files, a live diff and the recent commits](docs/screenshots/changes.png)
+
+![A commit in the "Changes" panel: its message, its files and the diff of the first one](docs/screenshots/commit.png)
 
 ![The "go to" palette (Ctrl+Shift+P), across every project](docs/screenshots/jump.png)
 
@@ -212,6 +215,9 @@ coding agent hooks), `tcanvas-agent hooks [bash|zsh]` (print the hooks without i
 | **Changes n** · **Tasks n**, at the bottom | Open the panel above the status bar on the changed files, the recent commits and their diffs, live · on the project's tasks (`Ctrl+Shift+T`). One at a time; click again, or **Close**, to close it |
 | The panel's top edge: drag it · **double-click** it | Resize it (kept after a restart) · back to the default size. **Enlarge** gives it most of the room. It always leaves some to the canvas |
 | Changes panel: drag the line between the list and the diff · **double-click** it | Resize them · back to the default size (kept after a restart) |
+| A commit in the Changes panel · one of its files | Unfold its message and its files, the first one shown · show the diff of that file |
+| **Show all** *n* in the Changes panel | List every uncommitted file, not only the first five (the one shown is always listed) |
+| Drag over the lines of a diff | Select them: copying takes their text, without line numbers nor signs |
 | **Wrap** in the Changes panel | Continue long diff lines on the next row instead of scrolling sideways |
 | Magnifier at the bottom | The text filter (`Ctrl+Shift+F`) |
 | *n* **waiting**, *n* **idle**... at the bottom · Ctrl+click | Show only the terminals in that status · add it to the filter |
@@ -276,7 +282,9 @@ C to keep it.
 the folder every 2 s (`git status` + `git diff HEAD`, untracked files included, without ever
 locking the index). The **Changes** panel lists uncommitted files, most recent first, with
 `+/−` counts; files touched in the last few seconds are highlighted. Below them, the branch's
-recent commits; click a file or a commit to see its diff. With **Follow** (on by default), the
+recent commits; click a file to see its diff, or a commit to unfold its message and its files. Every
+line has its old and new numbers; a file that is new, deleted, renamed, binary or too large to be
+shown whole says so. With **Follow** (on by default), the
 diff of the latest modified file or commit shows up on its own; clicking a file or a commit
 stops following.
 A pencil on another project in the rail means files are being written there right now. Outside git: list
@@ -453,7 +461,8 @@ stays) or shows it again.
 
 **Review** (in the branch menu, on a task in review, or in the "Your turn" list) opens the
 Changes panel in **Review branch** mode: the whole branch against its base (the default branch, or
-another one), like a merge request: its commits, every file it changes with its diff, and a
+another one), like a merge request: its commits with their messages, every file it changes with its
+diff, and a
 warning when the base moved on since the branch started. Uncommitted changes of that worktree are
 listed apart: they are not part of the branch.
 

@@ -29,8 +29,16 @@ pub enum Line {
         new: u32,
         text: String,
     },
+    /// A line of a merge that resolved conflicts, compared with both sides at once: `sign` is `+`
+    /// when one of them did not have it, `-` when the result lost it, else a space. Only the result
+    /// has a number.
+    Merged {
+        new: Option<u32>,
+        sign: char,
+        text: String,
+    },
     /// What git says about the file or the line above, word for word: a missing newline at the end,
-    /// a mode change, or the first hunk header of a conflicted merge (whose hunks are not read).
+    /// a mode change.
     Note(String),
 }
 
@@ -60,6 +68,55 @@ pub struct Patch {
     pub files: Vec<FileDiff>,
 }
 
+/// What the header of a commit's text says about it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Commit {
+    pub author: String,
+    /// With the author's address, as git writes it.
+    pub author_line: String,
+    pub date: String,
+    /// How many parents it has. `None`: an older agent does not say.
+    pub parents: Option<usize>,
+    pub message: String,
+}
+
+impl Commit {
+    /// The message without its first line, which the list of commits already shows.
+    pub fn body(&self) -> &str {
+        self.message.split_once('\n').map_or("", |(_, body)| body.trim_matches('\n'))
+    }
+}
+
+impl Patch {
+    /// The commit the text is about (`None`: the diff of files).
+    pub fn commit(&self) -> Option<Commit> {
+        if !self.header.starts_with("commit ") {
+            return None;
+        }
+        let mut commit = Commit::default();
+        let (fields, message) = self.header.split_once("\n\n").unwrap_or((&self.header, ""));
+        for line in fields.lines() {
+            if let Some(author) = line.strip_prefix("Author: ") {
+                commit.author_line = author.to_string();
+                commit.author = author.rsplit_once(" <").map_or(author, |(name, _)| name).to_string();
+            } else if let Some(date) = line.strip_prefix("Date:") {
+                commit.date = date.trim().to_string();
+            } else if let Some(parents) = line.strip_prefix("Parents:") {
+                commit.parents = Some(parents.split_whitespace().count());
+            }
+        }
+        commit.message = message.trim_matches('\n').to_string();
+        Some(commit)
+    }
+}
+
+impl FileDiff {
+    /// A merge that resolved conflicts: compared with several parents.
+    pub fn conflicted(&self) -> bool {
+        self.lines.iter().any(|l| matches!(l, Line::Merged { .. }))
+    }
+}
+
 /// One row of a side-by-side diff, as indexes into `FileDiff::lines`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pair {
@@ -67,6 +124,50 @@ pub enum Pair {
     Head(usize),
     /// `None`: nothing faces the other side. Context is the same index on both sides.
     Both { left: Option<usize>, right: Option<usize> },
+}
+
+/// Notes about the line endings of a file, which no line shows.
+pub const TO_LF: &str = "line endings: CRLF to LF";
+pub const TO_CRLF: &str = "line endings: LF to CRLF";
+
+/// For each file of `text`, the note its line endings call for: what was removed had others than
+/// what was added.
+fn endings(text: &str) -> Vec<Option<&'static str>> {
+    /// Removed and added lines that end with CRLF, then with LF alone.
+    #[derive(Default)]
+    struct Seen {
+        in_hunk: bool,
+        crlf: [bool; 2],
+        lf: [bool; 2],
+    }
+    let mut files: Vec<Seen> = Vec::new();
+    for line in text.split_inclusive('\n') {
+        if file_start(line).is_some() {
+            files.push(Seen::default());
+            continue;
+        }
+        let Some(file) = files.last_mut() else { continue };
+        let side = match line.as_bytes().first() {
+            Some(b'@') => {
+                // Not those of a merge, compared with several files at once.
+                file.in_hunk = line.starts_with("@@ ");
+                continue;
+            }
+            Some(b'-') => 0,
+            Some(b'+') => 1,
+            _ => continue,
+        };
+        if file.in_hunk {
+            file.crlf[side] |= line.ends_with("\r\n");
+            file.lf[side] |= line.ends_with('\n') && !line.ends_with("\r\n");
+        }
+    }
+    let note = |f: Seen| match (f.crlf, f.lf) {
+        ([true, false], [_, true]) => Some(TO_LF),
+        ([false, true], [true, _]) => Some(TO_CRLF),
+        _ => None,
+    };
+    files.into_iter().map(note).collect()
 }
 
 pub fn parse(text: &str) -> Patch {
@@ -87,12 +188,13 @@ pub fn parse(text: &str) -> Patch {
         if let Some(hunk) = HunkHead::read(line) {
             read_hunk(file, &hunk, &mut lines);
         } else if line.starts_with("@@@") {
-            // A conflicted merge compares with several parents: one note stands for all its hunks.
-            if file.lines.is_empty() {
-                file.lines.push(Line::Note(line.to_string()));
-            }
+            read_merged_hunk(file, line, &mut lines);
         } else if line.starts_with('\\') || line.starts_with("old mode ") || line.starts_with("new mode ") {
             file.lines.push(Line::Note(note_text(line)));
+        } else if let Some((old, new)) = line.strip_prefix("mode ").and_then(|modes| modes.split_once("..")) {
+            // A merge: one mode for each parent, then the result's.
+            let old = old.split(',').find(|&m| m != new).unwrap_or(new);
+            file.lines.extend([Line::Note(format!("old mode {old}")), Line::Note(format!("new mode {new}"))]);
         } else if line.starts_with("new file mode ") {
             file.status = FileStatus::Added;
         } else if line.starts_with("deleted file mode ") {
@@ -105,6 +207,11 @@ pub fn parse(text: &str) -> Patch {
             file.binary = true;
         }
         // `index`, `similarity index`, `---` and `+++` add nothing: the path is already known.
+    }
+    for (file, note) in patch.files.iter_mut().zip(endings(text)) {
+        if let Some(note) = note {
+            file.lines.insert(0, Line::Note(note.into()));
+        }
     }
     patch
 }
@@ -204,6 +311,27 @@ fn read_hunk<'a>(file: &mut FileDiff, head: &HunkHead<'_>, lines: &mut std::iter
     }
 }
 
+/// A hunk of a merge: `@@@ -1,2 -1,3 +1,4 @@@ context`, then lines that start with one sign for each
+/// parent. No other line of a patch starts so before the next hunk or file.
+fn read_merged_hunk<'a>(file: &mut FileDiff, head: &str, lines: &mut std::iter::Peekable<impl Iterator<Item = &'a str>>) {
+    let parents = head.bytes().take_while(|&b| b == b'@').count() - 1;
+    let start = head.split(' ').find_map(|part| part.strip_prefix('+')).and_then(|range| range.split(',').next()?.parse().ok());
+    let mut new: u32 = start.unwrap_or(0);
+    let context = head.trim_start_matches('@').split_once("@@@").map_or("", |(_, rest)| rest.trim_start_matches('@').trim_start());
+    file.lines.push(Line::Hunk { new_start: new, context: context.to_string() });
+    let signs = |l: &str| l.len().min(parents) == l.bytes().take(parents).filter(|b| b" +-".contains(b)).count();
+    while let Some(line) = lines.next_if(|l| l.starts_with('\\') || signs(l)) {
+        if line.starts_with('\\') {
+            file.lines.push(Line::Note(note_text(line)));
+            continue;
+        }
+        let (signs, text) = line.split_at(line.len().min(parents));
+        let sign = ['-', '+'].into_iter().find(|&s| signs.contains(s)).unwrap_or(' ');
+        file.lines.push(Line::Merged { new: (sign != '-').then_some(new), sign, text: text.to_string() });
+        new = new.saturating_add(u32::from(sign != '-'));
+    }
+}
+
 /// `\ No newline at end of file`, without its backslash.
 fn note_text(line: &str) -> String {
     line.strip_prefix("\\ ").unwrap_or(line).to_string()
@@ -259,17 +387,17 @@ pub fn pairs(lines: &[Line]) -> Vec<Pair> {
     let (mut left, mut right): (Vec<usize>, Vec<usize>) = (Vec::new(), Vec::new());
     for (i, line) in lines.iter().enumerate() {
         match line {
-            Line::Del { .. } => {
+            Line::Del { .. } | Line::Merged { sign: '-', .. } => {
                 // Removed lines come first in a run: this one starts another.
                 if !right.is_empty() {
                     face(&mut out, &mut left, &mut right);
                 }
                 left.push(i);
             }
-            Line::Add { .. } => right.push(i),
+            Line::Add { .. } | Line::Merged { sign: '+', .. } => right.push(i),
             Line::Note(_) if !right.is_empty() => right.push(i),
             Line::Note(_) if !left.is_empty() => left.push(i),
-            Line::Context { .. } => {
+            Line::Context { .. } | Line::Merged { .. } => {
                 face(&mut out, &mut left, &mut right);
                 out.push(Pair::Both { left: Some(i), right: Some(i) });
             }
@@ -436,13 +564,40 @@ index 1111111..2222222 100644
     const HEADER: &str = "commit 1234567\nAuthor: Me <me@example.com>\nDate:   2026-01-02 03:04\n\n";
 
     #[test]
-    fn a_conflicted_merge_is_one_note() {
+    fn a_commit_says_its_author_date_parents_and_whole_message() {
+        let text = "commit 1234567\nParents: aaa bbb\nAuthor: Robin <Lee> <me@example.com>\nDate:   2026-01-02 03:04\n\n    Subject\n    \n    Author: not this one\n\n    end\n\n";
+        let c = parse(text).commit().unwrap();
+        assert_eq!((c.author.as_str(), c.author_line.as_str(), c.date.as_str(), c.parents), ("Robin <Lee>", "Robin <Lee> <me@example.com>", "2026-01-02 03:04", Some(2)));
+        assert_eq!((c.message.as_str(), c.body()), ("Subject\n\nAuthor: not this one\n\nend", "Author: not this one\n\nend"));
+        // The first commit has no parent; an older agent does not say; a message may be empty.
+        assert_eq!(parse("commit 1\nParents: \nAuthor: a <b>\n\n    S\n").commit().unwrap().parents, Some(0));
+        let old = parse(&format!("{HEADER}    S\n")).commit().unwrap();
+        assert_eq!((old.parents, old.message.as_str(), old.body()), (None, "S", ""));
+        assert_eq!(parse(HEADER).commit().unwrap().message, "");
+        // Cut anywhere: no panic. A plain diff is not a commit.
+        (0..text.len()).for_each(|cut| drop(parse(&text[..cut]).commit()));
+        assert_eq!(parse(TWO_HUNKS).commit(), None);
+    }
+
+    #[test]
+    fn a_conflicted_merge_is_numbered_by_its_result() {
         let text = format!(
             "{HEADER}    Merge branch 'feat'\n\n\n m | 2 +-\n 1 file changed, 1 insertion(+), 1 deletion(-)\n\ndiff --cc src/m.rs\nindex 1,2..3\n--- a/src/m.rs\n+++ b/src/m.rs\n@@@ -1,1 -1,1 +1,1 @@@ fn x()\n- M\n -S\n++R\n@@@ -9,1 -9,1 +9,1 @@@\n--M\n++R\n"
         );
         let f = one(&text);
         assert_eq!((f.path.as_str(), f.added, f.removed), ("src/m.rs", 0, 0));
-        assert_eq!(f.lines, vec![note("@@@ -1,1 -1,1 +1,1 @@@ fn x()")]);
+        let merged = |new: Option<u32>, sign: char, text: &str| Line::Merged { new, sign, text: text.into() };
+        assert_eq!(f.lines, vec![hunk(1, "fn x()"), merged(None, '-', "M"), merged(None, '-', "S"), merged(Some(1), '+', "R"), hunk(9, ""), merged(None, '-', "M"), merged(Some(9), '+', "R")]);
+        assert_eq!(pairs(&f.lines).len(), 5, "what was removed faces what replaced it");
+        // Three parents, context, an empty line, a missing newline, then another file.
+        let three = parse("diff --cc a\n@@@@ -1,2 -1,2 -1,2 +4,4 @@@@\n   same\n\n++ new\n  -old\n\\ No newline at end of file\ndiff --cc b\n@@@ -1 -1 +1 @@@\n++x\n");
+        assert_eq!(
+            three.files[0].lines,
+            vec![hunk(4, ""), merged(Some(4), ' ', "same"), merged(Some(5), ' ', ""), merged(Some(6), '+', "new"), merged(None, '-', "old"), note("No newline at end of file")]
+        );
+        assert_eq!((three.files.len(), three.files[1].path.as_str(), three.files[1].lines.len()), (2, "b", 2));
+        (0..text.len()).for_each(|cut| drop(parse(&text[..cut])));
+        assert!(f.conflicted() && !one(TWO_HUNKS).conflicted());
         assert!(parse(&text).header.ends_with("\n\nMerge branch 'feat'"));
     }
 

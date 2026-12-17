@@ -1274,6 +1274,12 @@ fn changes(key: &str, files: &[(&str, u64)]) -> AgentEvent {
     })
 }
 
+/// The diff git gives of `path` for these lines, from line 1.
+fn diff_of(path: &str, lines: &str) -> String {
+    let count = |side: char| lines.lines().filter(|l| l.starts_with([' ', side])).count();
+    format!("diff --git a/{path} b/{path}\nindex 1..2 100644\n--- a/{path}\n+++ b/{path}\n@@ -1,{} +1,{} @@\n{lines}", count('-'), count('+'))
+}
+
 fn diff_requests(h: &Harness<'_, App>) -> Vec<String> {
     h.state()
         .agent_sent()
@@ -1371,7 +1377,7 @@ fn changes_panel_follows_the_ai_and_shows_diffs() {
     assert!(h.query_by_label("main").is_some());
     // "Follow": the last touched file is shown automatically.
     assert_eq!(diff_requests(&h), vec!["src/main.rs"]);
-    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Diff { key: "p-api".into(), file: "src/main.rs".into(), text: "@@ -1 +1 @@\n-old\n+new\n".into(), truncated: false, problem: None })]);
+    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Diff { key: "p-api".into(), file: "src/main.rs".into(), text: diff_of("src/main.rs", "-old\n+new\n"), truncated: false, problem: None })]);
     steps(&mut h, 3);
     assert!(h.query_by_label("+new").is_some() && h.query_by_label("-old").is_some(), "diff shown");
 
@@ -1932,7 +1938,13 @@ fn the_changes_button_opens_the_panel_on_diffs_and_commits() {
     assert!(h.query_by_label("Rien en cours : tout est commité.").is_some());
     assert!(h.query_by_label("Commit feat: login").is_some());
     assert!(h.state().agent_sent().contains(&protocol::AgentCmd::ShowCommit { key: "p-api".into(), sha: sha.clone() }), "\"Follow\" shows the latest commit");
-    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Diff { key: "p-api".into(), file: sha, text: "commit ccc\n+new\n".into(), truncated: false, problem: None })]);
+    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Diff {
+        key: "p-api".into(),
+        file: sha,
+        text: format!("commit ccc\n\n    feat: login\n\n{}", diff_of("src/login.rs", "+new\n")),
+        truncated: false,
+        problem: None,
+    })]);
     steps(&mut h, 3);
     assert!(h.query_by_label("+new").is_some(), "commit diff shown");
 }
@@ -5335,7 +5347,7 @@ fn changes_open(h: &mut Harness<'_, App>, diff: &str) {
     steps(h, 3);
     let now = tcanvas::shell::world::unix_now();
     h.state_mut().dispatch(vec![Event::Agent(changes("p-api", &[("src/main.rs", now - 60), ("src/old.rs", now - 600)]))]);
-    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Diff { key: "p-api".into(), file: "src/main.rs".into(), text: diff.into(), truncated: false, problem: None })]);
+    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Diff { key: "p-api".into(), file: "src/main.rs".into(), text: diff_of("src/main.rs", diff), truncated: false, problem: None })]);
     steps(h, 5);
 }
 
@@ -5440,6 +5452,381 @@ fn a_long_wrapped_diff_scrolls_to_its_last_line() {
         assert!(first(&h).abs_diff(wrapped) <= 1, "{} vs {wrapped}", first(&h));
     }
     assert!(end.max.y <= 900.0 && end.min.y > 700.0, "at the bottom of the panel: {end:?}");
+}
+
+// --- Changes: numbered rows and the files of a commit ----------------------------------------
+
+/// The `api` project, its Changes open on `files` (the first one touched last) and one commit, older.
+/// Returns the commit's sha.
+fn commit_open(h: &mut Harness<'_, App>, summary: &str, files: &[&str]) -> String {
+    add_project(h, "api", Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 500.0)));
+    h.state_mut().world.projects[0].cwd = Some("~/api".into());
+    h.state_mut().world.changes_open = true;
+    steps(h, 3);
+    send_commit(h, summary, files, 60)
+}
+
+fn send_commit(h: &mut Harness<'_, App>, summary: &str, files: &[&str], age: u64) -> String {
+    let now = tcanvas::shell::world::unix_now();
+    let touched: Vec<(&str, u64)> = files.iter().enumerate().map(|(i, f)| (*f, now - age - i as u64)).collect();
+    let AgentEvent::Changes(mut set) = changes("p-api", &touched) else { unreachable!() };
+    let sha = "3f9c2a1".repeat(6)[..40].to_string();
+    set.commits = vec![protocol::CommitInfo { sha: sha.clone(), summary: summary.into(), author: "Robin Lee".into(), time: now - 3600 }];
+    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Changes(set))]);
+    steps(h, 3);
+    sha
+}
+
+/// The agent's answer about the commit: its header, its message, then `patch`.
+fn answer_commit(h: &mut Harness<'_, App>, sha: &str, parents: &str, message: &str, patch: &str, truncated: bool) {
+    let message: String = message.lines().map(|l| format!("    {l}\n")).collect();
+    let text = format!("commit {sha}\nParents: {parents}\nAuthor: Robin Lee <robin@example.com>\nDate:   2026-01-02 03:04\n\n{message}\n---\n x | 1 +\n\n{patch}");
+    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Diff { key: "p-api".into(), file: sha.into(), text, truncated, problem: None })]);
+    steps(h, 3);
+}
+
+fn answer_file(h: &mut Harness<'_, App>, file: &str, text: String, truncated: bool) {
+    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Diff { key: "p-api".into(), file: file.into(), text, truncated, problem: None })]);
+    steps(h, 3);
+}
+
+/// A commit of two files.
+fn two_files() -> String {
+    let store =
+        "diff --git a/src/store.rs b/src/store.rs\nindex 1..2 100644\n--- a/src/store.rs\n+++ b/src/store.rs\n@@ -58,2 +58,3 @@ impl Store {\n fn expire()\n-one delete\n+in batches\n+and again\n";
+    format!("{store}{}", diff_of("Cargo.toml", "+dashmap\n"))
+}
+
+#[test]
+fn a_commit_unfolds_its_files_and_shows_the_first() {
+    let dir = temp_dir("commit-files");
+    let mut h = harness(&dir);
+    let sha = commit_open(&mut h, "Expire in batches", &["src/main.rs", "Cargo.toml"]);
+    h.get_by_label("Commit Expire in batches").click();
+    steps(&mut h, 3);
+    assert!(h.state().agent_sent().contains(&protocol::AgentCmd::ShowCommit { key: "p-api".into(), sha: sha.clone() }));
+    assert!(h.query_by_label("Chargement du diff…").is_some());
+    answer_commit(&mut h, &sha, "aaa", "Expire in batches", &two_files(), false);
+    // Its files, apart from an uncommitted file of the same name.
+    let first = widget_rect(&h, "Fichier du commit src/store.rs");
+    assert!(first.min.y >= widget_rect(&h, "Commit Expire in batches").max.y && first.max.y <= widget_rect(&h, "Fichier du commit Cargo.toml").min.y);
+    assert!(h.query_by_label("Fichier modifié Cargo.toml").is_some());
+    // The first one is shown, both numbers on each row.
+    for label in ["Ligne 58   impl Store {", "fn expire()", "ligne 58, avant 58", "-one delete", "ligne 59 supprimée", "+in batches", "ligne 59 ajoutée", "+and again", "ligne 60 ajoutée"] {
+        assert!(h.query_by_label(label).is_some(), "{label} missing");
+    }
+    assert!(h.query_by_label("+dashmap").is_none(), "only the first file");
+    // The color fills the row: the text can be selected up to the edge of the panel.
+    assert!(widget_rect(&h, "+in batches").max.x >= 1400.0 - 20.0);
+}
+
+#[test]
+fn choosing_a_file_of_a_commit_shows_only_its_diff() {
+    let dir = temp_dir("commit-choose");
+    let mut h = harness(&dir);
+    let sha = commit_open(&mut h, "Expire in batches", &["src/main.rs"]);
+    h.get_by_label("Commit Expire in batches").click();
+    steps(&mut h, 3);
+    answer_commit(&mut h, &sha, "aaa", "Expire in batches", &two_files(), false);
+    let asked = h.state().agent_sent().len();
+    h.get_by_label("Fichier du commit Cargo.toml").click();
+    steps(&mut h, 3);
+    assert!(h.query_by_label("+dashmap").is_some() && h.query_by_label("+in batches").is_none());
+    assert_eq!(h.state().agent_sent().len(), asked, "already there: nothing asked again");
+    // Files written meanwhile do not move the choice, nor does a click on the commit shown.
+    send_commit(&mut h, "Expire in batches", &["src/new.rs", "src/main.rs"], 1);
+    h.get_by_label("Commit Expire in batches").click();
+    steps(&mut h, 3);
+    assert!(h.query_by_label("+dashmap").is_some());
+    // Back to an uncommitted file: the commit folds.
+    h.get_by_label("Fichier modifié src/main.rs").click();
+    steps(&mut h, 3);
+    assert!(h.query_by_label("Fichier du commit Cargo.toml").is_none());
+}
+
+#[test]
+fn five_files_then_show_all_keeps_commits_in_view() {
+    for (lang, all, fewer, file) in [(Lang::Fr, "Tout afficher (9)", "Afficher moins", "Fichier modifié"), (Lang::En, "Show all 9", "Show fewer", "Modified file")] {
+        let dir = temp_dir(&format!("five-files-{lang:?}"));
+        let mut h = harness_in(&dir, lang);
+        let names: Vec<String> = (1..=9).map(|n| format!("src/f{n}.rs")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        commit_open(&mut h, "Older work", &names);
+        let shown = |h: &Harness<'_, App>| (1..=12).filter(|n| h.query_by_label(&format!("{file} src/f{n}.rs")).is_some()).collect::<Vec<_>>();
+        assert_eq!(shown(&h), [1, 2, 3, 4, 5]);
+        assert!(widget_rect(&h, "Commit Older work").max.y < 856.0, "the commits stay in view");
+        h.get_by_label(all).click();
+        steps(&mut h, 3);
+        assert_eq!(shown(&h), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+        h.get_by_label(&format!("{file} src/f8.rs")).click();
+        steps(&mut h, 3);
+        h.get_by_label(fewer).click();
+        steps(&mut h, 3);
+        assert_eq!(shown(&h), [1, 2, 3, 4, 5, 8], "the chosen one stays in the list");
+        assert!(h.query_by_label(all).is_some());
+        // A file appears first: the choice stays.
+        send_commit(&mut h, "Older work", &[&["src/f12.rs"], &names[..]].concat(), 1);
+        assert_eq!(shown(&h), [1, 2, 3, 4, 8, 12]);
+        assert_eq!(h.state().changes.selected("p-api"), Some("src/f8.rs"));
+    }
+}
+
+#[test]
+fn a_binary_says_so() {
+    let dir = temp_dir("diff-binary");
+    let mut h = harness(&dir);
+    let sha = commit_open(&mut h, "New logo", &["logo.png"]);
+    answer_file(&mut h, "logo.png", "diff --git a/logo.png b/logo.png\nindex 1..2 100644\nBinary files a/logo.png and b/logo.png differ\n".into(), false);
+    let said = "Fichier binaire : son contenu n'est pas montré.";
+    assert!(h.query_by_label(said).is_some());
+    // In a commit too, next to a rename, a new permission and a resolved conflict.
+    h.get_by_label("Commit New logo").click();
+    steps(&mut h, 3);
+    let patch = "diff --git a/a.png b/a.png\nnew file mode 100644\nBinary files /dev/null and b/a.png differ\ndiff --git a/old.rs b/new.rs\nsimilarity index 100%\nrename from old.rs\nrename to new.rs\ndiff --git a/run.sh b/run.sh\nold mode 100644\nnew mode 100755\ndiff --cc both.rs\nindex 1,2..3\n@@@ -1,1 -1,1 +1,1 @@@\n- M\n -S\n++R\n";
+    answer_commit(&mut h, &sha, "aaa bbb", "New logo", patch, false);
+    assert!(h.query_by_label("Nouveau fichier.").is_some() && h.query_by_label(said).is_some() && h.query_by_label("bin").is_none());
+    for (file, text) in [
+        ("new.rs", "Renommé (avant : old.rs), rien d'autre n'a changé."),
+        ("run.sh", "Permissions changées de 100644 à 100755."),
+        ("both.rs", "Ce merge a résolu des conflits dans ce fichier. Il est comparé aux deux branches à la fois ; les numéros de ligne sont ceux du résultat."),
+    ] {
+        h.get_by_label(&format!("Fichier du commit {file}")).click();
+        steps(&mut h, 3);
+        assert!(h.query_by_label(text).is_some(), "{file}");
+    }
+}
+
+#[test]
+fn a_cut_diff_says_so() {
+    let dir = temp_dir("diff-cut");
+    let mut h = harness(&dir);
+    let sha = commit_open(&mut h, "Big one", &["src/main.rs"]);
+    answer_file(&mut h, "src/main.rs", "diff --git a/src/main.rs b/src/main.rs\n@@ -10,900 +10,900 @@\n a\n-b\n+c".into(), true);
+    let cut = "Ce diff est trop gros : il est coupé ici.";
+    assert!(h.query_by_label(cut).is_some() && h.query_by_label("ligne 11 ajoutée").is_some() && h.query_by_label("ligne 11 supprimée").is_some());
+    h.get_by_label("Commit Big one").click();
+    steps(&mut h, 3);
+    answer_commit(&mut h, &sha, "aaa", "Big one", &two_files().replace("+dashmap\n", "+dash"), true);
+    // The first file is whole; the list says that files are missing, the last one that it is cut.
+    let missing = "Ce commit est trop gros : les fichiers après celui-ci manquent.";
+    assert!(h.query_by_label(cut).is_none() && h.query_by_label(missing).is_some());
+    h.get_by_label("Fichier du commit Cargo.toml").click();
+    steps(&mut h, 3);
+    assert!(h.query_by_label(cut).is_some() && h.query_by_label("+dash").is_some());
+}
+
+#[test]
+fn a_commit_shows_its_whole_message_and_author() {
+    let dir = temp_dir("commit-message");
+    let mut h = harness_in(&dir, Lang::En);
+    let sha = commit_open(&mut h, "Expire in batches", &["src/main.rs"]);
+    h.get_by_label("Commit Expire in batches").click();
+    steps(&mut h, 3);
+    let body = "A single delete held the table.\n\n- by 1000\ndiff --git a/x b/x";
+    answer_commit(&mut h, &sha, "aaa", &format!("Expire in batches\n\n{body}"), &two_files(), false);
+    let message = widget_rect(&h, body);
+    assert!(message.max.y <= widget_rect(&h, "File of the commit src/store.rs").min.y, "above its files");
+    assert!(h.query_by_label("Commit 3f9c2a1, Robin Lee, 1 h ago").is_some());
+    assert!(
+        h.query_by_label("Line 58   impl Store {").is_some()
+            && h.query_by_label("added line 59").is_some()
+            && h.query_by_label("removed line 59").is_some()
+            && h.query_by_label("line 58, was 58").is_some()
+    );
+    // A long message leaves room for the files; a summary too long for its row shows whole too.
+    let long = format!("{}\n\n{}", "long summary ".repeat(8).trim_end(), "line\n".repeat(100).trim_end());
+    answer_commit(&mut h, &sha, "aaa", &long, &two_files(), false);
+    assert!(widget_rect(&h, "File of the commit Cargo.toml").max.y < 856.0);
+    // Unfolded under many files: the list scrolls to its files.
+    let many: Vec<String> = (0..9).map(|n| format!("src/f{n}.rs")).collect();
+    send_commit(&mut h, "Expire in batches", &many.iter().map(String::as_str).collect::<Vec<_>>(), 60);
+    h.get_by_label("Modified file src/f0.rs").click();
+    steps(&mut h, 3);
+    h.get_by_label("Commit Expire in batches").click();
+    steps(&mut h, 3);
+    answer_commit(&mut h, &sha, "aaa", "Expire in batches", &two_files(), false);
+    steps(&mut h, 40);
+    assert!(widget_rect(&h, "File of the commit Cargo.toml").max.y <= 856.0, "{:?}", widget_rect(&h, "File of the commit Cargo.toml"));
+}
+
+#[test]
+fn a_clean_merge_says_so() {
+    for (lang, merge, commit) in [
+        (Lang::Fr, "Ce merge n'a rien changé par lui-même.", "Ce commit n'a changé aucun fichier par lui-même."),
+        (Lang::En, "This merge changed nothing by itself.", "This commit changed no file by itself."),
+    ] {
+        let dir = temp_dir(&format!("clean-merge-{lang:?}"));
+        let mut h = harness_in(&dir, lang);
+        let sha = commit_open(&mut h, "Merge branch 'feat'", &[]);
+        answer_commit(&mut h, &sha, "aaa bbb", "Merge branch 'feat'\n\nWhy it was merged", "", false);
+        assert!(h.query_by_label(merge).is_some() && h.query_by_label("Why it was merged").is_some());
+        // Neither a merge, nor known to be one (an older agent does not say).
+        answer_commit(&mut h, &sha, "aaa", "Merge branch 'feat'", "", false);
+        assert!(h.query_by_label(merge).is_none() && h.query_by_label(commit).is_some());
+        let old = format!("commit {sha}\nAuthor: R <r@example.com>\nDate:   2026-01-02 03:04\n\n    Merge branch 'feat'\n");
+        answer_file(&mut h, &sha, old, false);
+        assert!(h.query_by_label(merge).is_none() && h.query_by_label(commit).is_some());
+    }
+}
+
+#[test]
+fn follow_still_shows_the_last_touched_file() {
+    let dir = temp_dir("follow-commit");
+    let mut h = harness(&dir);
+    let sha = commit_open(&mut h, "Expire in batches", &["src/a.rs", "src/b.rs"]);
+    assert_eq!(h.state().changes.selected("p-api"), Some("src/a.rs"));
+    // Choosing a file of a commit stops following.
+    h.get_by_label("Commit Expire in batches").click();
+    steps(&mut h, 3);
+    answer_commit(&mut h, &sha, "aaa", "Expire in batches", &two_files(), false);
+    h.get_by_label("Fichier du commit Cargo.toml").click();
+    steps(&mut h, 3);
+    send_commit(&mut h, "Expire in batches", &["src/b.rs", "src/a.rs"], 5);
+    assert!(h.query_by_label("+dashmap").is_some() && !h.state().changes.follow);
+    // Followed again: the last touched file, then the next one, beyond the five listed.
+    h.get_by_label("Suivre").click();
+    steps(&mut h, 3);
+    assert_eq!(h.state().changes.selected("p-api"), Some("src/b.rs"));
+    send_commit(&mut h, "Expire in batches", &["src/c.rs", "src/b.rs"], 1);
+    assert_eq!(h.state().changes.selected("p-api"), Some("src/c.rs"));
+    assert_eq!(diff_requests(&h).last().map(String::as_str), Some("src/c.rs"));
+}
+
+/// `n` lines, every third one long, from line 1.
+fn long_lines(n: usize, start: usize) -> String {
+    (start..start + n).map(|i| format!(" line {i}{}\n", " some words".repeat(if i.is_multiple_of(3) { 25 } else { 0 }))).collect()
+}
+
+/// The first line of `long_lines` in view.
+fn first_line(h: &Harness<'_, App>) -> usize {
+    (1..2000_usize).find(|i| h.query_by_label(&format!("line {i}{}", " some words".repeat(if i.is_multiple_of(3) { 25 } else { 0 }))).is_some()).expect("a line in view")
+}
+
+#[test]
+fn wrap_keeps_the_line_in_view() {
+    let dir = temp_dir("wrap-line");
+    let mut h = harness_in(&dir, Lang::En);
+    changes_open(&mut h, &long_lines(900, 1));
+    let over = h.get_by_label("line 1").rect().left_center() + Vec2::new(5.0, 0.0);
+    wheel_at(&mut h, over, -9_000.0);
+    let line = first_line(&h);
+    assert!(line > 100, "{line}");
+    for _ in 0..4 {
+        h.get_by_label("Wrap").click();
+        steps(&mut h, 5);
+        assert!(first_line(&h).abs_diff(line) <= 1, "{} vs {line}", first_line(&h));
+    }
+    // Wrapped, then narrower: every row moves, not the line.
+    h.get_by_label("Wrap").click();
+    steps(&mut h, 5);
+    let split = widget_rect(&h, SPLIT_EN).center();
+    drag(&mut h, split, split + Vec2::new(300.0, 0.0));
+    steps(&mut h, 3);
+    assert!(first_line(&h).abs_diff(line) <= 1, "{} vs {line}", first_line(&h));
+}
+
+#[test]
+fn a_diff_refreshed_while_being_read_does_not_jump() {
+    let dir = temp_dir("refresh-line");
+    let mut h = harness(&dir);
+    changes_open(&mut h, &long_lines(900, 1));
+    // Reading by hand: the file is chosen, then written again, 40 lines added above.
+    h.get_by_label("Fichier modifié src/main.rs").click();
+    steps(&mut h, 3);
+    let over = h.get_by_label("line 1").rect().left_center() + Vec2::new(5.0, 0.0);
+    wheel_at(&mut h, over, -5_000.0);
+    let line = first_line(&h);
+    let label = format!("line {}", line + 1 + usize::from((line + 1).is_multiple_of(3)));
+    let y = widget_rect(&h, &label).min.y;
+    let now = tcanvas::shell::world::unix_now();
+    h.state_mut().dispatch(vec![Event::Agent(changes("p-api", &[("src/main.rs", now), ("src/old.rs", now - 600)]))]);
+    steps(&mut h, 3);
+    assert_eq!(first_line(&h), line, "the lines stay until the new ones come");
+    let added: String = (0..40).map(|i| format!("+added {i}\n")).collect();
+    answer_file(&mut h, "src/main.rs", diff_of("src/main.rs", &format!("{added}{}", long_lines(900, 1))), false);
+    assert!((widget_rect(&h, &label).min.y - y).abs() < 1.0, "{label}: {y} -> {:?}", widget_rect(&h, &label));
+    // Another file starts at its top.
+    h.get_by_label("Fichier modifié src/old.rs").click();
+    steps(&mut h, 3);
+    answer_file(&mut h, "src/old.rs", diff_of("src/old.rs", &long_lines(900, 1)), false);
+    assert_eq!(first_line(&h), 1);
+}
+
+#[test]
+fn numbers_stay_in_view_when_a_long_line_is_scrolled_sideways() {
+    let dir = temp_dir("sideways");
+    let mut h = harness(&dir);
+    changes_open(&mut h, &format!("+{}\n+-- comment\n+tab\tr\u{e9}sum\u{e9} \u{202e}evil\n", "x".repeat(4000)));
+    for label in ["+-- comment", "+tab\tr\u{e9}sum\u{e9} <U+202E>evil"] {
+        assert!(h.query_by_label(label).is_some(), "{label:?}");
+    }
+    let (number, text) = (widget_rect(&h, "ligne 2 ajoutée"), widget_rect(&h, "+-- comment"));
+    h.event(egui::Event::PointerMoved(text.left_center() + Vec2::new(50.0, 0.0)));
+    h.step();
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: Vec2::new(-600.0, 0.0),
+        modifiers: Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+    });
+    steps(&mut h, 40);
+    assert!(widget_rect(&h, "+-- comment").min.x < text.min.x - 300.0, "the text moved");
+    assert_eq!(widget_rect(&h, "ligne 2 ajoutée"), number, "not the numbers");
+}
+
+#[test]
+fn the_review_of_a_commit_has_the_same_rows_and_its_message() {
+    let dir = temp_dir("review-rows");
+    let mut h = harness(&dir);
+    shop_group(&mut h);
+    h.state_mut().dispatch(vec![shop_worktrees("p-shop"), folder_changes("p-shop", "/home/me/shop", "main"), Event::ReviewWorktree { project: "p-shop".into(), path: INVOICES.into() }]);
+    steps(&mut h, 3);
+    answer_review(&mut h, "p-shop", Some(review_summary(protocol::ReviewState::Ahead)), None);
+    h.get_by_label("Commit fix: rounding").click();
+    steps(&mut h, 3);
+    let text =
+        format!("commit {}\nParents: a\nAuthor: Robin Lee <r@example.com>\nDate:   2026-01-02 03:04\n\n    fix: rounding\n    \n    To the cent.\n\n---\n x | 1 +\n\n{}", "2".repeat(40), two_files());
+    let answer = |h: &mut Harness<'_, App>, text: String| {
+        let (id, ..) = last_review_diff(h);
+        h.state_mut().dispatch(vec![Event::Agent(AgentEvent::ReviewDiff { id, key: "p-shop".into(), text, truncated: false, problem: None })]);
+        steps(h, 3);
+    };
+    answer(&mut h, text);
+    assert!(h.query_by_label("To the cent.").is_some() && h.query_by_label("+in batches").is_some() && h.query_by_label("ligne 59 ajoutée").is_some());
+    assert!(h.query_by_label("+dashmap").is_none(), "its first file");
+    let files = ["src/store.rs", "Cargo.toml"].map(|path| protocol::FileChange { path: path.into(), kind: protocol::ChangeKind::Modified, added: Some(2), removed: Some(1), mtime: 0, binary: false });
+    let id = review_cmds(&h).into_iter().rev().find_map(|c| if let protocol::AgentCmd::ReviewFiles { id, .. } = c { Some(id) } else { None }).expect("asked");
+    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::ReviewFiles {
+        id,
+        key: "p-shop".into(),
+        files: protocol::ReviewFiles { files: files.to_vec(), more: 0, added: 4, removed: 2 },
+        problem: None,
+    })]);
+    steps(&mut h, 3);
+    h.get_by_label("Fichier modifié Cargo.toml").click();
+    steps(&mut h, 3);
+    answer(&mut h, diff_of("Cargo.toml", "+dashmap\n"));
+    assert!(h.query_by_label("+dashmap").is_some() && h.query_by_label("To the cent.").is_some(), "the message stays");
+    h.get_by_label("Retour à la ligne").click();
+    steps(&mut h, 3);
+    assert!(h.state().world.changes_wrap, "the same option as the working changes");
+    h.get_by_label("Retour à la ligne").click();
+    // Reading further down, a look at the working changes and back: the same place.
+    answer(&mut h, diff_of("Cargo.toml", &long_lines(900, 1)));
+    let over = widget_rect(&h, "line 2").left_center() + Vec2::new(5.0, 0.0);
+    wheel_at(&mut h, over, -5_000.0);
+    let line = first_line(&h);
+    assert!(line > 100, "{line}");
+    h.state_mut().dispatch(vec![worktree_changes("p-shop", "/home/me/shop", "main", "own.rs")]);
+    h.get_by_label("Changements en cours").click();
+    steps(&mut h, 3);
+    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Diff { key: "p-shop".into(), file: "own.rs".into(), text: diff_of("own.rs", &long_lines(900, 1)), truncated: false, problem: None })]);
+    steps(&mut h, 3);
+    assert_eq!(first_line(&h), 1, "its own place");
+    h.get_by_label("Revue de branche").click();
+    steps(&mut h, 3);
+    assert_eq!(first_line(&h), line);
 }
 
 // --- Starting tasks --------------------------------------------------------------------------
@@ -6514,7 +6901,7 @@ fn a_worktree_from_the_branch_menu_is_reviewed_whole_or_commit_by_commit() {
     let branch = ReviewScope::Branch { merge_base: "0".repeat(40), head: "2".repeat(40) };
     let (id, scope, path, _) = last_review_diff(&h);
     assert_eq!((scope, path.as_deref()), (branch.clone(), Some("src/pdf.rs")));
-    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::ReviewDiff { id, key: "p-shop".into(), text: "@@ -1 +1 @@\n-old total\n+new total\n".into(), truncated: false, problem: None })]);
+    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::ReviewDiff { id, key: "p-shop".into(), text: diff_of("src/pdf.rs", "-old total\n+new total\n"), truncated: false, problem: None })]);
     steps(&mut h, 3);
     assert!(h.query_by_label("+new total").is_some() && h.query_by_label("-old total").is_some());
 
@@ -7728,7 +8115,7 @@ fn scrolling_the_drawer_never_moves_the_canvas() {
     let diff: String = (0..300).map(|i| format!("+line {i}\n")).collect();
     h.state_mut().dispatch(vec![Event::ShowChanges]);
     steps(&mut h, 3);
-    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Diff { key: "p-shop".into(), file: "src/main.rs".into(), text: diff, truncated: false, problem: None })]);
+    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Diff { key: "p-shop".into(), file: "src/main.rs".into(), text: diff_of("src/main.rs", &diff), truncated: false, problem: None })]);
     steps(&mut h, 3);
     let cam = h.state().world.camera;
     let over_diff = h.get_by_label("+line 3").rect().left_center() + Vec2::new(5.0, 0.0);

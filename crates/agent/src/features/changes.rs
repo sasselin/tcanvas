@@ -532,11 +532,12 @@ pub fn git_command(dir: &Path) -> Command {
 }
 
 /// Put before every `diff` or `show` whose text the app reads: whatever the user's settings, paths
-/// carry `a/` and `b/`, accents are not escaped, and nothing else is mixed in (signatures, submodule
-/// logs). Lists read with `-z` do not need it. A name
+/// carry `a/` and `b/`, accents are not escaped, nothing else is mixed in (signatures, submodule
+/// logs), the whole commit is there (even the first one, even from a subfolder) and the text is UTF-8.
+/// Lists read with `-z` do not need it. A name
 /// that is not UTF-8 then comes as raw bytes, shown with replacement characters in the diff's text
 /// only: requests and lists still name it as `name_text` does.
-pub const DIFF_CONFIG: [&str; 14] = [
+pub const DIFF_CONFIG: [&str; 20] = [
     "-c",
     "diff.noprefix=false",
     "-c",
@@ -550,8 +551,18 @@ pub const DIFF_CONFIG: [&str; 14] = [
     "-c",
     "log.showSignature=false",
     "-c",
+    "log.showRoot=true",
+    "-c",
+    "diff.relative=false",
+    "-c",
+    "i18n.logOutputEncoding=UTF-8",
+    "-c",
     "core.quotepath=off",
 ];
+
+/// The header of a commit's text, in git's own words: they are not translated. `Parents:` tells a
+/// merge, which may change nothing by itself. An app that predates that line shows it as it is.
+pub const COMMIT_FORMAT: &str = "--format=commit %H%nParents: %P%nAuthor: %an <%ae>%nDate:   %ad%n%n%w(0,4,4)%B";
 
 fn git(dir: &Path, args: &[&str]) -> Option<Output> {
     // No optional lock on the index: never get in the way of the user's (or Claude's) git.
@@ -705,8 +716,7 @@ fn show_commit(w: &Watched, sha: &str) -> Result<(String, bool), Problem> {
         return Err(Problem::CommitRefused);
     }
     let dir = resolve(&w.path)?;
-    // Header in standard git format: git's output is not translated.
-    let show = ["show", "--no-color", "--no-ext-diff", "-M", "--stat", "--patch", "--format=commit %H%nAuthor: %an <%ae>%nDate:   %ad%n%n%w(0,4,4)%B", "--date=format:%Y-%m-%d %H:%M", sha];
+    let show = ["show", "--no-color", "--no-ext-diff", "--no-textconv", "-M", "--stat", "--patch", COMMIT_FORMAT, "--date=format:%Y-%m-%d %H:%M", sha];
     let out = git(&dir, &[&DIFF_CONFIG[..], &show].concat());
     match out.filter(|o| o.status.success()) {
         Some(o) => Ok(truncate(String::from_utf8_lossy(&o.stdout).into_owned(), MAX_DIFF)),
@@ -902,10 +912,12 @@ fn diff(w: &Watched, file: &str) -> Result<(String, bool), Problem> {
             if !is_regular(&repo.top.join(name_path(file))) {
                 return Err(Problem::NotARegularFile { path: file.to_string() });
             }
-            [os(&["diff", "--no-index", "--no-color", "--no-ext-diff", "--", "/dev/null"]), vec![name_path(file).into_os_string()]].concat()
+            [os(&["diff", "--no-index", "--no-color", "--no-ext-diff", "--no-textconv", "--", "/dev/null"]), vec![name_path(file).into_os_string()]].concat()
         }
-        Some(ChangeKind::Renamed(from)) => [os(&["diff", &repo.base, "--no-color", "--no-ext-diff", "-M", "--"]), vec![name_path(from).into_os_string(), name_path(file).into_os_string()]].concat(),
-        _ => [os(&["diff", &repo.base, "--no-color", "--no-ext-diff", "--"]), vec![name_path(file).into_os_string()]].concat(),
+        Some(ChangeKind::Renamed(from)) => {
+            [os(&["diff", &repo.base, "--no-color", "--no-ext-diff", "--no-textconv", "-M", "--"]), vec![name_path(from).into_os_string(), name_path(file).into_os_string()]].concat()
+        }
+        _ => [os(&["diff", &repo.base, "--no-color", "--no-ext-diff", "--no-textconv", "--"]), vec![name_path(file).into_os_string()]].concat(),
     };
     let out = git_os(&repo.top, &[os(&DIFF_CONFIG), args].concat());
     let text = out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();

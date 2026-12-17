@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use egui::{Key, Vec2};
 use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
 use protocol::TermStatus;
 use tcanvas::features::agent_link::{AgentMode, LinkState};
 use tcanvas::features::terminal_card::Launcher;
@@ -214,6 +215,22 @@ fn real_terminals_end_to_end() {
         wait(&mut h, "written file seen in the changes", 15, |app| {
             app.changes.set("group").is_some_and(|s| s.git && s.files.iter().any(|f| f.path == "note.txt" && f.kind == protocol::ChangeKind::Untracked && f.added == Some(2)))
         });
+        // Committed with a second file: "Follow" shows the commit, its first file then the other one.
+        type_line(&mut h, "echo three > second.txt");
+        wait(&mut h, "second file seen in the changes", 15, |app| app.changes.set("group").is_some_and(|s| s.files.len() == 2));
+        let git = |args: &[&str]| {
+            let own = ["-C", &linked, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"];
+            assert!(in_wsl("env").args(["GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "git"]).args(own).args(args).status().is_ok_and(|s| s.success()), "git {args:?}");
+        };
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "Two files"]);
+        h.state_mut().dispatch(vec![Event::EnterSpace("group".into()), Event::ShowChanges]);
+        wait(&mut h, "the commit's first file", 15, |app| app.changes.diff_rows().is_some_and(|rows| rows.ends_with(&["+one".into(), "+two".into()])));
+        h.step();
+        h.get_by_label(&(tcanvas::shell::i18n::t().commit_file)("second.txt")).click();
+        wait(&mut h, "its second file", 5, |app| app.changes.diff_rows().is_some_and(|rows| rows.last().is_some_and(|r| r == "+three")));
+        h.state_mut().dispatch(vec![Event::ToggleChanges]);
+        h.step();
     } else {
         eprintln!("git missing in WSL: change tracking not checked");
     }
