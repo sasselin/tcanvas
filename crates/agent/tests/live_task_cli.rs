@@ -628,8 +628,13 @@ fn a_slow_git_is_killed_with_prime_at_the_deadline() {
     for pid in started.lines() {
         let pid: i32 = pid.trim().parse().unwrap();
         // SAFETY: signal 0 only checks whether the process exists.
-        let alive = unsafe { libc::kill(pid, 0) } == 0 && !std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| s.contains(") Z "));
-        assert!(!alive, "git {pid} left running");
+        let alive = || unsafe { libc::kill(pid, 0) } == 0 && !std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| s.contains(") Z "));
+        // Just killed: a busy machine takes a moment to end it. Left alone, it would sleep 30 s.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while alive() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!alive(), "git {pid} left running");
     }
 }
 
