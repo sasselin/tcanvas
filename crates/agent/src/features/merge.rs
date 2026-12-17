@@ -71,7 +71,7 @@ use protocol::{
 };
 
 use super::changes::{self, git_command};
-use super::{cleanup, review, status};
+use super::{cleanup, review};
 
 /// The canvas sessions as the agent last saw them (shared by the main loop; `None` until its
 /// first pass).
@@ -189,7 +189,7 @@ impl Request {
 pub fn agent_working(sessions: &[SessionInfo], real: &str) -> Option<String> {
     sessions
         .iter()
-        .filter(|s| s.status == TermStatus::Running && s.command.as_deref().is_some_and(status::is_coding_agent))
+        .filter(|s| s.status == TermStatus::Running && s.command.as_deref().is_some_and(protocol::coding_agent::is_coding_agent))
         .find(|s| s.cwd.as_deref().is_some_and(|cwd| path_inside(real, cwd) || cleanup::real_path(cwd).is_some_and(|c| path_inside(real, &c))))
         .map(|s| s.session.clone())
 }

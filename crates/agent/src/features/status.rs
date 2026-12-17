@@ -18,9 +18,6 @@ const AGENT_BUSY_SECS: u64 = 3;
 /// Longest pause between two outputs of one continuous run.
 pub const BUSY_GAP_SECS: u64 = 2;
 
-/// Coding agent CLIs, by program name.
-const CODING_AGENTS: [&str; 10] = ["claude", "codex", "gemini", "agy", "opencode", "aider", "copilot", "cursor-agent", "qwen", "droid"];
-
 #[derive(Clone, Debug, Default)]
 pub struct Observation<'a> {
     pub now: u64,
@@ -91,16 +88,6 @@ pub fn looks_like_question(line: &str) -> bool {
     const ENDINGS: [&str; 8] = ["[y/n]", "(y/n)", "[yes/no]", "(yes/no)", "[o/n]", "(o/n)", "?", "(yes/no/[fingerprint])?"];
     const KEYWORDS: [&str; 4] = ["password", "passphrase", "mot de passe", "username"];
     ENDINGS.iter().any(|e| l.ends_with(e)) || (l.ends_with(':') && KEYWORDS.iter().any(|k| l.contains(k)))
-}
-
-/// Whether `cmdline` runs a coding agent: the program, or the script a runtime runs
-/// (`node .../codex.js`, `python -m aider`...).
-pub fn is_coding_agent(cmdline: &str) -> bool {
-    cmdline.split_whitespace().take(3).any(|arg| {
-        let name = arg.rsplit('/').next().unwrap_or(arg);
-        let name = name.split_once('.').map_or(name, |(stem, _)| stem);
-        CODING_AGENTS.contains(&name)
-    })
 }
 
 /// Parent pid, from /proc.
@@ -206,16 +193,6 @@ mod tests {
         assert_eq!(classify(&working), TermStatus::Running);
         let vim = Observation { alternate: true, ..running(5000, 1000) };
         assert_eq!(classify(&vim), TermStatus::Running);
-    }
-
-    #[test]
-    fn coding_agents_are_recognized() {
-        for c in ["claude", "/home/me/.local/bin/claude --resume", "node /usr/lib/node_modules/@openai/codex/bin/codex.js", "gemini", "cursor-agent", "python3 -m aider"] {
-            assert!(is_coding_agent(c), "{c}");
-        }
-        for c in ["vim notes.md", "sleep 4", "node server.js", "claude-squad"] {
-            assert!(!is_coding_agent(c), "{c}");
-        }
     }
 
     #[test]
