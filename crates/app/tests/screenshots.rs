@@ -347,6 +347,7 @@ fn add_card(h: &mut Harness<'_, App>, id: &str, t: Term<'_>) {
         agent_turn_mark: None,
         agent_prompt_head: None,
         agent_turn_head: None,
+        waiting_for: None,
     };
     app.dispatch(vec![Event::Agent(AgentEvent::Session(info))]);
 }
@@ -1130,6 +1131,7 @@ fn api_claude(h: &mut Harness<'_, App>, lines: Vec<String>, status: TermStatus) 
         agent_turn_mark: None,
         agent_prompt_head: None,
         agent_turn_head: None,
+        waiting_for: None,
     };
     app.dispatch(vec![Event::Agent(AgentEvent::Session(info))]);
 }

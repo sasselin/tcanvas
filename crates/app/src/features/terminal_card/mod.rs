@@ -68,6 +68,7 @@ fn refusal_of(problem: &Problem) -> SendRefusal {
         Problem::PaneDead { .. } => SendRefusal::Ended,
         Problem::PaneBusy { mode, .. } => SendRefusal::Busy(mode.clone()),
         Problem::Expired => SendRefusal::Expired,
+        Problem::NotReady => SendRefusal::NotReady,
         Problem::SendFailed { detail } => SendRefusal::Failed(detail.clone()),
         other => SendRefusal::Failed(t().problem(other)),
     }
@@ -325,13 +326,17 @@ impl TerminalCards {
     /// `Event::SendText`: handed to the agent, which has tmux paste it into this card's session
     /// only (then Enter). A card that cannot take it keeps the text, with why, for the user to
     /// copy. `None`: in flight, the outcome comes with the agent's answer.
-    fn send_text(&mut self, world: &World, id: &str, text: &str, enter: bool, out: &mut Vec<Event>) -> Option<SendOutcome> {
+    /// `only_if_ready`: refused here already unless the agent reports that a message is expected;
+    /// an older one never does, and would send the text without checking.
+    fn send_text(&mut self, world: &World, id: &str, text: &str, enter: bool, only_if_ready: bool, out: &mut Vec<Event>) -> Option<SendOutcome> {
         let Some(card) = world.card(id) else { return Some(SendOutcome::Refused(SendRefusal::NoCard)) };
         let refused = self.refusal(card).or(match self.agent {
             AgentSupport::Ready => None,
             AgentSupport::Down => Some(SendRefusal::NoAgent),
             AgentSupport::TooOld => Some(SendRefusal::AgentTooOld),
         });
+        let expects_message = card.info.as_ref().is_some_and(|i| i.waiting_for == Some(protocol::WaitingFor::Message));
+        let refused = refused.or((only_if_ready && !expects_message).then_some(SendRefusal::NotReady));
         if let Some(why) = refused {
             return Some(self.refuse(id, text.to_string(), why, out));
         }
@@ -341,7 +346,7 @@ impl TerminalCards {
         self.outcomes.remove(id);
         self.in_flight.insert(request, InFlight { card: id.to_string(), text: text.to_string(), since: Instant::now() });
         let limit_ms = Some(SEND_LIMIT.as_millis() as u64);
-        out.push(Event::ToAgent(AgentCmd::SendText { id: request, session: card.session(), text: message, enter, limit_ms }));
+        out.push(Event::ToAgent(AgentCmd::SendText { id: request, session: card.session(), text: message, enter, limit_ms, only_if_ready }));
         self.ctx.request_repaint_after(Duration::from_secs(1));
         None
     }
@@ -1193,8 +1198,8 @@ impl TerminalCards {
                 self.forget_texts(id, out);
                 world.remove_card(id);
             }
-            Event::SendText { card, text, enter } => {
-                if let Some(outcome) = self.send_text(world, card, text, *enter, out) {
+            Event::SendText { card, text, enter, only_if_ready } => {
+                if let Some(outcome) = self.send_text(world, card, text, *enter, *only_if_ready, out) {
                     self.outcomes.insert(card.clone(), outcome.clone());
                     out.push(Event::TextSendOutcome { card: card.clone(), outcome });
                 }
@@ -1269,7 +1274,7 @@ fn quick_messages_menu(ui: &mut Ui, world: &World, card: &Card, events: &mut Vec
         let then = if m.enter { format!("\n\n{}", t().then_enter) } else { String::new() };
         let hover = egui::RichText::new(format!("{}\n\n{}{then}", m.name, m.text)).monospace();
         if ui.button(crate::features::projects::menu_name(&m.name)).on_hover_text(hover).clicked() {
-            events.push(Event::SendText { card: card.id.clone(), text: m.text.clone(), enter: m.enter });
+            events.push(Event::SendText { card: card.id.clone(), text: m.text.clone(), enter: m.enter, only_if_ready: false });
             ui.close();
         }
     }
@@ -1512,6 +1517,7 @@ mod tests {
             agent_turn_mark: None,
             agent_prompt_head: None,
             agent_turn_head: None,
+            waiting_for: None,
         }
     }
 
@@ -1547,8 +1553,42 @@ mod tests {
 
     fn send(cards: &mut TerminalCards, world: &mut World, id: &str, text: &str, enter: bool) -> Vec<Event> {
         let mut out = vec![];
-        cards.handle(&Event::SendText { card: id.into(), text: text.into(), enter }, world, &mut out);
+        cards.handle(&Event::SendText { card: id.into(), text: text.into(), enter, only_if_ready: false }, world, &mut out);
         out
+    }
+
+    #[test]
+    fn a_message_for_an_agent_goes_only_to_one_that_expects_it() {
+        use crate::shell::i18n::{self, Lang};
+        use protocol::WaitingFor;
+        i18n::set(Lang::Fr);
+        let (mut cards, mut world, id, _) = ready();
+        let reply = |cards: &mut TerminalCards, world: &mut World| {
+            let mut out = vec![];
+            cards.handle(&Event::SendText { card: id.clone(), text: "go on".into(), enter: true, only_if_ready: true }, world, &mut out);
+            out
+        };
+        // Not known (no coding agent, or an older tcanvas-agent, which would not check), or a
+        // question: nothing is even asked of the agent.
+        for waiting_for in [None, Some(WaitingFor::Choice)] {
+            world.card_mut(&id).unwrap().info.as_mut().unwrap().waiting_for = waiting_for;
+            let out = reply(&mut cards, &mut world);
+            assert_eq!(outcome_of(&out, &id), (Some(SendOutcome::Refused(SendRefusal::NotReady)), true), "{waiting_for:?}");
+            assert!(!out.iter().any(|e| matches!(e, Event::ToAgent(_))), "{out:?}");
+            assert_eq!(cards.unsent_text(&id), Some(("go on", &SendRefusal::NotReady)));
+        }
+        world.card_mut(&id).unwrap().info.as_mut().unwrap().waiting_for = Some(WaitingFor::Message);
+        let out = reply(&mut cards, &mut world);
+        assert!(matches!(out.as_slice(), [Event::ToAgent(AgentCmd::SendText { only_if_ready: true, enter: true, .. })]), "{out:?}");
+        // Asking by the time of the Enter: typed in, not submitted.
+        let out = answer_pasted(&mut cards, &mut world, 0, Some(Problem::NotReady), true);
+        assert_eq!(outcome_of(&out, &id).0, Some(SendOutcome::PastedNotSubmitted(SendRefusal::NotReady)));
+        // Any other text is sent as before, whatever the agent waits for.
+        world.card_mut(&id).unwrap().info.as_mut().unwrap().waiting_for = Some(WaitingFor::Choice);
+        assert!(matches!(send(&mut cards, &mut world, &id, "x", true).as_slice(), [Event::ToAgent(AgentCmd::SendText { only_if_ready: false, .. })]));
+        assert_eq!(t().send_refusal(&SendRefusal::NotReady), "aucun agent de code n'y attend de message.");
+        i18n::set(Lang::En);
+        assert_eq!(t().problem(&Problem::NotReady), "no coding agent is waiting for a message there.");
     }
 
     fn answer(cards: &mut TerminalCards, world: &mut World, request: u64, problem: Option<Problem>) -> Vec<Event> {
@@ -1690,6 +1730,7 @@ mod tests {
             (Problem::PaneDead { session: "tc_x".into() }, SendRefusal::Ended),
             (Problem::PaneBusy { session: "tc_x".into(), mode: "tree-mode".into() }, SendRefusal::Busy("tree-mode".into())),
             (Problem::Expired, SendRefusal::Expired),
+            (Problem::NotReady, SendRefusal::NotReady),
         ]
         .into_iter()
         .enumerate()
@@ -1837,6 +1878,7 @@ mod tests {
             agent_turn_mark: None,
             agent_prompt_head: None,
             agent_turn_head: None,
+            waiting_for: None,
         });
         assert!(close_message(&card).1.starts_with("« cargo run » est en cours"));
     }
@@ -1862,6 +1904,7 @@ mod tests {
             agent_turn_mark: None,
             agent_prompt_head: None,
             agent_turn_head: None,
+            waiting_for: None,
         };
         card.info = Some(info(Some("  ajoute le total TTC ")));
         assert_eq!(header_prompt(&card), Some("ajoute le total TTC"));

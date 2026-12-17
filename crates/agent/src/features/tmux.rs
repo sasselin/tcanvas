@@ -152,7 +152,7 @@ mod tests {
         assert_eq!(rows[0].session, "tc_a");
         assert_eq!(rows[0].exit, Some(3));
         assert_eq!(rows[0].path, "/home/me/my\tdir");
-        assert_eq!(rows[0].agent, Some(AgentMark { state: agent_hooks::AgentState::Waiting, pids: vec![50, 42] }));
+        assert_eq!(rows[0].agent, Some(AgentMark { state: agent_hooks::AgentState::Asking, pids: vec![50, 42] }));
         assert_eq!(rows[1].started, None);
         assert_eq!(rows[0].agent_session, Some(Owned { pids: vec![50, 42], text: "s1".into() }));
         assert_eq!(rows[0].transcript, Some(Owned { pids: vec![50], text: "/t.jsonl".into() }));

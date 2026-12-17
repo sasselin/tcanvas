@@ -11,6 +11,12 @@
 //! and keys sent to a pane showing a tmux screen act on that screen. A pane in copy mode (or view
 //! mode) still gets the paste, as is; copy mode is left only before the Enter, by the same
 //! command that presses it.
+//!
+//! A text sent `only_if_ready` is a message for a coding agent: it must reach neither a question
+//! the agent asks (an Enter there usually means "Yes") nor the shell the agent left. Both are
+//! checked before the paste and again before the Enter. First `ready_pane`: the process in the
+//! foreground is the agent that wrote the pane's mark. Then, inside the tmux command that acts:
+//! the mark still says `ready`, in that same pane, with a program of the same name in front.
 
 use std::collections::HashMap;
 use std::io::{self, Write};
@@ -21,7 +27,9 @@ use std::sync::mpsc::{self, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use protocol::{AgentEvent, Problem, SESSION_PREFIX};
+use protocol::{AgentEvent, Problem, SESSION_PREFIX, WaitingFor};
+
+use super::{agent_hooks, status};
 
 /// Between the paste and its Enter. Shells take the Enter right away, but a TUI application (a
 /// coding agent's input box) may handle a paste asynchronously: an Enter in the same read can
@@ -39,6 +47,8 @@ pub struct Request {
     pub enter: bool,
     /// Past this, the text is never pasted.
     pub deadline: Option<Instant>,
+    /// Only to a coding agent that expects a message (`Problem::NotReady` otherwise).
+    pub only_if_ready: bool,
 }
 
 /// Why a send stopped; `pasted`: the text is in the pane already (only the Enter failed).
@@ -83,7 +93,7 @@ fn worker(reply: Reply, delay: Duration) -> Sender<Request> {
     let (tx, rx) = mpsc::channel::<Request>();
     thread::spawn(move || {
         for r in rx {
-            let (problem, pasted) = match send(&r.session, &r.text, r.enter, delay, r.deadline) {
+            let (problem, pasted) = match send(&r, delay) {
                 Ok(()) => (None, false),
                 Err(f) => (Some(f.problem), f.pasted),
             };
@@ -116,6 +126,8 @@ enum Mark {
     Dead,
     /// A tmux screen other than copy or view mode.
     Busy(String),
+    /// No coding agent expects a message there any more.
+    NotReady,
     Done,
 }
 
@@ -125,6 +137,7 @@ fn mark(stdout: &str) -> Option<Mark> {
         ("tcanvas-gone", _) => Mark::Gone,
         ("tcanvas-dead", _) => Mark::Dead,
         ("tcanvas-busy", mode) => Mark::Busy(mode.to_string()),
+        ("tcanvas-notready", _) => Mark::NotReady,
         ("tcanvas-done", _) => Mark::Done,
         _ => return None,
     })
@@ -133,14 +146,62 @@ fn mark(stdout: &str) -> Option<Mark> {
 /// A pane in copy mode or view mode (scrolled up, selecting, or showing a command's output).
 const COPYISH: &str = "#{||:#{==:#{pane_mode},copy-mode},#{==:#{pane_mode},view-mode}}";
 
+/// A pane whose foreground process was the coding agent that marked it `ready`.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ReadyPane {
+    pane_pid: u32,
+    /// The foreground program as tmux names it, when that name can go in a format as is.
+    program: Option<String>,
+}
+
+impl ReadyPane {
+    /// True (tmux format) while the pane still is as it was found: tmux reads the mark and the
+    /// foreground program again when it runs the command.
+    fn condition(&self) -> String {
+        let pane = format!("#{{&&:#{{m:ready *,#{{{}}}}},#{{==:#{{pane_pid}},{}}}}}", agent_hooks::PANE_OPTION, self.pane_pid);
+        match &self.program {
+            Some(program) => format!("#{{&&:{pane},#{{==:#{{pane_current_command}},{program}}}}}"),
+            None => pane,
+        }
+    }
+}
+
+/// The active pane of `session`, if the process in its foreground is a coding agent that expects
+/// a message, by its own mark.
+fn ready_pane(session: &str) -> Result<ReadyPane, Problem> {
+    let target = format!("={session}:");
+    let format = format!("#{{session_name}} #{{pane_dead}} #{{pane_pid}} #{{{}}}|#{{pane_current_command}}", agent_hooks::PANE_OPTION);
+    let out = tmux(&["display-message", "-p", "-t", &target, &format]).map_err(|e| Problem::SendFailed { detail: e.to_string() })?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let (pane, program) = stdout.split_once('|').unwrap_or((&stdout, ""));
+    let mut fields = pane.splitn(4, ' ');
+    if fields.next() != Some(session) {
+        return Err(Problem::SessionNotFound { session: session.to_string() });
+    }
+    if fields.next() == Some("1") {
+        return Err(Problem::PaneDead { session: session.to_string() });
+    }
+    let pane_pid: u32 = fields.next().and_then(|p| p.parse().ok()).ok_or(Problem::NotReady)?;
+    let mark = fields.next().and_then(agent_hooks::parse_mark);
+    if agent_hooks::waiting_for(mark.as_ref(), status::foreground(pane_pid).as_ref()) != Some(WaitingFor::Message) {
+        return Err(Problem::NotReady);
+    }
+    let program = Some(program.trim_end_matches('\n').to_string()).filter(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)));
+    Ok(ReadyPane { pane_pid, program })
+}
+
 /// One tmux command, run by the server as a whole: against the active pane of `session`, prints
 /// `tcanvas-gone` (no such session), `tcanvas-dead` (dead pane), `tcanvas-busy <mode>` (a tmux
-/// screen other than copy or view mode), or runs `act`. `cleanup` runs first on refusal. The
-/// commands are tmux syntax: blocks in braces, formats in single quotes (none holds a quote), the
+/// screen other than copy or view mode), `tcanvas-notready` (`ready` given, and no longer true),
+/// or runs `act`. `cleanup` runs first on refusal. The commands are tmux syntax: blocks in braces, formats in single quotes (none holds a quote), the
 /// session plain (`session_is_plain`).
-fn guarded(session: &str, cleanup: &str, act: &str) -> Vec<String> {
+fn guarded(session: &str, ready: Option<&ReadyPane>, cleanup: &str, act: &str) -> Vec<String> {
     let t = format!("={session}:");
     let refuse = |what: &str| format!("{cleanup}display-message -p -t '{t}' '{what}'");
+    let act = match ready {
+        Some(ready) => format!("if-shell -F -t '{t}' '{}' {{ {act} }} {{ {} }}", ready.condition(), refuse("tcanvas-notready")),
+        None => act.to_string(),
+    };
     let busy = format!("#{{&&:#{{pane_in_mode}},#{{?{COPYISH},0,1}}}}");
     let inner = format!("if-shell -F -t '{t}' '#{{pane_dead}}' {{ {} }} {{ if-shell -F -t '{t}' '{busy}' {{ {} }} {{ {act} }} }}", refuse("tcanvas-dead"), refuse("tcanvas-busy #{pane_mode}"));
     // Outside the target (no such session), the format is read elsewhere: the name tells.
@@ -148,19 +209,19 @@ fn guarded(session: &str, cleanup: &str, act: &str) -> Vec<String> {
 }
 
 /// The paste: `paste-buffer -p -d` (the buffer goes once pasted, or is deleted on refusal).
-pub fn paste_command(session: &str, buffer: &str) -> Vec<String> {
+pub fn paste_command(session: &str, buffer: &str, ready: Option<&ReadyPane>) -> Vec<String> {
     let t = format!("={session}:");
-    guarded(session, &format!("delete-buffer -b {buffer} ; "), &format!("paste-buffer -p -d -b {buffer} -t '{t}' ; display-message -p tcanvas-done"))
+    guarded(session, ready, &format!("delete-buffer -b {buffer} ; "), &format!("paste-buffer -p -d -b {buffer} -t '{t}' ; display-message -p tcanvas-done"))
 }
 
 /// The Enter: copy mode (or view mode) left first, then Enter, unless that uncovers another tmux
 /// screen (modes stack: copy mode over the clock), which would take it.
-pub fn enter_command(session: &str) -> Vec<String> {
+pub fn enter_command(session: &str, ready: Option<&ReadyPane>) -> Vec<String> {
     let t = format!("={session}:");
     let act = format!(
         "if-shell -F -t '{t}' '#{{pane_in_mode}}' {{ send-keys -t '{t}' -X cancel }} ; if-shell -F -t '{t}' '#{{pane_in_mode}}' {{ display-message -p -t '{t}' 'tcanvas-busy #{{pane_mode}}' }} {{ send-keys -t '{t}' Enter ; display-message -p tcanvas-done }}"
     );
-    guarded(session, "", &act)
+    guarded(session, ready, "", &act)
 }
 
 /// Runs a guarded command: `Ok(())` when it acted.
@@ -172,24 +233,28 @@ fn run_guarded(session: &str, args: &[String]) -> Result<(), Problem> {
         Some(Mark::Done) => Ok(()),
         Some(Mark::Gone) => Err(Problem::SessionNotFound { session: session.to_string() }),
         Some(Mark::Dead) => Err(Problem::PaneDead { session: session.to_string() }),
+        Some(Mark::NotReady) => Err(Problem::NotReady),
         Some(Mark::Busy(mode)) => Err(Problem::PaneBusy { session: session.to_string(), mode }),
         None if stderr.contains("no server running") || stderr.contains("error connecting") || stderr.contains("can't find") => Err(Problem::SessionNotFound { session: session.to_string() }),
         None => Err(Problem::SendFailed { detail: stderr }),
     }
 }
 
-/// Pastes `text` into the active pane of `session`, then presses Enter after `delay` when asked.
-/// Nothing is pasted once `deadline` has passed.
-pub fn send(session: &str, text: &str, enter: bool, delay: Duration, deadline: Option<Instant>) -> Result<(), Failure> {
+/// Pastes the text into the active pane of the session, then presses Enter after `delay` when
+/// asked. Nothing is pasted once the deadline has passed.
+pub fn send(r: &Request, delay: Duration) -> Result<(), Failure> {
+    let session = r.session.as_str();
     let not_sent = |problem| Failure { problem, pasted: false };
     if !session_is_plain(session) {
         return Err(not_sent(Problem::SessionNotFound { session: session.to_string() }));
     }
-    let expired = || deadline.is_some_and(|d| Instant::now() >= d);
+    let expired = || r.deadline.is_some_and(|d| Instant::now() >= d);
+    // Right before each tmux command that acts.
+    let check = || if r.only_if_ready { ready_pane(session).map(Some) } else { Ok(None) };
     if expired() {
         return Err(not_sent(Problem::Expired));
     }
-    let text = paste_text(text);
+    let text = paste_text(&r.text);
     let pasted = !text.is_empty();
     if pasted {
         let buffer = buffer_name();
@@ -198,15 +263,15 @@ pub fn send(session: &str, text: &str, enter: bool, delay: Duration, deadline: O
             let _ = tmux(&["delete-buffer", "-b", &buffer]);
             return Err(not_sent(Problem::Expired));
         }
-        if let Err(problem) = run_guarded(session, &paste_command(session, &buffer)) {
-            // Refused by the command (buffer deleted there), or tmux failed: never left behind.
+        if let Err(problem) = check().and_then(|ready| run_guarded(session, &paste_command(session, &buffer, ready.as_ref()))) {
+            // Refused (by the command: buffer deleted there), or tmux failed: never left behind.
             let _ = tmux(&["delete-buffer", "-b", &buffer]);
             return Err(not_sent(problem));
         }
     }
-    if enter {
+    if r.enter {
         thread::sleep(delay);
-        run_guarded(session, &enter_command(session)).map_err(|problem| Failure { problem, pasted })?;
+        check().and_then(|ready| run_guarded(session, &enter_command(session, ready.as_ref()))).map_err(|problem| Failure { problem, pasted })?;
     }
     Ok(())
 }
@@ -237,6 +302,10 @@ fn load_buffer(name: &str, bytes: &[u8]) -> Result<(), Problem> {
 mod tests {
     use super::*;
 
+    fn request(session: &str, enter: bool, deadline: Option<Instant>) -> Request {
+        Request { id: 1, session: session.into(), text: "x".into(), enter, deadline, only_if_ready: false }
+    }
+
     #[test]
     fn the_pasted_text_cannot_close_the_paste() {
         assert_eq!(paste_text("echo one\r\necho two\n"), "echo one\necho two\n");
@@ -250,7 +319,7 @@ mod tests {
     #[test]
     fn only_the_apps_own_session_names() {
         for bad in ["main", "tc_x:1", "tc_x.0", "tc_x y", "tc_'x", "tc_{x}", "tc_x;y", ""] {
-            assert_eq!(send(bad, "x", false, Duration::ZERO, None), Err(Failure { problem: Problem::SessionNotFound { session: bad.into() }, pasted: false }), "{bad:?}");
+            assert_eq!(send(&request(bad, false, None), Duration::ZERO), Err(Failure { problem: Problem::SessionNotFound { session: bad.into() }, pasted: false }), "{bad:?}");
         }
         assert!(session_is_plain("tc_ab12_cd"));
     }
@@ -258,7 +327,7 @@ mod tests {
     #[test]
     fn an_expired_request_is_never_pasted() {
         let past = Instant::now() - Duration::from_millis(1);
-        assert_eq!(send("tc_x", "x", true, Duration::ZERO, Some(past)), Err(Failure { problem: Problem::Expired, pasted: false }));
+        assert_eq!(send(&request("tc_x", true, Some(past)), Duration::ZERO), Err(Failure { problem: Problem::Expired, pasted: false }));
     }
 
     #[test]
@@ -270,16 +339,28 @@ mod tests {
 
     #[test]
     fn the_checks_and_the_action_are_one_tmux_command() {
-        let paste = paste_command("tc_x", "b1");
+        let paste = paste_command("tc_x", "b1", None);
         assert_eq!(paste[..6], ["if-shell", "-F", "-t", "=tc_x:", "#{!=:#{session_name},tc_x}", "delete-buffer -b b1 ; display-message -p tcanvas-gone"]);
         assert_eq!(paste.len(), 7, "{paste:?}");
         let inner = &paste[6];
         assert!(inner.starts_with("if-shell -F -t '=tc_x:' '#{pane_dead}' { delete-buffer -b b1 ; display-message"), "{inner}");
         assert!(inner.ends_with("{ paste-buffer -p -d -b b1 -t '=tc_x:' ; display-message -p tcanvas-done } }"), "{inner}");
         assert!(!inner.contains("cancel"), "copy mode is kept for the paste");
-        let enter = enter_command("tc_x");
+        let enter = enter_command("tc_x", None);
         assert!(enter[6].contains("send-keys -t '=tc_x:' -X cancel } ; if-shell -F -t '=tc_x:' '#{pane_in_mode}'"), "{}", enter[6]);
         assert!(enter[6].contains("send-keys -t '=tc_x:' Enter ; display-message -p tcanvas-done"));
+    }
+
+    #[test]
+    fn the_ready_check_is_in_the_command_that_acts() {
+        let ready = ReadyPane { pane_pid: 42, program: Some("claude".into()) };
+        let cond = "'#{&&:#{&&:#{m:ready *,#{@tc_agent}},#{==:#{pane_pid},42}},#{==:#{pane_current_command},claude}}'";
+        let paste = &paste_command("tc_x", "b1", Some(&ready))[6];
+        assert!(paste.contains(&format!("if-shell -F -t '=tc_x:' {cond} {{ paste-buffer -p -d -b b1 -t '=tc_x:' ; display-message -p tcanvas-done }} {{ delete-buffer -b b1 ; display-message -p -t '=tc_x:' 'tcanvas-notready' }}")), "{paste}");
+        let enter = &enter_command("tc_x", Some(&ready))[6];
+        let at = enter.find(cond).expect("checked");
+        assert!(at < enter.find("cancel").unwrap() && at < enter.find("Enter").unwrap(), "{enter}");
+        assert!(ReadyPane { pane_pid: 42, program: None }.condition().ends_with("#{==:#{pane_pid},42}}"));
     }
 
     #[test]
@@ -288,6 +369,7 @@ mod tests {
         assert_eq!(mark("tcanvas-busy clock-mode\n"), Some(Mark::Busy("clock-mode".into())));
         assert_eq!(mark("noise\ntcanvas-dead\n"), Some(Mark::Dead));
         assert_eq!(mark("tcanvas-gone"), Some(Mark::Gone));
+        assert_eq!(mark("tcanvas-notready\n"), Some(Mark::NotReady));
         assert_eq!(mark(""), None);
     }
 }

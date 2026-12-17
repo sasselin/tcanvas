@@ -190,6 +190,7 @@ fn card_with_prompt(h: &mut Harness<'_, App>, prompt: &str) -> String {
         agent_turn_mark: None,
         agent_prompt_head: None,
         agent_turn_head: None,
+        waiting_for: None,
     };
     h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Session(info))]);
     steps(h, 2);
@@ -242,6 +243,7 @@ fn the_header_shows_the_last_prompt_elided_with_the_full_text_on_hover() {
         agent_turn_mark: None,
         agent_prompt_head: None,
         agent_turn_head: None,
+        waiting_for: None,
     };
     h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Session(info))]);
     steps(&mut h, 2);
@@ -386,6 +388,7 @@ fn agent_status_changes_raise_a_clickable_toast() {
         agent_turn_mark: None,
         agent_prompt_head: None,
         agent_turn_head: None,
+        waiting_for: None,
     };
     h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Session(info(TermStatus::Running)))]);
     h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Session(info(TermStatus::WaitingInput)))]);
@@ -470,6 +473,7 @@ fn unknown_canvas_sessions_are_adopted() {
         agent_turn_mark: None,
         agent_prompt_head: None,
         agent_turn_head: None,
+        waiting_for: None,
     };
     h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Session(info))]);
     steps(&mut h, 2);
@@ -1271,6 +1275,7 @@ fn set_status(h: &mut Harness<'_, App>, id: &str, status: TermStatus) {
         agent_turn_mark: None,
         agent_prompt_head: None,
         agent_turn_head: None,
+        waiting_for: None,
     };
     h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Session(info))]);
 }
@@ -2788,6 +2793,7 @@ fn group_with_messages(h: &mut Harness<'_, App>, messages: &[(&str, &str, bool)]
             agent_turn_mark: None,
             agent_prompt_head: None,
             agent_turn_head: None,
+            waiting_for: None,
         })),
     ]);
     steps(h, 2);
@@ -2887,16 +2893,16 @@ fn a_card_that_cannot_take_a_message_says_so_and_keeps_the_text() {
 
     // What tmux could not take is kept too, and a later success clears it.
     h.state_mut().world.card_mut(&id).unwrap().pty_dead = false;
-    h.state_mut().dispatch(vec![Event::SendText { card: id.clone(), text: "go".into(), enter: true }]);
+    h.state_mut().dispatch(vec![Event::SendText { card: id.clone(), text: "go".into(), enter: true, only_if_ready: false }]);
     text_sent(&mut h, 0, Some(protocol::Problem::SessionNotFound { session: format!("tc_{id}") }));
     assert_eq!(h.state().cards.unsent_text(&id), Some(("go", &SendRefusal::NoSession)));
     assert!(h.query_all_by_label("Texte non envoyé à « srv » : sa session tmux n'existe plus.").count() >= 1);
-    h.state_mut().dispatch(vec![Event::SendText { card: id.clone(), text: "go".into(), enter: true }]);
+    h.state_mut().dispatch(vec![Event::SendText { card: id.clone(), text: "go".into(), enter: true, only_if_ready: false }]);
     text_sent(&mut h, 1, None);
     assert_eq!(h.state().cards.unsent_text(&id), None, "stale once a text got through");
 
     // Pasted, but its Enter would have landed in a tmux screen: told, not offered again.
-    h.state_mut().dispatch(vec![Event::SendText { card: id.clone(), text: "go".into(), enter: true }]);
+    h.state_mut().dispatch(vec![Event::SendText { card: id.clone(), text: "go".into(), enter: true, only_if_ready: false }]);
     let busy = protocol::Problem::PaneBusy { session: format!("tc_{id}"), mode: "clock-mode".into() };
     h.state_mut().dispatch(vec![Event::Agent(AgentEvent::TextSent { id: 2, session: String::new(), problem: Some(busy), pasted: true })]);
     steps(&mut h, 3);
@@ -2909,7 +2915,7 @@ fn a_card_that_cannot_take_a_message_says_so_and_keeps_the_text() {
     h.state_mut().dispatch(vec![Event::NewCard { at: None, project: Some("p-api".into()), command: Some("claude".into()), setup: None, cwd: None }]);
     steps(&mut h, 45);
     let starting = h.state().world.members("p-api").last().unwrap().id.clone();
-    h.state_mut().dispatch(vec![Event::SendText { card: starting.clone(), text: "go".into(), enter: true }]);
+    h.state_mut().dispatch(vec![Event::SendText { card: starting.clone(), text: "go".into(), enter: true, only_if_ready: false }]);
     steps(&mut h, 2);
     assert_eq!(h.state().cards.unsent_text(&starting), Some(("go", &SendRefusal::Starting)));
     assert_eq!(texts_sent(&h).len(), 3, "the starting card got none");
@@ -3000,7 +3006,7 @@ fn quick_messages_in_english() {
     h.get_by_label("Cancel").click();
     steps(&mut h, 2);
     h.state_mut().world.card_mut(&id).unwrap().pty_dead = true;
-    h.state_mut().dispatch(vec![Event::SendText { card: id.clone(), text: "go on".into(), enter: true }]);
+    h.state_mut().dispatch(vec![Event::SendText { card: id.clone(), text: "go on".into(), enter: true, only_if_ready: false }]);
     steps(&mut h, 2);
     assert_eq!(h.query_all_by_label("Text not sent to “srv”: its session has ended.").count(), 2, "the strip and the toast");
     assert!(h.query_by_label("Copy the text").is_some());
@@ -4286,6 +4292,7 @@ fn orphan(session: &str) -> Event {
         agent_turn_mark: None,
         agent_prompt_head: None,
         agent_turn_head: None,
+        waiting_for: None,
     }))
 }
 
@@ -4679,6 +4686,7 @@ fn session_info(session: &str, status: TermStatus, prompts: u64, turns: u64) -> 
         // The hooks record the head with their marks: the base, then the turn's commit.
         agent_prompt_head: (prompts > 0).then(|| "a".repeat(40)),
         agent_turn_head: (turns > 0).then(|| "b".repeat(40)),
+        waiting_for: None,
     }))
 }
 
@@ -6078,6 +6086,7 @@ fn the_merge_button_says_why_it_cannot_merge() {
         agent_turn_mark: None,
         agent_prompt_head: None,
         agent_turn_head: None,
+        waiting_for: None,
     };
     h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Session(info.clone()))]);
     steps(&mut h, 3);

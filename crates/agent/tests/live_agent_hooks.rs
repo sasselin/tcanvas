@@ -8,7 +8,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use protocol::{AgentEvent, SessionInfo, TermStatus};
+use protocol::{AgentEvent, SessionInfo, TermStatus, WaitingFor};
 
 const AGENT: &str = env!("CARGO_BIN_EXE_tcanvas-agent");
 
@@ -113,7 +113,7 @@ fn hooks_mark_the_pane_while_their_agent_runs() {
     agent.wait_status(session, "Idle at the prompt", |i| i.status == TermStatus::Idle);
     server.type_line(session, "sleep 30");
     agent.wait_status(session, "Running, not WaitingInput", |i| i.command.as_deref() == Some("sleep 30") && i.status == TermStatus::Running);
-    assert!(server.mark(session).starts_with("waiting "), "the leftover mark is still there");
+    assert!(server.mark(session).starts_with("ready "), "the leftover mark is still there");
     server.tmux(&["send-keys", "-t", session, "C-c"]);
 
     // SessionEnd removes the mark; outside a tcanvas server the hook does nothing.
@@ -266,4 +266,74 @@ fn prompt_and_turn_end_marks_carry_the_commit_of_the_agents_folder() {
     // Outside a repository: the mark moves, without a head.
     server.type_line(session, &format!("{AGENT} hook UserPromptSubmit <{} >/dev/null", outside.display()));
     agent.wait_status(session, "a prompt outside any repository", |i| i.agent_prompt_mark.is_some() && i.agent_prompt_head.is_none());
+}
+
+#[test]
+fn an_idle_notification_never_hides_a_pending_choice() {
+    if !has("tmux") || !has("bash") {
+        eprintln!("tmux or bash missing: test skipped");
+        return;
+    }
+    let server = Server { socket: format!("tcanvas-agentidle-{}", std::process::id()) };
+    let session = "tc_idle";
+    server.tmux(&["-f", "/dev/null", "new-session", "-d", "-s", session, "-x", "100", "-y", "20", "bash --norc --noprofile -i"]);
+    let dir = TempDir(std::env::temp_dir().join(format!("tcanvas-agentidle-{}", std::process::id())));
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let write = |name: &str, json: &str| std::fs::write(dir.0.join(name), json).unwrap();
+    write("idle", r#"{"session_id":"idle","notification_type":"idle_prompt"}"#);
+    write("ask", r#"{"session_id":"ask","notification_type":"permission_prompt"}"#);
+    write("turn", r#"{"session_id":"turn","background_tasks":[]}"#);
+    write("behind", r#"{"session_id":"behind","background_tasks":[{"id":"1","type":"subagent","status":"running"}]}"#);
+    // A stand-in agent: each line it gets is a hook it runs.
+    std::fs::write(
+        dir.0.join("agent.sh"),
+        format!("cd {}\nwhile read event file; do if [ $event = Nested ]; then sh ./claude </dev/null; else {AGENT} hook $event <$file >/dev/null; fi; done\n", dir.0.display()),
+    )
+    .unwrap();
+    // Another agent, run by the first one without a terminal (`claude -p`).
+    std::fs::write(dir.0.join("claude"), format!("{AGENT} hook Stop <turn >/dev/null\n:\n")).unwrap();
+    server.type_line(session, &format!("sh {}", dir.0.join("agent.sh").display()));
+
+    let mut child = Command::new(AGENT).env("TCANVAS_TMUX_SOCKET", &server.socket).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let _stdin = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let (tx, events) = mpsc::channel();
+    thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            let _ = tx.send(protocol::decode(&line).expect("valid JSON line"));
+        }
+    });
+    let agent = Agent { child, events };
+    // The session id of the payload tells that the hook ran, even when the mark must not move.
+    let run = |event: &str, file: &str, want: Option<WaitingFor>| {
+        server.type_line(session, &format!("{event} {file}"));
+        let status = if want.is_some() { TermStatus::WaitingInput } else { TermStatus::Running };
+        agent.wait_status(session, &format!("{event} {file}: {want:?}"), |i| i.agent_session_id.as_deref() == Some(file) && i.waiting_for == want && i.status == status);
+    };
+    let (message, choice) = (Some(WaitingFor::Message), Some(WaitingFor::Choice));
+    run("Stop", "turn", message);
+    run("Notification", "idle", message);
+    run("PermissionRequest", "ask", choice);
+    run("Notification", "idle", choice);
+    let token = |s: &Server| s.tmux(&["display", "-p", "-t", session, "#{@tc_agent_turn_mark}"]);
+    let before = token(&server);
+    run("Stop", "behind", choice);
+    assert_ne!(token(&server), before, "the turn end is still counted");
+    // Answered: the next turn end is a turn end again.
+    run("PostToolUse", "turn", None);
+    run("Stop", "behind", message);
+    run("Notification", "ask", choice);
+    run("UserPromptSubmit", "turn", None);
+    run("Notification", "idle", message);
+    // The end of an agent it runs says nothing of its own turn.
+    run("UserPromptSubmit", "idle", None);
+    run("Nested", "turn", choice);
+    run("Stop", "turn", message);
+    // A mark left by a version that had one word for both.
+    let old = server.mark(session).replace("ready", "waiting");
+    server.tmux(&["set", "-p", "-t", session, "@tc_agent", &old]);
+    agent.wait_status(session, "the old word", |i| i.waiting_for == choice);
+    server.type_line(session, "Stop behind");
+    agent.wait_status(session, "kept", |i| i.agent_session_id.as_deref() == Some("behind") && i.waiting_for == choice);
+    assert_eq!(server.mark(session), old);
 }

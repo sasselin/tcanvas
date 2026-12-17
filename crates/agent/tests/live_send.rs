@@ -9,6 +9,10 @@
 //! session that is not the canvas's are refused, without leaving a buffer behind; an expired
 //! request is never delivered; sends are ordered per session, and a busy session does not delay
 //! another; a text of 300 KB arrives whole.
+//!
+//! `only_if_ready` (`a_message_reaches_only_an_agent_that_expects_one` and the next ones): stand-in
+//! agents that mark their pane through the real hook get the text only while `ready`, checked
+//! again between the paste and the Enter; a shell left by its agent never runs it.
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -34,8 +38,9 @@ impl Server {
         let home = std::env::temp_dir().join(format!("tcanvas-live-send-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).unwrap();
-        // One line per prompt, one file per pane (tc_a is %0): tells one input from several.
-        std::fs::write(home.join(".bashrc"), "PS1='$ '\nPROMPT_COMMAND='echo p >> ~/prompts$TMUX_PANE.txt'\n").unwrap();
+        // One line per prompt, one file per pane (tc_a is %0): tells one input from several. A
+        // stray end of input never closes bash.
+        std::fs::write(home.join(".bashrc"), "PS1='$ '\nIGNOREEOF=9\nPROMPT_COMMAND='echo p >> ~/prompts$TMUX_PANE.txt'\n").unwrap();
         std::fs::write(home.join(".bash_profile"), ". ~/.bashrc\n").unwrap();
         std::fs::write(home.join(".zshrc"), "PS1='%% '\nprecmd() { echo p >> ~/prompts$TMUX_PANE.txt; }\n").unwrap();
         let server = Self { socket: format!("tcanvas-live-send-{name}-{}", std::process::id()), home, shell: shell.into() };
@@ -119,9 +124,19 @@ impl Agent {
     }
 
     fn send_limited(&mut self, id: u64, session: &str, text: &str, enter: bool, limit_ms: Option<u64>) {
-        let cmd = AgentCmd::SendText { id, session: session.into(), text: text.into(), enter, limit_ms };
-        self.stdin.write_all(protocol::encode(&cmd).as_bytes()).unwrap();
+        self.command(&AgentCmd::SendText { id, session: session.into(), text: text.into(), enter, limit_ms, only_if_ready: false });
+    }
+
+    fn command(&mut self, cmd: &AgentCmd) {
+        self.stdin.write_all(protocol::encode(cmd).as_bytes()).unwrap();
         self.stdin.flush().unwrap();
+    }
+
+    /// A message (then Enter) for a coding agent only.
+    fn message(&mut self, id: u64, session: &str, text: &str) -> (Option<Problem>, bool) {
+        self.command(&AgentCmd::SendText { id, session: session.into(), text: text.into(), enter: true, limit_ms: None, only_if_ready: true });
+        let (_, problem, pasted) = self.answers(&[id]).remove(0);
+        (problem, pasted)
     }
 
     fn send(&mut self, id: u64, session: &str, text: &str, enter: bool) {
@@ -278,4 +293,156 @@ fn text_is_pasted_through_tmux() {
         server.wait_file("len.txt", "300000\n");
         assert!(server.alive("tc_dead"), "still the same server");
     }
+}
+
+fn has_tmux() -> bool {
+    let has = Command::new("tmux").arg("-V").output().is_ok_and(|o| o.status.success());
+    if !has {
+        eprintln!("tmux missing: test skipped");
+    }
+    has
+}
+
+const READY: &str = "Stop <turn.json";
+
+impl Server {
+    /// A bash server whose first prompt is there, with hook payloads in the home.
+    fn bash(name: &str) -> Option<Self> {
+        let shell = shell_path("bash").filter(|_| has_tmux())?;
+        let server = Server::new(name, &shell);
+        std::fs::write(server.home.join("turn.json"), r#"{"session_id":"s"}"#).unwrap();
+        std::fs::write(server.home.join("ask.json"), r#"{"notification_type":"permission_prompt"}"#).unwrap();
+        server.wait("first prompt", |s| s.prompts() >= 1);
+        Some(server)
+    }
+
+    fn type_line(&self, session: &str, line: &str) {
+        self.tmux(&["send-keys", "-t", &format!("={session}:"), "-l", line]);
+        self.tmux(&["send-keys", "-t", &format!("={session}:"), "Enter"]);
+    }
+
+    fn mark(&self, session: &str) -> String {
+        self.tmux(&["display-message", "-p", "-t", &format!("={session}:"), "#{@tc_agent}"])
+    }
+
+    /// A stand-in agent in `session`: runs `hook <hook>`, then writes each line it is sent to `out`.
+    fn stand_in(&self, session: &str, hook: &str, out: &str) {
+        self.type_line(session, &format!("sh -c '{AGENT} hook {hook} >/dev/null; echo up > {out}; cat >> {out}'"));
+        self.wait(out, |s| s.file(out) == "up\n");
+    }
+
+    /// What a stand-in got: its input ends first, so that text without an Enter shows too.
+    fn got(&self, session: &str, out: &str) -> String {
+        for _ in 0..2 {
+            self.tmux(&["send-keys", "-t", &format!("={session}:"), "C-d"]);
+        }
+        self.wait("the stand-in ends", |s| s.tmux(&["display-message", "-p", "-t", &format!("={session}:"), "#{pane_current_command}"]) == "bash");
+        self.file(out)
+    }
+
+    /// Runs `command` in the server right after the next pastes, before anything else.
+    fn after_paste(&self, command: &str) {
+        self.tmux(&["set-hook", "-g", "after-paste-buffer", command]);
+    }
+}
+
+#[test]
+fn a_message_reaches_only_an_agent_that_expects_one() {
+    let Some(server) = Server::bash("ready") else { return };
+    let mut agent = Agent::spawn(&server.socket);
+    let refused = (Some(Problem::NotReady), false);
+
+    // Expecting a message: the text and one Enter, also when its pane is scrolled up.
+    server.stand_in("tc_a", READY, "ready.txt");
+    assert!(server.mark("tc_a").starts_with("ready "), "{}", server.mark("tc_a"));
+    assert_eq!(agent.message(1, "tc_a", "go on"), (None, false));
+    server.wait_file("ready.txt", "up\ngo on\n");
+    server.tmux(&["copy-mode", "-t", "=tc_a:"]);
+    assert_eq!(agent.message(2, "tc_a", "and on"), (None, false));
+    server.wait_file("ready.txt", "up\ngo on\nand on\n");
+    assert_eq!(server.got("tc_a", "ready.txt"), "up\ngo on\nand on\n");
+
+    // A question, a turn going on, the old word: nothing.
+    for (k, (hook, word)) in
+        [("PermissionRequest <turn.json", "asking"), ("Notification <ask.json", "asking"), ("Notification </dev/null", "asking"), ("UserPromptSubmit <turn.json", "working")].into_iter().enumerate()
+    {
+        let out = format!("no{k}.txt");
+        server.stand_in("tc_b", hook, &out);
+        assert!(server.mark("tc_b").starts_with(&format!("{word} ")), "{hook}: {}", server.mark("tc_b"));
+        assert_eq!(agent.message(10 + k as u64, "tc_b", "yes"), refused, "{hook}");
+        assert_eq!(server.got("tc_b", &out), "up\n", "{hook}");
+    }
+    server.stand_in("tc_b", READY, "old.txt");
+    let old = server.mark("tc_b").replace("ready", "waiting");
+    server.tmux(&["set", "-p", "-t", "=tc_b:", "@tc_agent", &old]);
+    assert_eq!(agent.message(20, "tc_b", "yes"), refused);
+    assert_eq!(server.got("tc_b", "old.txt"), "up\n");
+
+    // No mark: a program, then a shell.
+    server.type_line("tc_c", "echo up > plain.txt; cat >> plain.txt");
+    server.wait_file("plain.txt", "up\n");
+    assert_eq!(agent.message(21, "tc_c", "yes"), refused);
+    assert_eq!(server.got("tc_c", "plain.txt"), "up\n");
+    assert_eq!(agent.message(22, "tc_c", "echo ran > ran.txt"), refused);
+    assert_eq!(agent.message(23, "tc_gone", "x"), (Some(Problem::SessionNotFound { session: "tc_gone".into() }), false));
+
+    assert_eq!(server.tmux(&["list-buffers"]), "", "no buffer left behind");
+    // Other texts still go wherever they are sent.
+    assert_eq!(agent.sent(24, "tc_c", "echo plain > ran.txt", true), None);
+    server.wait_file("ran.txt", "plain\n");
+}
+
+#[test]
+fn an_agent_that_asks_between_the_paste_and_the_enter_gets_no_enter() {
+    let Some(server) = Server::bash("asks") else { return };
+    let mut agent = Agent::spawn(&server.socket);
+    server.stand_in("tc_a", READY, "asks.txt");
+    server.after_paste(&format!("set -p -t '=tc_a:' @tc_agent '{}'", server.mark("tc_a").replace("ready", "asking")));
+    assert_eq!(agent.message(1, "tc_a", "yes"), (Some(Problem::NotReady), true));
+    assert!(server.mark("tc_a").starts_with("asking "));
+    assert_eq!(server.got("tc_a", "asks.txt"), "up\nyes", "typed in, not submitted");
+}
+
+#[test]
+fn a_shell_never_gets_the_message_of_an_agent_that_quit() {
+    let Some(server) = Server::bash("quits") else { return };
+    let mut agent = Agent::spawn(&server.socket);
+    let refused = (Some(Problem::NotReady), false);
+
+    // Quit, its mark left behind.
+    server.stand_in("tc_a", READY, "a.txt");
+    server.got("tc_a", "a.txt");
+    assert!(server.mark("tc_a").starts_with("ready "), "left behind");
+    assert_eq!(agent.message(1, "tc_a", "echo ran >> ran.txt"), refused);
+    // Another program in front now.
+    server.type_line("tc_a", "echo up > other.txt; cat >> other.txt");
+    server.wait_file("other.txt", "up\n");
+    assert_eq!(agent.message(2, "tc_a", "echo ran >> ran.txt"), refused);
+    assert_eq!(server.got("tc_a", "other.txt"), "up\n");
+
+    // Started from a shell inside the pane's shell, which is in the foreground again.
+    server.type_line("tc_b", "bash");
+    server.wait("the inner shell", |s| s.file("prompts%1.txt").lines().count() >= 2);
+    server.stand_in("tc_b", READY, "b.txt");
+    assert_eq!(agent.message(3, "tc_b", "hello"), (None, false));
+    server.wait_file("b.txt", "up\nhello\n");
+    server.got("tc_b", "b.txt");
+    assert!(server.mark("tc_b").starts_with("ready "), "left behind");
+    assert_eq!(agent.message(4, "tc_b", "echo ran >> ran.txt"), refused);
+
+    // Killed between the paste and the Enter.
+    server.stand_in("tc_c", READY, "c.txt");
+    let pid = server.mark("tc_c").trim_start_matches("ready ").split(',').next_back().unwrap().to_string();
+    let prompts = server.file("prompts%2.txt").lines().count();
+    server.after_paste(&format!("run-shell 'pkill -KILL -P {pid}; kill -KILL {pid}; sleep 0.1'"));
+    assert_eq!(agent.message(5, "tc_c", "echo ran >> ran.txt"), (Some(Problem::NotReady), true));
+    server.wait("the shell is back", |s| s.file("prompts%2.txt").lines().count() == prompts + 1);
+
+    // A line run by each shell shows that nothing ran before it.
+    for (k, session) in ["tc_a", "tc_b"].into_iter().enumerate() {
+        server.type_line(session, &format!("echo end{k} >> ran.txt"));
+        server.wait(session, |s| s.file("ran.txt").contains(&format!("end{k}\n")));
+    }
+    assert_eq!(server.file("ran.txt"), "end0\nend1\n");
+    assert_eq!(server.tmux(&["list-buffers"]), "", "no buffer left behind");
 }

@@ -37,11 +37,15 @@ Cargo workspace (`Cargo.toml`, edition 2024, resolver 3):
   worktree), `recipe` (`.tcanvas.toml`), `cleanup`, `review`, `merge`, `tasks` (the task store,
   `~/.local/share/tcanvas/tasks/`, flock + atomic writes), `task_cli` (`tcanvas-agent task`) and
   `task_skill` (the `tcanvas-tasks` skill, `task_skill.md`).
-- Coding agents (Claude Code, Codex, Gemini CLI, Copilot CLI, Qwen Code) report "working" /
-  "waiting" through their own hooks: `install-hooks` merges `tcanvas-agent hook <event>` into
+- Coding agents (Claude Code, Codex, Gemini CLI, Copilot CLI, Qwen Code) report `working`,
+  `ready` (turn over, a message is expected) or `asking` (a permission, a choice, anything
+  unknown) through their own hooks: `install-hooks` merges `tcanvas-agent hook <event>` into
   their settings, the hook sets the pane option `@tc_agent` (state + its ancestor pids), and
-  the status loop trusts it only while one of those pids is in the foreground. Without
-  hooks, a known agent CLI quiet for 5 s counts as waiting. The same hook keeps the last prompt
+  the status loop trusts it only while one of those pids is in the foreground. Both `ready` and
+  `asking` are `TermStatus::WaitingInput`; `SessionInfo::waiting_for` tells them apart. An Enter
+  on a permission prompt usually means "Yes": when in doubt the mark is `asking`, and
+  `SendText { only_if_ready }` checks it again before the paste and before the Enter. Without
+  hooks, a known agent CLI quiet for 5 s counts as waiting (for what is unknown). The same hook keeps the last prompt
   and moves prompt/turn marks (with the checked-out commit) that a started task's status follows
   (`tasks/start.rs`, `Follow`). `install-hooks --tasks` is the separate, opt-in task integration
   (session start hook running `task prime`, plus the skill for Claude Code and Codex).
