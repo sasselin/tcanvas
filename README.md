@@ -43,8 +43,8 @@ also keeps the **worktrees** your agents work in, a **task list** they can read 
   (Windows toasts, D-Bus on Linux) and a pulsing border on the card.
 - **Status filters, text filter and a "go to" palette** across all projects.
 - **Links between projects** that go together (an API and its front end, the infra they run on):
-  every project of the chain, linked directly or through others, is one click away as a `⇄ name`
-  chip under the open project's label.
+  every project of the chain, linked directly or through others, is one click away as a
+  chip with its name under the open project's label.
 - **Clipboard** like Windows Terminal: selection copied on release, right-click or
   `Ctrl+Shift+V` to paste. Pasting an image (a screenshot...) saves it as a PNG and pastes its
   path, which coding agents such as Claude Code turn into an attachment.
@@ -128,7 +128,7 @@ gh attestation verify tcanvas-<version>-setup-x64.exe -R sasselin/tcanvas
 
 ### Hooks
 
-Optional. Click **Install** next to "⚠ hooks" in the status bar, or in a terminal (in WSL on Windows):
+Optional. Click **Install** next to "hooks" in the top bar, or in a terminal (in WSL on Windows):
 
 ```sh
 tcanvas-agent install-hooks      # shell hooks + coding agent hooks
@@ -185,10 +185,10 @@ coding agent hooks), `tcanvas-agent hooks [bash|zsh]` (print the hooks without i
 | Gesture | Effect |
 |---|---|
 | Double-click on empty canvas | New terminal here, in the open project (without any project, one is created for it) |
-| **+ Terminal** in the top bar | New terminal in the open project (`Ctrl+Shift+N`) |
-| **+ Project** in the top bar | New empty project (group), opened and ready to be named |
-| **+ Terminal** next to a group's label · big button in the middle of an empty group | New terminal in that group (in its linked folder), placed next to the others |
-| **▾** next to a group's **+ Terminal** | A plain shell, one of the group's command templates, **Edit templates…**, **⎇ New worktree…** (git folders) |
+| **Terminal** in the top bar | New terminal in the open project (`Ctrl+Shift+N`) |
+| **Project** in the top bar | New empty project (group), opened and ready to be named |
+| **Terminal** next to a group's label · big button in the middle of an empty group | New terminal in that group (in its linked folder), placed next to the others |
+| Arrow next to a group's **Terminal** | A plain shell, one of the group's command templates, **Edit templates…**, **New worktree…** (git folders) |
 | Drag empty canvas · middle-click drag | Pan the view (closed hand) |
 | **Hold Shift** · Shift + drag | Hand tool: pan from anywhere, even over a terminal |
 | Mouse wheel · Ctrl + wheel | Scroll · zoom around the cursor |
@@ -196,24 +196,24 @@ coding agent hooks), `tcanvas-agent hooks [bash|zsh]` (print the hooks without i
 | Drag the title bar · bottom-right corner | Move · resize (the terminal follows) |
 | Right-click the title bar → **Move to** | Send the terminal to another group |
 | Double-click the title bar | Center and zoom on the card |
-| **×** on the title bar | Close the terminal after confirmation: the shell and **all** its processes |
+| Cross on the title bar | Close the terminal after confirmation: the shell and **all** its processes |
 | Right-click the title bar | Rename, center and zoom, move to, **send a message** (the group's quick messages), close |
 | Right-click inside a terminal · Alt + right-click | Paste · tmux's own menu |
-| **⇄ +** under the group's label | **Link** it to another group, picked in a searchable list (arrows, Enter, Esc) |
-| Click a linked-group chip (`⇄ web`) · right-click | Open that group · **remove the link** (for a group linked through another one, says which) |
+| Link button (two arrows and a plus) under the group's label | **Link** it to another group, picked in a searchable list (arrows, Enter, Esc) |
+| Click a linked-group chip · right-click | Open that group · **remove the link** (for a group linked through another one, says which) |
 | Click the minimap | Go there |
 | Group label: **double-click** · right-click | **rename in place** (Enter confirms, Esc cancels) · menu: new terminal here, new worktree (git folders), rename, linked folder, color, close the group |
-| **×** on a group's label | Close the group **and all its terminals**, after confirmation (lists the running commands) |
-| **📁** next to the label | **Link a folder**: a picker that browses WSL (breadcrumb, ⌂, ⬆, recent folders, filter, ⎇ git marker, editable path), opened on the folder of one of the group's terminals; **Unlink** removes it |
-| **Δ n** next to a linked group's label | Number of uncommitted files; opens the Changes panel |
-| **Δ Changes** (top bar, linked group open) | Panel of changed files, recent commits and their diffs, live |
+| Cross on a group's label | Close the group **and all its terminals**, after confirmation (lists the running commands) |
+| Folder next to the label | **Link a folder**: a picker that browses WSL (breadcrumb, home and parent folder, recent folders, filter, git marker, editable path), opened on the folder of one of the group's terminals; **Unlink** removes it |
+| Count of changes next to a linked group's label | Number of uncommitted files; opens the Changes panel |
+| **Changes (n)** (top bar, linked group open) | Panel of changed files, recent commits and their diffs, live |
 | Changes panel: drag the line between the list and the diff · **double-click** it | Resize them · back to the default size (kept after a restart) |
 | **Wrap** in the Changes panel | Continue long diff lines on the next row instead of scrolling sideways |
-| A project's chip in the top bar | **Open that project alone**, framed and centered in one click: the other projects are hidden (🔔 = a terminal there needs attention, ✎ = files are being written there). Drag it to move it, right-click to sort them by name |
-| **🔔 n** in the top bar | Go to the next terminal that needs attention |
-| **◆ Your turn (n)** in the top bar | The list of what needs you, across every project (`Ctrl+Shift+Q`) |
-| **✔ Tasks (n)** in the top bar (linked group open) | The group's task panel (`Ctrl+Shift+T`) |
-| Worktree strip (under the top bar) | A worktree's name: show its changes · a terminal's chip: go to it · **Review**: review that branch · **+ Worktree** · **♻ Clean up** |
+| A project's chip in the top bar | **Open that project alone**, framed and centered in one click: the other projects are hidden (bell: a terminal there needs attention, pencil: files are being written there). Drag it to move it, right-click to sort them by name |
+| Bell with a count in the top bar | Go to the next terminal that needs attention |
+| **Your turn (n)** in the top bar | The list of what needs you, across every project (`Ctrl+Shift+Q`) |
+| **Tasks (n)** in the top bar (linked group open) | The group's task panel (`Ctrl+Shift+T`) |
+| Worktree strip (under the top bar) | A worktree's name: show its changes · a terminal's chip: go to it · **Review**: review that branch · **Worktree**: create one · **Clean up** |
 
 Global shortcuts (they work even when a terminal has the keyboard):
 
@@ -228,7 +228,7 @@ Global shortcuts (they work even when a terminal has the keyboard):
 | `Ctrl+Shift+T` | Open or close the Tasks panel |
 | `Ctrl+Shift+Q` | Open or close the "Your turn" list (↑↓ choose, Enter go, Esc close) |
 | `Ctrl+Shift+J` | Go to the next item of the "Your turn" list, without opening it |
-| `Ctrl+Shift+K` | Every shortcut and mouse gesture (also the ⌨ button of the top bar, or the "Go to" palette) |
+| `Ctrl+Shift+K` | Every shortcut and mouse gesture (also the keyboard button of the top bar, or the "Go to" palette) |
 
 Ctrl+C, Ctrl+K, Ctrl+P, Ctrl+plus/minus, Esc, Tab… go to the terminal. Ctrl+V and `Ctrl+Shift+V` paste (an image pastes the path of a saved PNG).
 A mouse selection (in tmux) is copied to the system clipboard; `Ctrl+Shift+C` never sends ^C.
@@ -246,7 +246,7 @@ any project, goes to a project named **Recovered terminals**.
 panel, list, menu, window) and only pans the view over empty canvas.
 
 **Filter**: the status chips count the terminals of the open space. A click keeps only that status
-and frames the view on its terminals (Ctrl+click: combine); click again, or **× filter**, to remove
+and frames the view on its terminals (Ctrl+click: combine); click again, or **Clear filter**, to remove
 the filter and return to the previous view. Other terminals are dimmed, never hidden.
 
 **Links**: a link goes both ways, and the row under the label lists the whole chain: with A linked
@@ -255,12 +255,12 @@ C to keep it.
 
 **Linked folder and changes**: new terminals in a linked group open in its folder. The agent scans
 the folder every 2 s (`git status` + `git diff HEAD`, untracked files included, without ever
-locking the index). The **Δ Changes** panel lists uncommitted files, most recent first, with
+locking the index). The **Changes** panel lists uncommitted files, most recent first, with
 `+/−` counts; files touched in the last few seconds are highlighted. Below them, the branch's
 recent commits; click a file or a commit to see its diff. With **Follow** (on by default), the
 diff of the latest modified file or commit shows up on its own; clicking a file or a commit
 stops following.
-A ✎ on another project's chip means files are being written there right now. Outside git: list
+A pencil on another project's chip means files are being written there right now. Outside git: list
 of files modified since tracking started, without diffs.
 
 **Closing**: `tcanvas-agent kill` really stops everything: the shells' descendants, processes from
@@ -289,7 +289,7 @@ fetched.
 
 ### Command templates and quick messages
 
-The **▾** next to a group's **+ Terminal** opens a terminal that runs one of the group's
+The arrow next to a group's **Terminal** button opens a terminal that runs one of the group's
 **command templates** (`claude`, `npm run dev`...): the command runs once, through your shell, in
 the group's folder, and the shell stays when it ends. **Quick messages** are a group's canned
 texts ("Commit your changes with a clear message"): right-click a terminal's title bar, **Send a
@@ -301,16 +301,16 @@ asks for it.
 ![The worktree strip: each worktree of the repository with its branch, ahead/behind counts and its terminals; the cards show their branch](docs/screenshots/worktrees.png)
 
 When the open group's repository has more than its main checkout, a strip under the top bar lists
-its worktrees: folder, branch, uncommitted changes (●), commits ahead of and behind the default
-branch (↑↓), **✔ merged**, and the terminals working in each (click one to go there). Every card
+its worktrees: folder, branch, uncommitted changes (a pencil), commits ahead of and behind the
+default branch (↑↓), **merged**, and the terminals working in each (click one to go there). Every card
 shows its branch in a badge (with the worktree's folder when it is not the main checkout).
 
-- **+ Worktree** (in the strip, or **⎇ New worktree…** in the group's menus) creates a worktree on
+- **Worktree** (in the strip, or **New worktree…** in the group's menus) creates a worktree on
   a new or an existing branch, from the default branch or another base, in
   `.claude/worktrees/<name>` by default (the location is editable and kept per group), applies the
   repository's recipe (below) and opens a terminal there, a shell or one of the group's templates.
   When git does not ignore that folder, the dialog offers to add it to `.git/info/exclude`.
-- **♻ Clean up** lists what can go: worktrees whose branch is merged into the default branch, with
+- **Clean up** lists what can go: worktrees whose branch is merged into the default branch, with
   no uncommitted or untracked change, no terminal and no program running in them, and merged
   branches without a worktree; everything else is listed as kept, with the reason. Removing asks
   for a confirmation that lists the folders, the branches and the ignored files that go with
@@ -370,7 +370,7 @@ created, without it.
 
 ![The Tasks panel of a project: tasks by status, priorities, a task waiting for another, ready ones, notes](docs/screenshots/tasks.png)
 
-**✔ Tasks** in the top bar (`Ctrl+Shift+T`) opens the task list of the open group's project: a
+**Tasks** in the top bar (`Ctrl+Shift+T`) opens the task list of the open group's project: a
 title, a Markdown description, a priority, notes (yours or an agent's) and the tasks it waits for,
 sorted by status: inbox, to do, active, review, done, canceled. A task whose dependencies are all
 done is marked **ready**. Type a title in the panel to add a task to the inbox.
@@ -414,11 +414,11 @@ until the agent's next prompt.
 
 ![The "Your turn" list: a question waiting for an answer, a task to review, failed terminals, tasks ready to start](docs/screenshots/queue.png)
 
-**◆ Your turn** in the top bar (`Ctrl+Shift+Q`) is one list, across every project, of what needs
+**Your turn** in the top bar (`Ctrl+Shift+Q`) is one list, across every project, of what needs
 you: agents and terminals waiting for your answer, tasks in review, failed or stopped terminals
 you have not looked at, then tasks ready to start. Up/Down and Enter go to a row;
 `Ctrl+Shift+J` goes straight to the next one without opening the list. A question stays listed
-until it is answered; the 🔔 button still counts every alert, a long command that finished
+until it is answered; the bell button still counts every alert, a long command that finished
 included.
 
 ### Review and merge
@@ -538,3 +538,6 @@ Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
 [MIT license](LICENSE-MIT) at your option. Unless you explicitly state otherwise, any
 contribution intentionally submitted for inclusion in tcanvas by you, as defined in the Apache-2.0
 license, shall be dual licensed as above, without any additional terms or conditions.
+
+The interface font, [Hanken Grotesk](https://github.com/marcologous/hanken-grotesk), is under the
+[SIL Open Font License 1.1](crates/app/assets/fonts/OFL.txt).

@@ -5,7 +5,7 @@ mod minimap;
 
 pub use camera::{FIT_MARGIN, FIT_MAX_ZOOM, MAX_ZOOM, MIN_ZOOM};
 
-use egui::{Color32, CornerRadius, CursorIcon, Id, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
+use egui::{CornerRadius, CursorIcon, Id, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 
 use crate::shell::event::Event;
 use crate::shell::theme;
@@ -15,7 +15,9 @@ use minimap::MiniMap;
 
 const FLIGHT_SECS: f64 = 0.45;
 const GRID_STEP: f32 = 40.0;
-const MINIMAP_SIZE: Vec2 = Vec2::new(220.0, 150.0);
+const MINIMAP_SIZE: Vec2 = Vec2::new(206.0, 116.0);
+/// Distance between the minimap and the canvas corner.
+const MINIMAP_MARGIN: f32 = 16.0;
 
 struct Flight {
     from: Camera,
@@ -65,7 +67,7 @@ impl Canvas {
         let vp = ui.max_rect();
         self.viewport_changed(world, vp);
         let painter = ui.painter_at(vp);
-        painter.rect_filled(vp, CornerRadius::ZERO, theme::CANVAS_BG);
+        painter.rect_filled(vp, CornerRadius::ZERO, theme::BG);
         paint_grid(&painter, &world.camera, vp);
 
         let bg = ui.interact(vp, Id::unique("canvas-background"), Sense::click_and_drag());
@@ -156,7 +158,7 @@ impl Canvas {
             return;
         }
         let vp = self.viewport;
-        let screen = Rect::from_min_size(vp.max - MINIMAP_SIZE - Vec2::splat(12.0), MINIMAP_SIZE);
+        let screen = Rect::from_min_size(vp.max - MINIMAP_SIZE - Vec2::splat(MINIMAP_MARGIN), MINIMAP_SIZE);
         let view = world.camera.visible_world(vp);
         let bounds = crate::features::spaces::space_bounds(world).map_or(view, |r| r.union(view)).expand(200.0);
         let map = MiniMap::new(screen.shrink(6.0), bounds);
@@ -169,7 +171,8 @@ impl Canvas {
         }
 
         let painter = ui.painter_at(screen);
-        painter.rect_filled(screen, CornerRadius::same(6), Color32::from_black_alpha(200));
+        painter.rect_filled(screen, CornerRadius::same(theme::RADIUS_CARD), theme::SURFACE);
+        painter.rect_stroke(screen, CornerRadius::same(theme::RADIUS_CARD), Stroke::new(1.0, theme::LINE), StrokeKind::Inside);
         if let Some(p) = world.open_group() {
             painter.rect_stroke(map.rect_to_map(p.rect), CornerRadius::same(2), Stroke::new(1.0, theme::rgb(p.color)), StrokeKind::Inside);
         }
@@ -178,7 +181,7 @@ impl Canvas {
             let r = Rect::from_center_size(r.center(), r.size().max(Vec2::splat(3.0)));
             painter.rect_filled(r, CornerRadius::same(1), theme::status_color(c.status()));
         }
-        painter.rect_stroke(map.rect_to_map(view), CornerRadius::same(2), Stroke::new(1.5, Color32::WHITE), StrokeKind::Inside);
+        painter.rect_stroke(map.rect_to_map(view), CornerRadius::same(2), Stroke::new(1.5, theme::TEXT), StrokeKind::Inside);
     }
 
     pub fn handle(&mut self, ev: &Event, world: &mut World, _out: &mut Vec<Event>) {

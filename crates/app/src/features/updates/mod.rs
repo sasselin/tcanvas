@@ -20,8 +20,11 @@ use egui::{Id, Modal, RichText, ScrollArea, Sense};
 use serde::{Deserialize, Serialize};
 
 use crate::shell::event::Event;
+use crate::shell::fonts;
 use crate::shell::i18n::t;
+use crate::shell::icons::Icon;
 use crate::shell::theme;
+use crate::shell::widgets;
 use changelog::{Line, Section};
 use release::Release;
 
@@ -233,11 +236,10 @@ impl Updates {
         }
         match self.phase.clone() {
             Phase::Idle => {
-                if let Some(latest) = self.pending.first() {
-                    let text = RichText::new((t().update_button)(&latest.version)).color(egui::Color32::WHITE);
-                    if ui.add(egui::Button::new(text).fill(theme::FOCUS.gamma_multiply(0.7))).on_hover_text(t().update_button_hint).clicked() {
-                        self.dialog = Some(Dialog::ReleaseNotes);
-                    }
+                if let Some(latest) = self.pending.first()
+                    && ui.add(widgets::primary(Some(Icon::Update), &(t().update_button)(&latest.version))).on_hover_text(t().update_button_hint).clicked()
+                {
+                    self.dialog = Some(Dialog::ReleaseNotes);
                 }
             }
             Phase::Installing(v) => {
@@ -248,7 +250,7 @@ impl Updates {
                 ui.label(RichText::new(t().update_restarting).color(theme::TEXT_DIM));
             }
             Phase::Failed { version, error } => {
-                let red = theme::status_color(Some(protocol::TermStatus::Exited(1)));
+                let red = theme::FAILED;
                 let resp = ui.add(egui::Label::new(RichText::new(t().update_failed).color(red)).sense(Sense::click())).on_hover_text((t().update_failed_hint)(&error));
                 if resp.clicked() {
                     ui.ctx().open_url(egui::OpenUrl::new_tab(release::release_page(&version)));
@@ -268,7 +270,7 @@ impl Updates {
                         close = true;
                         return;
                     };
-                    ui.label(RichText::new((t().update_title)(&latest.version)).strong().size(16.0));
+                    ui.label(RichText::new((t().update_title)(&latest.version)).family(fonts::strong()).size(16.0));
                     ui.label(RichText::new((t().update_running)(&version::base(&self.running))).color(theme::TEXT_DIM));
                     ui.add_space(6.0);
                     let sections: Vec<Section> = self.pending.iter().map(|r| Section { version: r.version.clone(), body: r.notes.clone() }).collect();
@@ -278,7 +280,7 @@ impl Updates {
                     ui.add_space(6.0);
                     let page = latest.page.clone();
                     ui.horizontal(|ui| {
-                        let go = egui::Button::new(RichText::new(t().update_now).color(egui::Color32::WHITE)).fill(theme::FOCUS.gamma_multiply(0.7));
+                        let go = widgets::primary(None, t().update_now);
                         if ui.add(go).clicked() {
                             self.start_install();
                             close = true;
@@ -290,7 +292,7 @@ impl Updates {
                     });
                 }
                 Dialog::WhatsNew(sections) => {
-                    ui.label(RichText::new((t().whats_new_title)(&version::base(&self.running))).strong().size(16.0));
+                    ui.label(RichText::new((t().whats_new_title)(&version::base(&self.running))).family(fonts::strong()).size(16.0));
                     ui.add_space(6.0);
                     if sections.is_empty() {
                         ui.label(RichText::new(t().no_release_notes).color(theme::TEXT_DIM));
@@ -315,7 +317,7 @@ impl Updates {
                                 ui.label(RichText::new(t().up_to_date).color(theme::TEXT_DIM));
                             }
                             Some(ManualCheck::Failed(error)) => {
-                                let red = theme::status_color(Some(protocol::TermStatus::Exited(1)));
+                                let red = theme::FAILED;
                                 ui.label(RichText::new(t().check_failed).color(red)).on_hover_text(error.as_str());
                             }
                             None => {}
@@ -336,7 +338,7 @@ fn notes_ui(ui: &mut egui::Ui, sections: &[Section]) {
             if k > 0 {
                 ui.add_space(8.0);
             }
-            ui.label(RichText::new(format!("v{}", s.version)).strong().size(15.0).color(theme::FOCUS));
+            ui.label(RichText::new(format!("v{}", s.version)).family(fonts::strong()).size(15.0).color(theme::FOCUS));
             let lines = changelog::lines(&s.body);
             if lines.is_empty() {
                 ui.label(RichText::new(t().no_release_notes).color(theme::TEXT_DIM));
@@ -345,7 +347,7 @@ fn notes_ui(ui: &mut egui::Ui, sections: &[Section]) {
                 match line {
                     Line::Heading(h) => {
                         ui.add_space(4.0);
-                        ui.label(RichText::new(h).strong().color(theme::TEXT));
+                        ui.label(RichText::new(h).family(fonts::strong()).color(theme::TEXT));
                     }
                     Line::Bullet(b) => {
                         ui.label(RichText::new(format!("•  {b}")).color(theme::TEXT));

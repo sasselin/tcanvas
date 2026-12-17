@@ -16,9 +16,10 @@ use protocol::TermStatus;
 
 use crate::features::shortcuts::keymap::{Shortcut, combo_of};
 use crate::shell::event::Event;
+use crate::shell::fonts;
 use crate::shell::i18n::t;
 use crate::shell::theme;
-use crate::shell::widgets::{age_label, elide_middle, priority_mark};
+use crate::shell::widgets::{age_label, atom_label, badge, elide_middle, priority_mark, project_atom, status_atom, strong};
 use crate::shell::world::{QueueEntry, QueueKey, QueueKind, World, unix_now};
 use logic::{Since, build, inputs};
 
@@ -84,7 +85,7 @@ fn kind_color(entry: &QueueEntry) -> Color32 {
         QueueKind::Waiting | QueueKind::Alert => theme::status_color(entry.status),
         // A review whose card failed or stopped unseen: the card's color.
         QueueKind::Review if entry.card_alert => theme::status_color(entry.status),
-        QueueKind::Review => theme::WARNING,
+        QueueKind::Review => theme::FOCUS,
         QueueKind::Ready => theme::TEXT,
     }
 }
@@ -156,14 +157,9 @@ impl Queue {
     /// Top bar button with the count: dimmed at zero (the bar never shifts), still opens the list.
     pub fn toolbar_ui(&mut self, ui: &mut egui::Ui, world: &World) {
         let n = waiting_count(world);
-        let color = if self.open {
-            theme::CARD_BG
-        } else if n == 0 {
-            theme::TEXT_DIM
-        } else {
-            theme::status_color(Some(TermStatus::WaitingInput))
-        };
-        let button = Button::selectable(self.open, RichText::new((t().queue_button)(n)).color(color)).fill(if self.open { theme::TEXT } else { Color32::TRANSPARENT });
+        // Amber while something waits for the user.
+        let (mark, color) = if n == 0 { (None, theme::TEXT_DIM) } else { (Some(TermStatus::WaitingInput), theme::TEXT) };
+        let button = Button::selectable(self.open, (status_atom(mark), RichText::new((t().queue_button)(n)).color(color))).fill(if self.open { theme::SURFACE_HI } else { Color32::TRANSPARENT });
         let hint = format!("{} · {}", t().queue_button_hint, combo_of(Shortcut::Queue).format());
         if ui.add(button).on_hover_text(hint).clicked() {
             self.toggle();
@@ -194,7 +190,11 @@ impl Queue {
         let area = egui::Area::new(Id::unique("queue-area")).anchor(Align2::CENTER_TOP, [0.0, 80.0]);
         let modal = Modal::new(Id::unique("queue")).area(area).show(ctx, |ui| {
             ui.set_width(620.0_f32.min(ctx.content_rect().width() - 40.0));
-            ui.label(RichText::new((t().queue_title)(waiting_count(world))).strong().size(16.0));
+            ui.horizontal(|ui| {
+                ui.label(strong(t().queue_title, 16.0));
+                let n = waiting_count(world);
+                badge(ui, n, if n == 0 { theme::IDLE } else { theme::WAITING });
+            });
             ui.separator();
             if rows.is_empty() {
                 ui.label(RichText::new(t().queue_empty).color(theme::TEXT_DIM));
@@ -209,12 +209,14 @@ impl Queue {
                         }
                         kind = Some(row.kind);
                         let n = rows.iter().filter(|r| r.kind == row.kind).count();
-                        ui.label(RichText::new(format!("{} ({n})", kind_title(row.kind))).small().strong().color(theme::TEXT_DIM));
+                        ui.label(RichText::new(format!("{} ({n})", kind_title(row.kind))).small().family(fonts::strong()).color(theme::TEXT_DIM));
                     }
                     ui.horizontal(|ui| {
                         let group = row.project.as_deref().and_then(|id| world.project(id));
-                        let (name, color) = group.map_or((t().queue_no_group, theme::TEXT_DIM), |p| (p.name.as_str(), theme::rgb(p.color)));
-                        ui.label(RichText::new(format!("■ {}", elide_middle(name, 18))).color(color));
+                        match group {
+                            Some(p) => atom_label(ui, project_atom(p.color), RichText::new(elide_middle(&p.name, 18)).color(theme::TEXT_DIM)),
+                            None => ui.label(RichText::new(t().queue_no_group).color(theme::TEXT_DIM)),
+                        };
                         let resp = ui.selectable_label(k == index, RichText::new(label(world, row)).color(kind_color(row)));
                         if k == index && (up || down) {
                             resp.scroll_to_me(None);

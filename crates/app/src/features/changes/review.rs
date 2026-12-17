@@ -19,8 +19,11 @@ use protocol::{AgentCmd, AgentEvent, BaseKind, ChangeKind, ChangeSet, CommitInfo
 
 use super::{ADD, Changes, DEL, LineKind, classify, diff_body, merge};
 use crate::shell::event::Event;
+use crate::shell::fonts;
 use crate::shell::i18n::t;
+use crate::shell::icons::{self, Icon};
 use crate::shell::theme;
+use crate::shell::widgets;
 use crate::shell::world::{ProjectId, World, unix_now};
 
 /// What the file list and the diffs are narrowed to.
@@ -672,13 +675,13 @@ fn folder_name(path: &str) -> &str {
 }
 
 fn review_body(changes: &Changes, ui: &mut Ui, r: &Review, own: bool, m: &Merging, acts: &mut Vec<Act>) {
-    let (wt_line, wt_hover) = if own { (format!("📁 {}", r.worktree), r.worktree.clone()) } else { ((t().review_in_worktree)(folder_name(&r.worktree)), r.worktree.clone()) };
-    ui.label(RichText::new(wt_line).color(theme::TEXT_DIM)).on_hover_text(wt_hover);
+    let (wt_line, wt_hover) = if own { (r.worktree.clone(), r.worktree.clone()) } else { ((t().review_in_worktree)(folder_name(&r.worktree)), r.worktree.clone()) };
+    widgets::icon_label(ui, Icon::Folder, RichText::new(wt_line), theme::TEXT_DIM).on_hover_text(wt_hover);
     header(ui, r, m.block, acts);
     merge::block_ui(ui, m.block, acts);
     merge::state_ui(ui, &r.merge, m.project, m.list, m.task, acts);
     if let Some(p) = &r.problem {
-        ui.label(RichText::new(format!("⚠ {}", t().problem(p))).color(DEL));
+        widgets::warning(ui, t().problem(p), theme::FAILED);
     }
     let Some(s) = &r.summary else {
         if r.problem.is_none() {
@@ -718,10 +721,10 @@ fn header(ui: &mut Ui, r: &Review, block: Option<&merge::Block>, acts: &mut Vec<
     ui.horizontal_wrapped(|ui| {
         let branch = s.map(|s| s.branch.as_deref().unwrap_or(t().detached_head));
         if let Some(b) = branch {
-            ui.label(RichText::new(format!("⎇ {b}")).strong().color(theme::TEXT));
+            widgets::icon_label(ui, Icon::Branch, RichText::new(b).family(fonts::strong()), theme::TEXT);
         }
         let base = r.base_name().unwrap_or("…");
-        ui.menu_button((t().review_against)(base), |ui| {
+        ui.menu_button(((t().review_against)(base), icons::atom(Icon::Down, widgets::ICON, None)), |ui| {
             if r.bases.is_empty() {
                 ui.label(RichText::new(t().review_no_other_base).color(theme::TEXT_DIM));
             }
@@ -743,7 +746,7 @@ fn header(ui: &mut Ui, r: &Review, block: Option<&merge::Block>, acts: &mut Vec<
                     ui.label(RichText::new(t().review_base_remote).small().color(theme::TEXT_DIM));
                 }
                 BaseKind::Other => {
-                    ui.label(RichText::new(t().review_base_other).small().color(super::MODIFIED));
+                    ui.label(RichText::new(t().review_base_other).small().color(theme::WARNING));
                 }
             }
             ui.label(RichText::new(format!("↑{} ↓{}", s.ahead, s.behind)).color(theme::TEXT_DIM)).on_hover_text((t().ahead_behind_hint)(&s.base));
@@ -754,17 +757,17 @@ fn header(ui: &mut Ui, r: &Review, block: Option<&merge::Block>, acts: &mut Vec<
         merge::button_ui(ui, block, acts);
     });
     if let Some(s) = s.filter(|s| s.base_moved() && s.state != ReviewState::Unrelated) {
-        ui.label(RichText::new((t().review_base_moved)(&s.base, s.behind)).color(super::MODIFIED));
+        widgets::warning(ui, (t().review_base_moved)(&s.base, s.behind), theme::WARNING);
     }
     if s.is_some_and(|s| s.several_merge_bases) {
-        ui.label(RichText::new((t().review_several_bases)(r.base_name().unwrap_or_default())).color(super::MODIFIED));
+        widgets::warning(ui, (t().review_several_bases)(r.base_name().unwrap_or_default()), theme::WARNING);
     }
 }
 
 fn commits_ui(changes: &Changes, ui: &mut Ui, r: &Review, s: &ReviewSummary, now: u64, acts: &mut Vec<Act>) {
     let total = s.commits.len() as u32 + s.more_commits;
     let all = r.selection == Selection::All;
-    if ui.selectable_label(all, RichText::new((t().review_all_commits)(total)).strong()).clicked() && !all {
+    if ui.selectable_label(all, RichText::new((t().review_all_commits)(total)).family(fonts::strong())).clicked() && !all {
         acts.push(Act::All);
     }
     for c in &s.commits {
@@ -814,7 +817,7 @@ fn files_list(changes: &Changes, ui: &mut Ui, r: &Review, files: &ReviewFiles, c
             Some(c) => (t().review_commit_files)(&c.sha[..c.sha.len().min(7)], n),
             None => (t().review_files)(n),
         };
-        ui.label(RichText::new(title).small().strong().color(theme::TEXT_DIM));
+        ui.label(RichText::new(title).small().family(fonts::strong()).color(theme::TEXT_DIM));
         ui.label(RichText::new(format!("+{a}")).small().color(ADD));
         ui.label(RichText::new(format!("−{d}")).small().color(DEL));
     });
@@ -836,7 +839,7 @@ fn files_list(changes: &Changes, ui: &mut Ui, r: &Review, files: &ReviewFiles, c
 /// branch's (the working changes of that worktree).
 fn uncommitted_ui(changes: &Changes, ui: &mut Ui, r: &Review, s: &ReviewSummary, now: u64, own: bool, acts: &mut Vec<Act>) {
     let open = r.selection == Selection::Uncommitted;
-    let title = RichText::new((t().review_uncommitted)(s.uncommitted.count())).small().strong().color(super::MODIFIED);
+    let title = RichText::new((t().review_uncommitted)(s.uncommitted.count())).small().family(fonts::strong()).color(theme::TEXT);
     let section = CollapsingHeader::new(title).id_salt("review-uncommitted").open(Some(open)).show(ui, |ui| {
         ui.label(RichText::new(t().review_uncommitted_hint).small().color(theme::TEXT_DIM));
         if own && ui.small_button(t().review_open_working).clicked() {
@@ -861,7 +864,7 @@ fn diff_ui(ui: &mut Ui, r: &Review) {
         (None, ReviewScope::Commit { sha }) => format!("commit {}", &sha[..sha.len().min(7)]),
         (None, _) => String::new(),
     };
-    ui.label(RichText::new(title).strong().color(theme::TEXT));
+    ui.label(RichText::new(title).family(fonts::strong()).color(theme::TEXT));
     let Some(lines) = &d.lines else {
         ui.label(RichText::new(t().loading_diff).color(theme::TEXT_DIM));
         return;
