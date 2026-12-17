@@ -582,6 +582,7 @@ mod tests {
             agent_session_id: None,
             agent_transcript: None,
             last_prompt: None,
+            waiting_for: None,
             agent_prompt_mark: None,
             agent_turn_mark: None,
             agent_prompt_head: None,

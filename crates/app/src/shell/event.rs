@@ -145,6 +145,8 @@ pub enum SendRefusal {
     Busy(String),
     /// The agent could not get to it within its time limit: never sent.
     Expired,
+    /// Asked only for a coding agent that expects a message, and none does there.
+    NotReady,
     /// tmux refused it (its message).
     Failed(String),
 }
@@ -240,10 +242,13 @@ pub enum Event {
     /// Sends text to this card's session, and to no other: one paste through tmux (bracketed when
     /// the application asked for it), then Enter as its own key when `enter` is set. The only way
     /// for a slice to type into a terminal; answered by `TextSendOutcome`, once tmux took it.
+    /// `only_if_ready`: only to a coding agent that expects a message, never to one asking for a
+    /// permission or a choice, nor to a shell (checked again just before the paste and the Enter).
     SendText {
         card: CardId,
         text: String,
         enter: bool,
+        only_if_ready: bool,
     },
     /// What became of a `SendText` to this card.
     TextSendOutcome {
