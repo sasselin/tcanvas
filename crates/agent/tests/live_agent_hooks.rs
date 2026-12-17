@@ -8,7 +8,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use protocol::{AgentCmd, AgentEvent, SessionInfo, TermStatus};
+use protocol::{AgentEvent, SessionInfo, TermStatus};
 
 const AGENT: &str = env!("CARGO_BIN_EXE_tcanvas-agent");
 
@@ -86,7 +86,7 @@ fn hooks_mark_the_pane_while_their_agent_runs() {
     thread::sleep(Duration::from_millis(300));
 
     let mut child = Command::new(AGENT).env("TCANVAS_TMUX_SOCKET", &server.socket).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
-    let mut stdin = child.stdin.take().unwrap();
+    let _stdin = child.stdin.take().unwrap();
     let stdout = child.stdout.take().unwrap();
     let (tx, events) = mpsc::channel();
     thread::spawn(move || {
@@ -95,24 +95,25 @@ fn hooks_mark_the_pane_while_their_agent_runs() {
         }
     });
     let agent = Agent { child, events };
-    use std::io::Write;
-    stdin.write_all(protocol::encode(&AgentCmd::SetStall { session: session.into(), secs: 2 }).as_bytes()).unwrap();
     agent.wait_status(session, "Idle", |i| i.status == TermStatus::Idle);
 
-    // A fake agent: turn done (waiting), then the user answers (working) and it stays
-    // silent longer than the stall delay.
+    // A fake agent: turn done (waiting), then the user answers (working).
     let fake = format!("sh -c '{AGENT} hook Stop </dev/null >/dev/null; sleep 3; echo x | {AGENT} hook UserPromptSubmit >/dev/null; sleep 30'");
     server.type_line(session, &fake);
     agent.wait_status(session, "WaitingInput from the Stop hook", |i| i.status == TermStatus::WaitingInput);
     agent.wait_status(session, "Running from UserPromptSubmit", |i| i.status == TermStatus::Running);
-    thread::sleep(Duration::from_secs(3));
     assert!(server.mark(session).starts_with("working "));
+    server.tmux(&["send-keys", "-t", session, "C-c"]);
+    agent.wait_status(session, "Idle after the first agent", |i| i.status == TermStatus::Idle);
 
-    // The fake agent quits; another silent command must not inherit its mark.
+    // Another one quits while waiting; the next command must not inherit its mark.
+    server.type_line(session, &format!("sh -c '{AGENT} hook Stop </dev/null >/dev/null; sleep 30'"));
+    agent.wait_status(session, "WaitingInput from the second agent", |i| i.status == TermStatus::WaitingInput);
     server.tmux(&["send-keys", "-t", session, "C-c"]);
     agent.wait_status(session, "Idle at the prompt", |i| i.status == TermStatus::Idle);
     server.type_line(session, "sleep 30");
-    agent.wait_status(session, "Stalled, not Running", |i| i.status == TermStatus::Stalled);
+    agent.wait_status(session, "Running, not WaitingInput", |i| i.command.as_deref() == Some("sleep 30") && i.status == TermStatus::Running);
+    assert!(server.mark(session).starts_with("waiting "), "the leftover mark is still there");
     server.tmux(&["send-keys", "-t", session, "C-c"]);
 
     // SessionEnd removes the mark; outside a tcanvas server the hook does nothing.

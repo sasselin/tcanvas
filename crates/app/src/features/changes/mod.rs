@@ -20,6 +20,33 @@ const ADD: Color32 = Color32::from_rgb(90, 200, 120);
 const DEL: Color32 = Color32::from_rgb(235, 95, 95);
 const HUNK: Color32 = Color32::from_rgb(110, 160, 255);
 
+/// Share of the panel's height the list takes at most, until the split is set by hand.
+const DEFAULT_SPLIT: f32 = 0.42;
+/// Heights the list and the diff (with its title) always keep.
+const MIN_LIST: f32 = 64.0;
+const MIN_DIFF: f32 = 100.0;
+/// Height of the line between them, where it can be dragged.
+const SPLIT_H: f32 = 11.0;
+
+/// Height of the list (at most, when `split` is not set) out of the `avail` shared with the diff.
+/// Neither one disappears; in a panel too short for both, each gets half.
+pub fn list_height(avail: f32, split: Option<f32>) -> f32 {
+    if avail <= MIN_LIST + MIN_DIFF {
+        return avail.max(0.0) / 2.0;
+    }
+    let wanted = split.map_or((avail * DEFAULT_SPLIT).max(100.0), |s| avail * s);
+    wanted.clamp(MIN_LIST, avail - MIN_DIFF)
+}
+
+/// Lines to draw between `top` and `bottom`, given where each line starts (and, last, where the
+/// last one ends).
+pub fn visible_lines(tops: &[f32], top: f32, bottom: f32) -> std::ops::Range<usize> {
+    let lines = tops.len().saturating_sub(1);
+    let first = tops.partition_point(|&y| y <= top).saturating_sub(1).min(lines);
+    let end = tops.partition_point(|&y| y < bottom).min(lines);
+    first..end.max(first)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LineKind {
     Add,
@@ -172,6 +199,20 @@ struct DiffView {
     /// Reason given by the agent when there is no diff.
     problem: Option<Problem>,
     fingerprint: Option<Fingerprint>,
+    wrapped: Option<Wrapped>,
+    /// First line in view at the last frame, and whether lines were wrapped: turning the wrap on
+    /// or off keeps it in view.
+    top_line: usize,
+    was_wrapped: bool,
+}
+
+/// Where each wrapped line of a diff starts, for a given layout: measured once, a diff can have
+/// thousands of lines.
+struct Wrapped {
+    width: f32,
+    pixels_per_point: f32,
+    /// One more than the lines: the last one is the total height.
+    tops: Vec<f32>,
 }
 
 pub struct Changes {
@@ -183,15 +224,13 @@ pub struct Changes {
     diff: Option<DiffView>,
     /// Automatically select the latest modified file (or the latest commit).
     pub follow: bool,
-    /// Group shown in the "All" view: that of the last focused terminal, or of the clicked Δ badge.
-    shown: Option<ProjectId>,
     /// Panel group in the previous frame: switching group re-requests its diff.
     last_panel: Option<ProjectId>,
 }
 
 impl Default for Changes {
     fn default() -> Self {
-        Self { watched: BTreeMap::new(), sets: HashMap::new(), selected: HashMap::new(), diff: None, follow: true, shown: None, last_panel: None }
+        Self { watched: BTreeMap::new(), sets: HashMap::new(), selected: HashMap::new(), diff: None, follow: true, last_panel: None }
     }
 }
 
@@ -217,10 +256,9 @@ impl Changes {
         self.diff.as_ref().and_then(|d| d.lines.clone())
     }
 
-    /// Group whose changes the panel shows: the open group, otherwise ("All" view)
-    /// that of the last focused terminal or clicked Δ badge. It must have a linked folder.
+    /// Group whose changes the panel shows: the open group, when it has a linked folder.
     pub fn panel_project<'a>(&self, world: &'a World) -> Option<&'a Project> {
-        world.space.as_deref().or(self.shown.as_deref()).and_then(|id| world.project(id)).filter(|p| p.cwd.is_some())
+        world.open_group().filter(|p| p.cwd.is_some())
     }
 
     /// Watch key of what the panel shows: the worktree picked for the group, or its folder.
@@ -274,7 +312,7 @@ impl Changes {
             Target::Commit(sha) => AgentCmd::ShowCommit { key: key.to_string(), sha: sha.clone() },
         };
         self.selected.insert(key.to_string(), target.clone());
-        self.diff = Some(DiffView { key: key.to_string(), target, lines: None, truncated: false, problem: None, fingerprint: fp });
+        self.diff = Some(DiffView { key: key.to_string(), target, lines: None, truncated: false, problem: None, fingerprint: fp, wrapped: None, top_line: 0, was_wrapped: false });
         out.push(Event::ToAgent(cmd));
     }
 
@@ -322,23 +360,23 @@ impl Changes {
                 world.changes_open = !world.changes_open;
                 world.touch();
             }
-            Event::ShowChanges(id) => {
-                self.shown = Some(id.clone());
+            Event::SetChangesSplit(split) => {
+                world.changes_split = *split;
+                world.touch();
+            }
+            Event::WrapDiff(on) => {
+                world.changes_wrap = *on;
+                world.touch();
+            }
+            Event::ShowChanges => {
                 if !world.changes_open {
                     world.changes_open = true;
                     world.touch();
                 }
             }
-            // In the "All" view, the panel follows the group of the terminal being worked in.
-            Event::FocusCard(id) => {
-                if let Some(p) = world.card(id).and_then(|c| c.project.clone()) {
-                    self.shown = Some(p);
-                }
-            }
             Event::ViewWorktree(id, path) => {
                 if world.project(id).is_some_and(|p| p.cwd.is_some()) {
                     self.view(id, path.clone(), world);
-                    self.shown = Some(id.clone());
                     if !world.changes_open {
                         world.changes_open = true;
                         world.touch();
@@ -356,6 +394,7 @@ impl Changes {
                 if let Some(d) = self.diff.as_mut().filter(|d| &d.key == key && d.target.reply_key() == file) {
                     d.lines = Some(text.lines().map(|l| (classify(l), l.to_string())).collect());
                     d.truncated = *truncated;
+                    d.wrapped = None;
                     d.problem = problem.clone();
                 }
             }
@@ -418,8 +457,11 @@ impl Changes {
             self.header(ui, &folder, &set);
             ui.separator();
             let now = unix_now();
-            let list_h = (ui.available_height() * 0.42).max(100.0);
-            ScrollArea::vertical().id_salt("changes-list").max_height(list_h).auto_shrink([false, true]).show(ui, |ui| {
+            let (top, avail) = (ui.cursor().min.y, (ui.available_height() - SPLIT_H).max(1.0));
+            let list_h = list_height(avail, world.changes_split);
+            // Set by hand, the split stays there even when the list is short.
+            let shrink = world.changes_split.is_none();
+            ScrollArea::vertical().id_salt("changes-list").max_height(list_h).min_scrolled_height(0.0).auto_shrink([false, shrink]).show(ui, |ui| {
                 if set.git {
                     ui.label(RichText::new((t().uncommitted)(set.files.len())).small().strong().color(theme::TEXT_DIM));
                 }
@@ -453,8 +495,10 @@ impl Changes {
             } else {
                 ui.ctx().request_repaint_after(std::time::Duration::from_secs(5));
             }
-            ui.separator();
-            self.diff_ui(ui, &key, set.git);
+            if let Some(split) = split_ui(ui, top, avail) {
+                events.push(Event::SetChangesSplit(split));
+            }
+            self.diff_ui(ui, &key, set.git, world.changes_wrap, events);
         });
     }
 
@@ -560,8 +604,8 @@ impl Changes {
         resp.clicked()
     }
 
-    fn diff_ui(&self, ui: &mut Ui, key: &str, git: bool) {
-        let Some(d) = self.diff.as_ref().filter(|d| d.key == key) else {
+    fn diff_ui(&mut self, ui: &mut Ui, key: &str, git: bool, wrap: bool, events: &mut Vec<Event>) {
+        let Some(d) = self.diff.as_mut().filter(|d| d.key == key) else {
             if git {
                 ui.label(RichText::new(t().pick_a_file).color(theme::TEXT_DIM));
             }
@@ -571,7 +615,15 @@ impl Changes {
             Target::File(f) => f.clone(),
             Target::Commit(sha) => format!("commit {}", &sha[..sha.len().min(7)]),
         };
-        ui.label(RichText::new(title).strong().color(theme::TEXT));
+        ui.horizontal_top(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                let mut on = wrap;
+                if ui.checkbox(&mut on, t().wrap).on_hover_text(t().wrap_hint).changed() {
+                    events.push(Event::WrapDiff(on));
+                }
+                ui.with_layout(Layout::top_down(Align::Min), |ui| ui.add(egui::Label::new(RichText::new(title).strong().color(theme::TEXT)).wrap()));
+            });
+        });
         let Some(lines) = &d.lines else {
             ui.label(RichText::new(t().loading_diff).color(theme::TEXT_DIM));
             return;
@@ -580,26 +632,105 @@ impl Changes {
             ui.label(RichText::new(t().problem(p)).color(theme::TEXT_DIM));
             return;
         }
-        let mono = FontId::monospace(12.0);
-        let row_h = ui.fonts_mut(|f| f.row_height(&mono));
-        ScrollArea::both().id_salt("changes-diff").auto_shrink([false, false]).show_rows(ui, row_h, lines.len() + usize::from(d.truncated), |ui, range| {
-            for i in range {
-                let Some((kind, text)) = lines.get(i) else {
-                    ui.label(RichText::new(t().diff_truncated).color(theme::TEXT_DIM));
-                    continue;
-                };
-                let (color, bg) = match kind {
-                    LineKind::Add => (ADD, ADD.gamma_multiply(0.10)),
-                    LineKind::Del => (DEL, DEL.gamma_multiply(0.10)),
-                    LineKind::Hunk => (HUNK, Color32::TRANSPARENT),
-                    LineKind::Meta => (theme::TEXT_DIM, Color32::TRANSPARENT),
-                    LineKind::Context => (theme::TEXT, Color32::TRANSPARENT),
-                };
-                let text = RichText::new(text.replace('\t', "    ")).font(mono.clone()).color(color).background_color(bg);
-                ui.add(egui::Label::new(text).extend());
+        let truncated = d.truncated.then(|| RichText::new(t().diff_truncated).color(theme::TEXT_DIM));
+        let count = lines.len() + usize::from(d.truncated);
+        let text = |i: usize| lines.get(i).map(|(kind, text)| diff_text(*kind, text)).or_else(|| truncated.clone()).unwrap_or_default();
+        let back_to = (std::mem::replace(&mut d.was_wrapped, wrap) != wrap && d.top_line > 0).then_some(d.top_line);
+        if !wrap {
+            let row_h = ui.fonts_mut(|f| f.row_height(&FontId::monospace(DIFF_FONT)));
+            let mut area = ScrollArea::both().id_salt("changes-diff").auto_shrink([false, false]);
+            let step = row_h + ui.spacing().item_spacing.y;
+            if let Some(line) = back_to {
+                area = area.vertical_scroll_offset(line as f32 * step);
             }
+            let out = area.show_rows(ui, row_h, count, |ui, range| {
+                for i in range {
+                    ui.add(egui::Label::new(text(i)).extend());
+                }
+            });
+            d.top_line = (out.state.clamped_offset().y / step).round() as usize;
+            return;
+        }
+        // Same scroll state as without wrapping, brought back to the left edge.
+        ScrollArea::vertical().id_salt("changes-diff").horizontal_scroll_offset(0.0).auto_shrink([false, false]).show_viewport(ui, |ui, viewport| {
+            let (width, pixels_per_point) = (ui.available_width(), ui.ctx().pixels_per_point());
+            if d.wrapped.as_ref().is_none_or(|w| w.width != width || w.pixels_per_point != pixels_per_point) {
+                d.wrapped = Some(Wrapped { width, pixels_per_point, tops: line_tops(ui, width, lines, truncated.as_ref()) });
+            }
+            let tops = &d.wrapped.as_ref().expect("just measured").tops;
+            ui.set_height(tops[count]);
+            let range = visible_lines(tops, viewport.min.y, viewport.max.y);
+            let area = ui.max_rect();
+            if let Some(line) = back_to {
+                let top = egui::pos2(area.left(), area.top() + tops[line.min(count)]);
+                ui.scroll_to_rect_animation(egui::Rect::from_min_size(top, vec2(1.0, 1.0)), Some(Align::Min), egui::style::ScrollAnimation::none());
+            } else {
+                d.top_line = range.start;
+            }
+            let rect = egui::Rect::from_x_y_ranges(area.x_range(), area.top() + tops[range.start]..=area.top() + tops[range.end]);
+            ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                ui.skip_ahead_auto_ids(range.start);
+                for i in range {
+                    ui.add(egui::Label::new(text(i)).wrap());
+                }
+            });
         });
     }
+}
+
+const DIFF_FONT: f32 = 12.0;
+
+fn diff_text(kind: LineKind, text: &str) -> RichText {
+    let (color, bg) = match kind {
+        LineKind::Add => (ADD, ADD.gamma_multiply(0.10)),
+        LineKind::Del => (DEL, DEL.gamma_multiply(0.10)),
+        LineKind::Hunk => (HUNK, Color32::TRANSPARENT),
+        LineKind::Meta => (theme::TEXT_DIM, Color32::TRANSPARENT),
+        LineKind::Context => (theme::TEXT, Color32::TRANSPARENT),
+    };
+    RichText::new(text.replace('\t', "    ")).font(FontId::monospace(DIFF_FONT)).color(color).background_color(bg)
+}
+
+/// Where each line starts once wrapped at `width`, then where the last one ends. Only the lines
+/// that may not fit are laid out.
+fn line_tops(ui: &Ui, width: f32, lines: &[(LineKind, String)], truncated: Option<&RichText>) -> Vec<f32> {
+    let mono = FontId::monospace(DIFF_FONT);
+    let (row_h, glyph) = ui.fonts_mut(|f| (f.row_height(&mono), f.glyph_width(&mono, 'm')));
+    let measure = |text: RichText| egui::WidgetText::from(text).into_galley(ui, Some(egui::TextWrapMode::Wrap), width, egui::FontSelection::Default).size().y;
+    let heights = lines.iter().map(|(kind, text)| {
+        let cols = text.len() + 3 * text.matches('\t').count();
+        // One more column: rounding must never hide a second row.
+        if text.is_ascii() && (cols + 1) as f32 * glyph <= width { row_h } else { measure(diff_text(*kind, text)) }
+    });
+    let gap = ui.spacing().item_spacing.y;
+    let mut y = 0.0;
+    let mut tops = vec![0.0];
+    for h in heights.chain(truncated.map(|text| measure(text.clone()))) {
+        y += h + gap;
+        tops.push(y);
+    }
+    tops
+}
+
+/// The line between the list, which starts at `top`, and the diff: `avail` is the height they
+/// share. Returns the new split when it is dragged or double-clicked (back to the default).
+fn split_ui(ui: &mut Ui, top: f32, avail: f32) -> Option<Option<f32>> {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), SPLIT_H), Sense::click_and_drag());
+    let active = resp.hovered() || resp.dragged();
+    let stroke = if active { ui.visuals().widgets.hovered.fg_stroke } else { ui.visuals().widgets.noninteractive.bg_stroke };
+    ui.painter().hline(rect.x_range(), rect.center().y, stroke);
+    let resp = resp.on_hover_and_drag_cursor(egui::CursorIcon::ResizeVertical).on_hover_text(t().changes_split_hint);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Splitter, true, t().changes_split_hint));
+    if resp.double_clicked() {
+        return Some(None);
+    }
+    // Too short to choose anything: the split set in a taller window is kept.
+    if avail <= MIN_LIST + MIN_DIFF {
+        return None;
+    }
+    let pointer = resp.interact_pointer_pos().filter(|_| resp.dragged() && resp.drag_delta().y != 0.0)?;
+    let height = pointer.y - SPLIT_H / 2.0 - top;
+    Some(Some(list_height(avail, Some(height / avail)) / avail))
 }
 
 #[cfg(test)]
@@ -814,36 +945,53 @@ mod tests {
     }
 
     #[test]
-    fn in_the_overview_the_panel_follows_the_focused_terminal_or_the_clicked_badge() {
+    fn the_panel_follows_the_open_group() {
         let mut c = Changes::default();
         let mut w = world();
         w.projects.push(project("web", Some("~/web")));
-        w.space = None;
-        assert!(c.panel_project(&w).is_none(), "'All' view, nothing chosen");
+        w.projects.push(project("draft", None));
+        w.space = Some("draft".into());
+        assert!(c.panel_project(&w).is_none(), "no linked folder");
         // Both groups have changes; no diff is requested while none is shown.
         let mut out = vec![];
         c.handle(&Event::Agent(AgentEvent::Changes(set("api", vec![file("a.rs", 10, 1)]))), &mut w, &mut out);
         c.handle(&Event::Agent(AgentEvent::Changes(set("web", vec![file("w.rs", 10, 1)]))), &mut w, &mut out);
         assert!(requests(&out).is_empty());
 
-        let mut card = crate::shell::world::Card::new(egui::Rect::from_min_size(Pos2::ZERO, Vec2::splat(10.0)), None);
-        card.project = Some("web".into());
-        let id = card.id.clone();
-        w.add_card(card);
-        c.handle(&Event::FocusCard(id), &mut w, &mut vec![]);
-        assert_eq!(c.panel_project(&w).map(|p| p.id.as_str()), Some("web"));
+        w.space = Some("web".into());
         let mut out = vec![];
         c.poll(&w, &mut out);
         assert_eq!(diff_requests(&out), vec!["w.rs"], "the shown group's diff is requested");
-
-        c.handle(&Event::ShowChanges("api".into()), &mut w, &mut vec![]);
+        c.handle(&Event::ShowChanges, &mut w, &mut vec![]);
         assert!(w.changes_open, "the badge opens the panel");
         let mut out = vec![];
         c.poll(&w, &mut out);
-        assert_eq!(diff_requests(&out), vec!["a.rs"]);
-        let mut out = vec![];
-        c.poll(&w, &mut out);
         assert!(diff_requests(&out).is_empty(), "only once");
+    }
+
+    #[test]
+    fn the_split_never_hides_the_list_nor_the_diff() {
+        assert_eq!(list_height(1000.0, None), 420.0, "default share");
+        assert_eq!(list_height(200.0, None), 100.0, "the default list keeps a usable height");
+        assert_eq!(list_height(1000.0, Some(0.7)), 700.0);
+        assert_eq!(list_height(1000.0, Some(0.0)), MIN_LIST, "dragged to the top");
+        assert_eq!(list_height(1000.0, Some(-3.0)), MIN_LIST);
+        assert_eq!(list_height(1000.0, Some(2.0)), 1000.0 - MIN_DIFF, "dragged to the bottom");
+        assert_eq!(list_height(300.0, Some(0.9)), 300.0 - MIN_DIFF, "the window got shorter");
+        assert_eq!(list_height(100.0, Some(0.9)), 50.0, "too short for both: half each");
+        assert_eq!(list_height(-5.0, None), 0.0);
+    }
+
+    #[test]
+    fn the_visible_lines_follow_their_heights() {
+        // Three lines: 10, 50 then 20 high.
+        let tops = [0.0, 10.0, 60.0, 80.0];
+        assert_eq!(visible_lines(&tops, 0.0, 80.0), 0..3);
+        assert_eq!(visible_lines(&tops, 0.0, 10.0), 0..1);
+        assert_eq!(visible_lines(&tops, 30.0, 40.0), 1..2, "inside the tall one");
+        assert_eq!(visible_lines(&tops, 10.0, 61.0), 1..3);
+        assert_eq!(visible_lines(&tops, 500.0, 600.0), 3..3, "past the end");
+        assert_eq!(visible_lines(&[0.0], 0.0, 100.0), 0..0, "no line");
     }
 
     #[test]

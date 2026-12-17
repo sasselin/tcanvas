@@ -169,7 +169,6 @@ pub struct TerminalCards {
     rename: Option<(CardId, String)>,
     /// Close requested, awaiting confirmation.
     confirm_close: Option<CardId>,
-    stall: Option<(CardId, String)>,
     /// Sessions killed on purpose: no notification, no re-adoption.
     killed: HashSet<String>,
     viewport: Rect,
@@ -204,7 +203,6 @@ impl TerminalCards {
             mods: Modifiers::NONE,
             rename: None,
             confirm_close: None,
-            stall: None,
             killed: HashSet::new(),
             viewport: Rect::NOTHING,
             clipboard: match launcher {
@@ -414,7 +412,7 @@ impl TerminalCards {
     }
 
     pub fn has_dialog(&self) -> bool {
-        self.rename.is_some() || self.stall.is_some() || self.confirm_close.is_some()
+        self.rename.is_some() || self.confirm_close.is_some()
     }
 
     /// Removes everything keyboard-related from `events` and sends it to the focused terminal.
@@ -689,10 +687,6 @@ impl TerminalCards {
             let dim = dimmed(world, &world.cards[i]);
             wheel_taken |= self.card_ui(ui, world, i, cell, dim, events);
         }
-        // Drag interrupted (card closed, hidden…): don't leave a frame frozen.
-        if world.dragging.is_some() && !ui.input(|i| i.pointer.primary_down()) {
-            world.dragging = None;
-        }
         wheel_taken
     }
 
@@ -734,18 +728,11 @@ impl TerminalCards {
 
         // --- Interactions -------------------------------------------------------------
         if title_r.dragged_by(PointerButton::Primary) {
-            world.dragging = Some(id.clone());
             world.cards[i].rect = world.cards[i].rect.translate(title_r.drag_delta() / zoom);
             world.raise(&id);
             world.touch();
         }
-        if title_r.drag_stopped() && world.dragging.as_ref() == Some(&id) {
-            // Dropped in a visible frame: it becomes a member; elsewhere: outside any group.
-            world.dragging = None;
-            let target = world.drop_target(world.cards[i].rect.center());
-            if target != world.cards[i].project {
-                events.push(Event::AssignCard { card: id.clone(), project: target, relocate: false });
-            }
+        if title_r.drag_stopped_by(PointerButton::Primary) {
             events.push(Event::SettleCard(id.clone()));
         }
         if title_r.double_clicked() {
@@ -908,10 +895,6 @@ impl TerminalCards {
             self.rename = Some((card.id.clone(), card.name.clone().unwrap_or_default()));
             ui.close();
         }
-        if ui.button(t().stall_delay_menu).clicked() {
-            self.stall = Some((card.id.clone(), card.stall_secs.to_string()));
-            ui.close();
-        }
         if ui.button(t().center_and_zoom).clicked() {
             events.push(Event::FlyTo(card.id.clone()));
             ui.close();
@@ -922,16 +905,9 @@ impl TerminalCards {
                 let here = card.project.as_ref() == Some(&p.id);
                 let text = egui::RichText::new(&p.name).color(theme::rgb(p.color));
                 if ui.add_enabled(!here, egui::Button::new(text)).clicked() {
-                    events.push(Event::AssignCard { card: card.id.clone(), project: Some(p.id.clone()), relocate: true });
+                    events.push(Event::AssignCard { card: card.id.clone(), project: p.id.clone() });
                     ui.close();
                 }
-            }
-            if !world.projects.is_empty() {
-                ui.separator();
-            }
-            if ui.add_enabled(card.project.is_some(), egui::Button::new(t().no_group)).clicked() {
-                events.push(Event::AssignCard { card: card.id.clone(), project: None, relocate: true });
-                ui.close();
             }
         });
         ui.separator();
@@ -1086,18 +1062,6 @@ impl TerminalCards {
                 None => {}
             }
         }
-        if let Some((id, text)) = &mut self.stall {
-            match text_prompt(ctx, "stall-card", t().stall_prompt, text) {
-                Some(true) => {
-                    if let Ok(secs) = text.trim().parse::<u64>() {
-                        events.push(Event::SetStall(id.clone(), secs.max(1)));
-                    }
-                    self.stall = None;
-                }
-                Some(false) => self.stall = None,
-                None => {}
-            }
-        }
     }
 
     pub fn handle(&mut self, ev: &Event, world: &mut World, out: &mut Vec<Event>) {
@@ -1105,18 +1069,19 @@ impl TerminalCards {
             Event::NewCard { at, project, command, setup, cwd } => {
                 let cell = base_cell(&self.ctx);
                 let size = card_size(cell, DEFAULT_COLS, DEFAULT_ROWS);
-                // With no project given, the terminal is born in the open space.
-                let project = project.as_deref().or(world.space.as_deref());
-                let project = project.and_then(|p| world.project(p));
+                // With no project given, the terminal is born in the open space; without any
+                // project, in a new one.
+                let known = project.as_deref().and_then(|p| world.project(p)).or_else(|| world.open_group()).or(world.projects.first()).map(|p| p.id.clone());
+                let project = known.unwrap_or_else(|| world.new_project((t().default_project_name)(1)));
+                let p = world.project(&project).expect("known or just created");
                 // With no position: right of the group's terminals (or in the center of an empty group).
-                let beside = project.map(|p| match world.members(&p.id).map(|c| c.rect).reduce(|a, b| a.union(b)) {
+                let beside = match world.members(&project).map(|c| c.rect).reduce(|a, b| a.union(b)) {
                     Some(r) => pos2(r.max.x + crate::shell::world::CARD_GAP + size.x / 2.0, r.min.y + size.y / 2.0),
                     None => p.rect.center(),
-                });
-                let near = at.or(beside).unwrap_or(world.camera.center);
-                let rect = world.free_spot(near, size);
-                let mut card = Card::new(rect, cwd.clone().or_else(|| project.and_then(|p| p.cwd.clone())));
-                card.project = project.map(|p| p.id.clone());
+                };
+                let rect = world.free_spot(&project, at.unwrap_or(beside), size);
+                let mut card = Card::new(rect, cwd.clone().or_else(|| p.cwd.clone()));
+                card.project = Some(project);
                 let id = card.id.clone();
                 if let Some(start) = Start::new(setup.as_deref(), command.as_deref()) {
                     self.commands.insert(id.clone(), CommandRun::Pending(start));
@@ -1138,12 +1103,6 @@ impl TerminalCards {
             Event::RenameCard(id, name) => {
                 if let Some(card) = world.card_mut(id) {
                     card.name = name.clone();
-                    world.touch();
-                }
-            }
-            Event::SetStall(id, secs) => {
-                if let Some(card) = world.card_mut(id) {
-                    card.stall_secs = *secs;
                     world.touch();
                 }
             }
@@ -1217,10 +1176,11 @@ impl TerminalCards {
                 } else if let Some(id) = info.session.strip_prefix(SESSION_PREFIX).filter(|_| !self.killed.contains(&info.session)) {
                     // tmux session without a card (lost layout, created by hand…): adopt it.
                     let cell = base_cell(&self.ctx);
-                    let rect = world.free_spot(world.camera.center, card_size(cell, DEFAULT_COLS, DEFAULT_ROWS));
+                    let rect = Rect::from_center_size(Pos2::ZERO, card_size(cell, DEFAULT_COLS, DEFAULT_ROWS));
                     let mut card = Card::with_id(id.to_string(), rect, info.cwd.clone());
                     card.info = Some(info.clone());
                     world.add_card(card);
+                    world.recover_cards();
                 }
             }
             Event::Agent(AgentEvent::Gone { session }) => {
@@ -1237,7 +1197,6 @@ impl TerminalCards {
 /// way to add or edit them.
 fn quick_messages_menu(ui: &mut Ui, world: &World, card: &Card, events: &mut Vec<Event>) {
     let Some(group) = card.project.as_deref().and_then(|p| world.project(p)) else {
-        ui.label(egui::RichText::new(t().messages_need_group).color(theme::TEXT_DIM));
         return;
     };
     if group.messages.is_empty() {

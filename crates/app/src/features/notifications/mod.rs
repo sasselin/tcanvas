@@ -1,4 +1,4 @@
-//! Notifications: when a terminal stalls, waits for an answer, fails, finishes a long
+//! Notifications: when a terminal waits for an answer, fails, finishes a long
 //! command or stops, and when an update is out. Badge on the card, in-app toast, system toast.
 //! Other slices can also show a plain in-app toast about a group (`Event::GroupNotice`).
 
@@ -32,11 +32,10 @@ pub fn decide(prev: Option<TermStatus>, info: &SessionInfo) -> Option<Notice> {
         return None;
     }
     match info.status {
-        TermStatus::Stalled => Some(Notice::Stalled),
         TermStatus::WaitingInput => Some(Notice::WaitingInput),
         TermStatus::Exited(code) if code != SIGINT_EXIT => Some(Notice::Failed(code)),
         TermStatus::Dead => Some(Notice::Stopped),
-        TermStatus::Idle if matches!(prev, TermStatus::Running | TermStatus::Stalled | TermStatus::WaitingInput) => match (info.last_exit, info.last_duration_secs) {
+        TermStatus::Idle if matches!(prev, TermStatus::Running | TermStatus::WaitingInput) => match (info.last_exit, info.last_duration_secs) {
             (Some(0), Some(secs)) if secs >= LONG_COMMAND_SECS => Some(Notice::Finished { secs }),
             _ => None,
         },
@@ -47,7 +46,6 @@ pub fn decide(prev: Option<TermStatus>, info: &SessionInfo) -> Option<Notice> {
 pub fn message(notice: &Notice, card: &Card) -> (String, String) {
     let title = card.title();
     match notice {
-        Notice::Stalled => (t().notice_stalled.into(), (t().notice_stalled_body)(&title, card.stall_secs)),
         Notice::WaitingInput => {
             let line = card.info.as_ref().and_then(|i| i.tail.last().cloned()).unwrap_or_default();
             (t().notice_waiting.into(), format!("{title}: {line}"))
@@ -55,8 +53,7 @@ pub fn message(notice: &Notice, card: &Card) -> (String, String) {
         Notice::Failed(code) => ((t().notice_failed)(*code), title),
         Notice::Finished { secs } => ((t().notice_finished)(&human_duration(*secs)), title),
         Notice::Stopped => (t().notice_stopped.into(), title),
-        Notice::Moved(Some(group)) => ((t().notice_moved)(group), (t().notice_moved_body)(&title)),
-        Notice::Moved(None) => (t().notice_left_group.into(), (t().notice_left_group_body)(&title)),
+        Notice::Moved(group) => ((t().notice_moved)(group), (t().notice_moved_body)(&title)),
         Notice::Copied => (t().notice_copied.into(), t().notice_copied_body.into()),
         Notice::NotSent(why) => (t().notice_not_sent.into(), (t().text_not_sent)(&title, &t().send_refusal(why))),
         Notice::NotSubmitted(why) => (t().notice_not_submitted.into(), (t().text_not_submitted)(&title, &t().send_refusal(why))),
@@ -249,7 +246,7 @@ fn click_event(target: &ToastTarget) -> Option<Event> {
         ToastTarget::Card(id) => Some(Event::FlyTo(id.clone())),
         ToastTarget::Update => Some(Event::ShowReleaseNotes),
         ToastTarget::Info => None,
-        ToastTarget::Group(id) => Some(Event::EnterSpace(Some(id.clone()))),
+        ToastTarget::Group(id) => Some(Event::EnterSpace(id.clone())),
     }
 }
 
@@ -275,14 +272,13 @@ mod tests {
 
     #[test]
     fn first_observation_is_silent() {
-        assert_eq!(decide(None, &info(TermStatus::Stalled, None, None)), None);
+        assert_eq!(decide(None, &info(TermStatus::WaitingInput, None, None)), None);
     }
 
     #[test]
     fn transitions() {
         use TermStatus::*;
-        assert_eq!(decide(Some(Running), &info(Stalled, None, None)), Some(Notice::Stalled));
-        assert_eq!(decide(Some(Stalled), &info(Stalled, None, None)), None);
+        assert_eq!(decide(Some(WaitingInput), &info(WaitingInput, None, None)), None);
         assert_eq!(decide(Some(Running), &info(WaitingInput, None, None)), Some(Notice::WaitingInput));
         assert_eq!(decide(Some(Running), &info(Exited(2), Some(2), Some(1))), Some(Notice::Failed(2)));
         assert_eq!(decide(Some(Running), &info(Exited(130), Some(130), Some(1))), None);
@@ -305,8 +301,8 @@ mod tests {
         let (mut w, id) = world_with_card();
         w.window_focused = true;
         let mut n = Notifications::new(egui::Context::default(), false);
-        n.handle(&Event::Notify(id.clone(), Notice::Stalled), &mut w, &mut vec![]);
-        n.handle(&Event::Notify(id.clone(), Notice::Stalled), &mut w, &mut vec![]);
+        n.handle(&Event::Notify(id.clone(), Notice::WaitingInput), &mut w, &mut vec![]);
+        n.handle(&Event::Notify(id.clone(), Notice::WaitingInput), &mut w, &mut vec![]);
         assert!(w.cards[0].attention);
         assert_eq!(n.pending(), 1);
         n.handle(&Event::FocusCard(id), &mut w, &mut vec![]);
@@ -347,8 +343,8 @@ mod tests {
         let mut out = vec![];
         let ev = |status| Event::Agent(AgentEvent::Session(SessionInfo { session: session.clone(), ..info(status, None, None) }));
         n.handle(&ev(TermStatus::Running), &mut w, &mut out);
-        n.handle(&ev(TermStatus::Stalled), &mut w, &mut out);
-        assert!(matches!(out.as_slice(), [Event::Notify(c, Notice::Stalled)] if *c == id));
+        n.handle(&ev(TermStatus::WaitingInput), &mut w, &mut out);
+        assert!(matches!(out.as_slice(), [Event::Notify(c, Notice::WaitingInput)] if *c == id));
         // The PTY stopping after an already reported Dead status does not notify twice.
         out.clear();
         n.handle(&ev(TermStatus::Dead), &mut w, &mut out);
@@ -427,6 +423,6 @@ mod tests {
         assert_eq!(n.pending(), 1);
         assert_eq!((n.toasts[0].title.as_str(), n.toasts[0].body.as_str()), ("t", "b"));
         assert!(!w.cards[0].attention);
-        assert!(matches!(click_event(&n.toasts[0].target), Some(Event::EnterSpace(Some(id))) if id == "p"));
+        assert!(matches!(click_event(&n.toasts[0].target), Some(Event::EnterSpace(id)) if id == "p"));
     }
 }

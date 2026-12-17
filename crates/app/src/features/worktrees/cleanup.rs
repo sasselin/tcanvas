@@ -5,7 +5,7 @@
 //! will be deleted (ignored files included); the agent checks the same rule again on its own
 //! fresh data before it deletes anything.
 //!
-//! The window belongs to the group it was opened from: when another group (or "All") is shown,
+//! The window belongs to the group it was opened from: when another group is shown,
 //! it closes, its confirmation with it. Actions already sent keep going: their answers, or the
 //! lack of one, come back as toasts about that group (`Unattended`).
 
@@ -30,7 +30,7 @@ const MAX_RESULTS: usize = 8;
 pub const PENDING_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// The window of `project` stays open only while that group is the one shown (`space`, from
-/// `World::space`): another group, or "All", closes it.
+/// `World::space`): another group closes it.
 pub fn stays_open(project: &str, space: Option<&str>) -> bool {
     space == Some(project)
 }

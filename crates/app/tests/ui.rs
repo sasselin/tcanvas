@@ -45,11 +45,14 @@ fn screen_of(h: &Harness<'_, App>, world_rect: Rect) -> Rect {
 }
 
 fn add_card(h: &mut Harness<'_, App>, name: &str, at: Pos2) -> String {
+    // Placed inside a project's area: in that project, otherwise in the open one.
+    let center = at + Vec2::new(250.0, 150.0);
+    let inside = tcanvas::shell::world::project_at(&h.state().world.projects, center).map(|p| p.id.clone());
+    let project = inside.or_else(|| h.state().world.space.clone()).unwrap_or_else(|| add_project(h, "terminals", Rect::from_min_size(at, Vec2::new(500.0, 300.0))));
     let world: &mut World = &mut h.state_mut().world;
     let mut card = Card::new(Rect::from_min_size(at, Vec2::new(500.0, 300.0)), Some(format!("/home/me/{name}")));
     card.name = Some(name.into());
-    // Placed inside a frame: member of that group (as if dropped there).
-    card.project = tcanvas::shell::world::project_at(&world.projects, card.rect.center()).map(|p| p.id.clone());
+    card.project = Some(project);
     let id = card.id.clone();
     world.add_card(card);
     id
@@ -265,7 +268,7 @@ fn the_header_prompt_in_english() {
     assert!(h.query_by_label("Last prompt: add the total with taxes to the PDF").is_some());
 }
 
-/// Two groups side by side, each with a terminal, seen in "All".
+/// Two groups, each with a terminal, the first one open.
 fn two_linked_groups(h: &mut Harness<'_, App>) -> (String, String) {
     let api = add_project(h, "api", Rect::from_min_size(pos2(-900.0, -200.0), Vec2::new(600.0, 400.0)));
     add_card(h, "a", pos2(-850.0, -150.0));
@@ -276,77 +279,16 @@ fn two_linked_groups(h: &mut Harness<'_, App>) -> (String, String) {
     (api, web)
 }
 
-/// Left button press, moves and release, with `mods` held.
-fn drag_with(h: &mut Harness<'_, App>, from: Pos2, to: Pos2, mods: Modifiers) {
-    h.event(egui::Event::ModifiersChanged(mods));
-    h.event(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: mods });
+/// Left button press, moves and release.
+fn drag(h: &mut Harness<'_, App>, from: Pos2, to: Pos2) {
+    h.drag_at(from);
     h.step();
     for k in 1..=10 {
         h.hover_at(from + (to - from) * (k as f32 / 10.0));
         h.step();
     }
-    h.event(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: mods });
-    h.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+    h.drop_at(to);
     steps(h, 2);
-}
-
-/// A point on a group's label (left part, away from its × button).
-fn label_of(h: &Harness<'_, App>, name: &str) -> Pos2 {
-    let folder = h.get_by_label(&format!("Dossier du groupe {name}")).rect();
-    let frame = screen_of(h, h.state().world.project(&format!("p-{name}")).unwrap().rect);
-    pos2(frame.min.x + 12.0, folder.center().y)
-}
-
-#[test]
-fn alt_dragging_a_group_label_onto_another_group_links_them() {
-    let dir = temp_dir("wire-draw");
-    let mut h = harness(&dir);
-    let (api, web) = two_linked_groups(&mut h);
-    let rect_before = h.state().world.project(&api).unwrap().rect;
-    let into_web = screen_of(&h, h.state().world.project(&web).unwrap().rect).center();
-
-    let label = label_of(&h, "api");
-    drag_with(&mut h, label, into_web, Modifiers::ALT);
-    let app = h.state();
-    assert_eq!(app.world.wires, vec![tcanvas::shell::world::Wire { from: api.clone(), to: web.clone() }]);
-    assert_eq!(app.world.project(&api).unwrap().rect, rect_before, "Alt + drag does not move the group");
-
-    // Released on empty canvas: no wire; a plain drag still moves the group.
-    h.state_mut().world.wires.clear();
-    let empty = screen_of(&h, Rect::from_min_size(pos2(-100.0, 400.0), Vec2::splat(10.0))).center();
-    drag_with(&mut h, label, empty, Modifiers::ALT);
-    assert!(h.state().world.wires.is_empty());
-    drag_with(&mut h, label, label + Vec2::new(0.0, 60.0), Modifiers::NONE);
-    assert_ne!(h.state().world.project(&api).unwrap().rect, rect_before, "plain drag moves the group");
-}
-
-#[test]
-fn clicking_a_wire_frames_the_far_group_and_right_click_deletes_it() {
-    let dir = temp_dir("wire");
-    let mut h = harness(&dir);
-    let (api, web) = two_linked_groups(&mut h);
-    h.state_mut().dispatch(vec![Event::AddWire(api.clone(), web.clone())]);
-    h.state_mut().world.camera.center = pos2(-600.0, 0.0);
-    steps(&mut h, 2);
-    // Point on the wire right next to the api frame: the far end is web.
-    let near_api = screen_of(&h, h.state().world.project(&api).unwrap().rect).right_center() + Vec2::new(12.0, 0.0);
-    h.hover_at(near_api);
-    h.step();
-    h.drag_at(near_api);
-    h.step();
-    h.drop_at(near_api);
-    steps(&mut h, 45);
-    assert!(sees_whole(&h, h.state().world.project(&web).unwrap().rect), "the camera frames the other group");
-
-    let near_web = screen_of(&h, h.state().world.project(&web).unwrap().rect).left_center() - Vec2::new(12.0, 0.0);
-    h.hover_at(near_web);
-    h.step();
-    for pressed in [true, false] {
-        h.event(egui::Event::PointerButton { pos: near_web, button: egui::PointerButton::Secondary, pressed, modifiers: Modifiers::NONE });
-        h.step();
-    }
-    steps(&mut h, 2);
-    assert!(h.state().world.wires.is_empty(), "right-click deletes the wire");
 }
 
 #[test]
@@ -358,18 +300,13 @@ fn a_project_space_shows_every_group_of_its_chain_in_one_row_under_its_label() {
     add_project(&mut h, "alone", Rect::from_min_size(pos2(-900.0, 900.0), Vec2::new(400.0, 300.0)));
     h.state_mut().dispatch(vec![Event::AddWire(api.clone(), web.clone()), Event::AddWire(web.clone(), db.clone())]);
     steps(&mut h, 2);
-    assert!(h.query_by_label("⇄ web").is_none(), "no chips in \"All\": the wires are drawn");
-
-    ctrl_shift(&h, Key::Num1);
-    steps(&mut h, 45);
     assert_eq!(h.state().world.space.as_deref(), Some(api.as_str()));
     // db is linked through web: it can be reached directly. Unlinked groups are not listed.
     let (db_chip, web_chip) = (widget_rect(&h, "⇄ db"), widget_rect(&h, "⇄ web"));
     assert!(h.query_by_label("⇄ alone").is_none());
     assert!((db_chip.min.y - web_chip.min.y).abs() < 1.0 && db_chip.max.x < web_chip.min.x, "one row, by name: {db_chip:?} {web_chip:?}");
     let label = widget_rect(&h, "Fermer le groupe api");
-    let frame = screen_of(&h, project_rect(&h, &api));
-    assert!(db_chip.min.y > label.max.y && db_chip.max.y <= frame.min.y + 1.0, "between the label and the frame: {label:?} {db_chip:?} {frame:?}");
+    assert!(db_chip.min.y > label.max.y && db_chip.min.y < label.max.y + 20.0, "right under the label: {label:?} {db_chip:?}");
 
     h.get_by_label("⇄ db").click();
     steps(&mut h, 3);
@@ -378,15 +315,13 @@ fn a_project_space_shows_every_group_of_its_chain_in_one_row_under_its_label() {
 }
 
 #[test]
-fn with_the_free_grid_the_linked_groups_sit_under_the_pinned_bar() {
+fn the_linked_groups_stay_under_the_pinned_bar() {
     let dir = temp_dir("wire-chip-grid");
     let mut h = harness_in(&dir, Lang::En);
     let (api, web) = two_linked_groups(&mut h);
     h.state_mut().dispatch(vec![Event::AddWire(api.clone(), web.clone())]);
     ctrl_shift(&h, Key::Num1);
     steps(&mut h, 45);
-    h.get_by_label("Free grid").click();
-    steps(&mut h, 3);
     let bar = widget_rect(&h, "Close group api");
     let chip = widget_rect(&h, "⇄ web");
     assert!(chip.min.y > bar.max.y && chip.min.y < bar.max.y + 20.0 && chip.min.x < bar.min.x + 200.0, "under the pinned bar: {bar:?} {chip:?}");
@@ -441,11 +376,11 @@ fn agent_status_changes_raise_a_clickable_toast() {
         last_prompt: None,
     };
     h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Session(info(TermStatus::Running)))]);
-    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Session(info(TermStatus::Stalled)))]);
+    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Session(info(TermStatus::WaitingInput)))]);
     steps(&mut h, 2);
     assert!(h.state().world.card(&id).unwrap().attention);
     assert_eq!(h.state().pending_toasts(), 1);
-    h.get_by_label("⏸ Terminal bloqué").click();
+    h.get_by_label("⌨ Attend une réponse").click();
     steps(&mut h, 45);
     let app = h.state();
     assert_eq!(app.world.focused.as_deref(), Some(id.as_str()));
@@ -533,7 +468,7 @@ fn layout_survives_a_restart() {
     {
         let mut h = harness(&dir);
         id = add_card(&mut h, "persistent", pos2(123.0, 456.0));
-        h.state_mut().dispatch(vec![Event::NewProject { at: Some(Pos2::ZERO) }]);
+        h.state_mut().dispatch(vec![Event::NewProject]);
         h.state_mut().world.camera.zoom = 0.5;
         steps(&mut h, 2);
         h.state_mut().save_now();
@@ -544,7 +479,7 @@ fn layout_survives_a_restart() {
     let card = app.world.card(&id).expect("card restored");
     assert_eq!(card.name.as_deref(), Some("persistent"));
     assert_eq!(card.rect.min, pos2(123.0, 456.0));
-    assert_eq!(app.world.projects.len(), 1);
+    assert_eq!(app.world.projects.len(), 2);
     assert_eq!(app.world.camera.zoom, 0.5);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -593,10 +528,12 @@ fn add_project(h: &mut Harness<'_, App>, name: &str, rect: Rect) -> String {
         messages: Vec::new(),
         worktree_location: None,
     });
+    // As the app would on its next frame, without moving the view.
+    h.state_mut().world.space.get_or_insert_with(|| id.clone());
     id
 }
 
-/// Current frame of the group (fitted to its members).
+/// Current area of the group (fitted to its members).
 fn project_rect(h: &Harness<'_, App>, id: &str) -> Rect {
     h.state().world.project(id).unwrap().rect
 }
@@ -652,11 +589,11 @@ fn dragging_a_project_chip_reorders_the_groups() {
     let order = |h: &Harness<'_, App>| h.state().world.projects.iter().map(|p| p.name.clone()).collect::<Vec<_>>();
     let (api, db) = (widget_rect(&h, "● api"), widget_rect(&h, "● db"));
 
-    drag_with(&mut h, api.center(), pos2(db.max.x + 10.0, db.center().y), Modifiers::NONE);
+    drag(&mut h, api.center(), pos2(db.max.x + 10.0, db.center().y));
     assert_eq!(order(&h), ["web", "db", "api"], "dropped after the last chip");
-    assert_eq!(h.state().world.space, None, "a drag does not open the space");
+    assert_eq!(h.state().world.space.as_deref(), Some("p-api"), "a drag opens nothing");
     let (web, api) = (widget_rect(&h, "● web"), widget_rect(&h, "● api"));
-    drag_with(&mut h, api.center(), pos2(web.min.x - 2.0, web.center().y), Modifiers::NONE);
+    drag(&mut h, api.center(), pos2(web.min.x - 2.0, web.center().y));
     assert_eq!(order(&h), ["api", "web", "db"], "dropped before the first chip");
 
     // A plain click still opens the space without moving anything.
@@ -683,7 +620,7 @@ fn right_clicking_a_project_chip_sorts_the_groups_by_name() {
         steps(&mut h, 2);
         let order: Vec<_> = h.state().world.projects.iter().map(|p| p.name.clone()).collect();
         assert_eq!(order, ["api", "db", "web"], "{lang:?}");
-        assert_eq!(h.state().world.space, None, "sorting does not open a space");
+        assert_eq!(h.state().world.space.as_deref(), Some("p-web"), "sorting opens nothing");
     }
 }
 
@@ -696,43 +633,26 @@ fn clicking_a_project_chip_opens_that_project_alone() {
     add_project(&mut h, "infra", infra);
     add_card(&mut h, "server", pos2(100.0, 100.0));
     add_card(&mut h, "deploy", pos2(9_100.0, 9_100.0));
-    add_card(&mut h, "orphan", pos2(-20_000.0, 0.0));
     steps(&mut h, 2);
-    let shown = |h: &Harness<'_, App>| ["server", "deploy", "orphan"].map(|n| h.query_by_label(&format!("Fermer le terminal {n}")).is_some());
+    let shown = |h: &Harness<'_, App>| ["server", "deploy"].map(|n| h.query_by_label(&format!("Fermer le terminal {n}")).is_some());
 
     h.get_by_label("● infra").click();
     steps(&mut h, 3);
     assert_eq!(h.state().world.space.as_deref(), Some("p-infra"));
     assert!(sees_whole(&h, project_rect(&h, "p-infra")), "the project is framed as soon as it opens");
-    assert_eq!(shown(&h), [false, true, false], "one project at a time");
+    assert_eq!(shown(&h), [false, true], "one project at a time");
     assert!(h.query_by_label("Fermer le groupe api").is_none(), "the other projects' frames are hidden");
     // Even looking exactly where the others are, nothing shows up or can be clicked.
-    for at in [pos2(600.0, 400.0), pos2(-19_750.0, 150.0)] {
-        h.state_mut().world.camera = tcanvas::shell::world::Camera { center: at, zoom: 1.0 };
-        steps(&mut h, 2);
-        assert_eq!(shown(&h), [false, false, false], "view on {at:?}");
-        assert!(h.query_by_label("Fermer le groupe api").is_none());
-    }
-    // Control: in "All", the same view does show the terminal.
-    h.get_by_label("Tous").click();
-    steps(&mut h, 2);
     h.state_mut().world.camera = tcanvas::shell::world::Camera { center: pos2(600.0, 400.0), zoom: 1.0 };
     steps(&mut h, 2);
-    assert_eq!(shown(&h), [true, false, false]);
-    h.get_by_label("● infra").click();
-    steps(&mut h, 3);
-
+    assert_eq!(shown(&h), [false, false]);
+    assert!(h.query_by_label("Fermer le groupe api").is_none());
     h.get_by_label("● api").click();
     steps(&mut h, 3);
     assert_eq!(h.state().world.space.as_deref(), Some("p-api"));
     assert!(h.query_by_label("Fermer le groupe infra").is_none());
 
-    h.get_by_label("Tous").click();
-    steps(&mut h, 3);
-    assert_eq!(h.state().world.space, None);
-    h.state_mut().dispatch(vec![Event::FitRect(Rect::from_min_max(pos2(-20_000.0, 0.0), pos2(10_200.0, 9_800.0)))]);
-    steps(&mut h, 45);
-    assert!(h.query_by_label("Fermer le groupe api").is_some() && h.query_by_label("Fermer le groupe infra").is_some(), "\"All\" shows everything");
+    assert_eq!(shown(&h), [true, false]);
 }
 
 #[test]
@@ -798,7 +718,8 @@ fn the_open_project_and_its_view_survive_a_restart() {
 }
 
 fn double_click_project_title(h: &mut Harness<'_, App>, id: &str) {
-    let p = screen_of(h, project_rect(h, id)).min + Vec2::new(20.0, -16.0);
+    let close = widget_rect(h, &format!("Fermer le groupe {}", project_name(h, id)));
+    let p = pos2(close.min.x - 12.0, close.center().y);
     for _ in 0..2 {
         h.drag_at(p);
         h.step();
@@ -955,8 +876,8 @@ fn closing_a_group_closes_its_terminals_after_confirmation() {
     let group = add_project(&mut h, "disposable", rect);
     let inside_a = add_card(&mut h, "a", pos2(-550.0, -250.0));
     let inside_b = add_card(&mut h, "b", pos2(100.0, -250.0));
-    let outside = add_card(&mut h, "outside", pos2(-550.0, 400.0));
-    let other = add_project(&mut h, "other", Rect::from_min_size(pos2(2000.0, 0.0), Vec2::splat(400.0)));
+    let other = add_project(&mut h, "other", Rect::from_min_size(pos2(2000.0, 0.0), Vec2::splat(600.0)));
+    let outside = add_card(&mut h, "outside", pos2(2050.0, 50.0));
     h.state_mut().dispatch(vec![Event::AddWire(group.clone(), other.clone())]);
     steps(&mut h, 2);
 
@@ -972,9 +893,10 @@ fn closing_a_group_closes_its_terminals_after_confirmation() {
     h.get_by_label("Tout fermer").click();
     steps(&mut h, 3);
     let app = h.state();
-    assert!(app.world.project(&group).is_none(), "frame removed");
+    assert!(app.world.project(&group).is_none(), "group removed");
     assert!(app.world.card(&inside_a).is_none() && app.world.card(&inside_b).is_none(), "group terminals closed");
-    assert!(app.world.card(&outside).is_some(), "the terminal outside the group remains");
+    assert!(app.world.card(&outside).is_some(), "the other group's terminal remains");
+    assert_eq!(app.world.space.as_deref(), Some(other.as_str()), "its neighbor opens");
     assert!(app.world.wires.is_empty(), "the closed group's wires disappear");
 }
 
@@ -1098,33 +1020,6 @@ fn nudging_a_card_against_the_edge_never_grows_the_group_beyond_its_content() {
     drag_card_by(&mut h, &b, Vec2::new(-200.0, 0.0));
     assert!(project_rect(&h, "p-api").width() < wide.width());
     assert_eq!(project_rect(&h, "p-api"), members_fit(&h, "p-api"));
-}
-
-#[test]
-fn dragging_a_card_out_of_its_group_frees_it_and_onto_another_group_joins_it() {
-    let dir = temp_dir("group-move");
-    let mut h = harness(&dir);
-    add_project(&mut h, "api", Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 500.0)));
-    add_project(&mut h, "web", Rect::from_min_size(pos2(0.0, 1200.0), Vec2::new(800.0, 500.0)));
-    add_card(&mut h, "a", pos2(40.0, 40.0));
-    let b = add_card(&mut h, "b", pos2(700.0, 40.0));
-    add_card(&mut h, "w", pos2(40.0, 1240.0));
-    h.state_mut().world.camera = tcanvas::shell::world::Camera { center: pos2(700.0, 900.0), zoom: 0.4 };
-    steps(&mut h, 3);
-    let before = project_rect(&h, "p-api");
-
-    // Onto empty space ("All"): out of the group, and api's frame shrinks around "a".
-    drag_card_by(&mut h, &b, Vec2::new(0.0, 230.0));
-    assert_eq!(group_of(&h, &b), None);
-    assert!(project_rect(&h, "p-api").width() < before.width());
-    assert!(!project_rect(&h, "p-api").intersects(h.state().world.card(&b).unwrap().rect));
-
-    // Onto web's frame: it becomes a member and the frame encloses it.
-    let target = screen_of(&h, project_rect(&h, "p-web")).center();
-    let from = screen_of(&h, h.state().world.card(&b).unwrap().rect).center();
-    drag_card_by(&mut h, &b, target - from);
-    assert_eq!(group_of(&h, &b).as_deref(), Some("p-web"));
-    assert!(project_rect(&h, "p-web").contains_rect(h.state().world.card(&b).unwrap().rect));
 }
 
 #[test]
@@ -1297,9 +1192,8 @@ fn the_interface_follows_the_system_language() {
     add_card(&mut h, "a", pos2(40.0, 40.0));
     steps(&mut h, 2);
     assert!(h.query_by_label("+ Project").is_some() && h.query_by_label("Show all").is_some());
-    assert!(h.query_by_label("All").is_some(), "the overview chip");
     h.get_by_label("● api").click();
-    steps(&mut h, 3);
+    steps(&mut h, 45);
     let now = tcanvas::shell::world::unix_now();
     h.state_mut().dispatch(vec![Event::Agent(changes("p-api", &[("src/main.rs", now - 1)]))]);
     steps(&mut h, 2);
@@ -1367,7 +1261,7 @@ fn status_filter_frames_its_terminals_and_clearing_it_brings_the_view_back() {
     let busy = add_card(&mut h, "busy", pos2(0.0, 0.0));
     let idle = add_card(&mut h, "calm", pos2(700.0, 0.0));
     set_status(&mut h, &stuck, TermStatus::Running);
-    set_status(&mut h, &stuck, TermStatus::Stalled);
+    set_status(&mut h, &stuck, TermStatus::WaitingInput);
     set_status(&mut h, &idle, TermStatus::Idle);
     let before = tcanvas::shell::world::Camera { center: pos2(300.0, 150.0), zoom: 0.8 };
     h.state_mut().world.camera = before;
@@ -1375,15 +1269,15 @@ fn status_filter_frames_its_terminals_and_clearing_it_brings_the_view_back() {
 
     // During the click, "busy" flips between running / idle (Claude at work): the bar does not move.
     let flip = |h: &mut Harness<'_, App>, k: usize| set_status(h, &busy, if k.is_multiple_of(2) { TermStatus::Running } else { TermStatus::Idle });
-    click_label_while(&mut h, "bloqué 1", flip);
+    click_label_while(&mut h, "attend saisie 1", flip);
     steps(&mut h, 45);
     let stuck_rect = h.state().world.card(&stuck).unwrap().rect;
     assert!(h.state().filters.is_active());
-    assert!(sees_whole(&h, stuck_rect), "the view frames the stalled terminal");
+    assert!(sees_whole(&h, stuck_rect), "the view frames the waiting terminal");
     assert!(h.query_by_label_contains("× filtre (1/3)").is_some(), "match count");
 
     // Clicking the chip again clears the filter: everything reappears and the previous view returns.
-    click_label_while(&mut h, "bloqué 1", flip);
+    click_label_while(&mut h, "attend saisie 1", flip);
     steps(&mut h, 45);
     assert!(!h.state().filters.is_active(), "filter cleared");
     assert_eq!(h.state().world.camera, before, "back to the view from before the filter");
@@ -1558,68 +1452,30 @@ fn scrolling_the_changes_panel_never_moves_the_canvas() {
 
 // --- Nothing ever overlaps -------------------------------------------------------------------
 
-/// Groups (with their label) and terminals outside groups: no overlap.
-fn assert_nothing_overlaps(h: &Harness<'_, App>) {
-    let w = &h.state().world;
-    let mut bodies: Vec<(String, Rect)> = w.projects.iter().map(|p| (p.name.clone(), Rect::from_min_max(p.rect.min - Vec2::new(0.0, 40.0), p.rect.max))).collect();
-    bodies.extend(w.cards.iter().filter(|c| c.project.is_none()).map(|c| (c.title(), c.rect)));
-    for i in 0..bodies.len() {
-        for j in i + 1..bodies.len() {
-            assert!(!bodies[i].1.intersects(bodies[j].1), "{} overlaps {}", bodies[i].0, bodies[j].0);
-        }
-    }
-    for p in &w.projects {
-        let members: Vec<Rect> = w.members(&p.id).map(|c| c.rect).collect();
-        for i in 0..members.len() {
-            for j in i + 1..members.len() {
-                assert!(!members[i].intersects(members[j]), "two terminals of {} overlap", p.name);
-            }
-        }
-    }
-}
-
 #[test]
-fn opening_terminals_in_a_group_pushes_neighbouring_groups_instead_of_overlapping_them() {
+fn terminals_opened_in_a_group_never_overlap_and_leave_the_other_groups_alone() {
     let dir = temp_dir("no-overlap");
     let mut h = harness(&dir);
-    // Two groups packed side by side, and a free terminal just below.
+    // The two areas overlap: each group is its own canvas, neither moves for the other.
     add_project(&mut h, "api", Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 400.0)));
     add_project(&mut h, "web", Rect::from_min_size(pos2(700.0, 0.0), Vec2::new(600.0, 400.0)));
     add_card(&mut h, "a", pos2(40.0, 40.0));
-    add_card(&mut h, "w", pos2(740.0, 40.0));
-    add_card(&mut h, "free", pos2(0.0, 900.0));
+    let w = add_card(&mut h, "w", pos2(740.0, 40.0));
+    let before = h.state().world.card(&w).unwrap().rect;
     steps(&mut h, 3);
-    h.get_by_label("● api").click();
-    steps(&mut h, 45);
     for _ in 0..3 {
-        // Clicking the open group's chip again reframes all of it (label visible).
-        h.get_by_label("● api").click();
-        steps(&mut h, 45);
         h.get_by_label("Nouveau terminal dans le groupe api").click();
         steps(&mut h, 45);
-        assert_nothing_overlaps(&h);
     }
-    assert_eq!(h.state().world.members("p-api").count(), 4);
-
-    // In "All": a new free terminal double-clicked against a frame moves aside too.
-    h.get_by_label("Tous").click();
-    steps(&mut h, 3);
-    ctrl_shift(&h, Key::Num0);
-    steps(&mut h, 45);
-    let api = screen_of(&h, project_rect(&h, "p-api"));
-    // Just below api's frame: a terminal centered there would spill over the group.
-    let p = pos2(api.left_bottom().x + 30.0, api.max.y + 12.0);
-    assert!(h.state().world.drop_target(h.state().world.camera.to_world(p, h.state().viewport())).is_none(), "point outside every frame");
-    h.drag_at(p);
-    h.step();
-    h.drop_at(p);
-    h.step();
-    h.drag_at(p);
-    h.step();
-    h.drop_at(p);
-    steps(&mut h, 45);
-    assert_eq!(h.state().world.cards.len(), 7, "terminal created");
-    assert_nothing_overlaps(&h);
+    let world = &h.state().world;
+    let rects: Vec<Rect> = world.members("p-api").map(|c| c.rect).collect();
+    assert_eq!(rects.len(), 4);
+    for i in 0..rects.len() {
+        for j in i + 1..rects.len() {
+            assert!(!rects[i].intersects(rects[j]), "overlap {i}/{j}");
+        }
+    }
+    assert_eq!(world.card(&w).unwrap().rect, before);
 }
 
 /// Like the real app: repaint only when something asked for it. A click that starts
@@ -1631,9 +1487,9 @@ fn one_click_on_a_filter_is_enough_to_frame_its_terminals() {
     let stuck = add_card(&mut h, "stuck", pos2(6000.0, 4000.0));
     add_card(&mut h, "calm", pos2(0.0, 0.0));
     set_status(&mut h, &stuck, TermStatus::Running);
-    set_status(&mut h, &stuck, TermStatus::Stalled);
+    set_status(&mut h, &stuck, TermStatus::WaitingInput);
     steps(&mut h, 3);
-    let p = h.get_by_label_contains("bloqué 1").rect().center();
+    let p = h.get_by_label_contains("attend saisie 1").rect().center();
     h.event(egui::Event::PointerMoved(p));
     h.step();
     for pressed in [true, false] {
@@ -1643,7 +1499,7 @@ fn one_click_on_a_filter_is_enough_to_frame_its_terminals() {
     // No more events: only the frames the app requested run.
     let _ = h.try_run();
     let stuck_rect = h.state().world.card(&stuck).unwrap().rect;
-    assert!(sees_whole(&h, stuck_rect), "a single click frames the stalled terminal");
+    assert!(sees_whole(&h, stuck_rect), "a single click frames the waiting terminal");
 }
 
 #[test]
@@ -1701,7 +1557,7 @@ fn one_click_on_a_project_chip_opens_it_centered_even_after_wandering_off() {
     assert!(sees_whole(&h, project_rect(&h, "p-api")), "a single click: api centered and whole");
 }
 
-// --- Copy / paste and diffs in the "All" view ---------------------------------------------------
+// --- Copy / paste and diffs ---------------------------------------------------
 
 #[test]
 fn terminal_clipboard_shortcuts_and_right_click_paste() {
@@ -1757,7 +1613,7 @@ fn pasting_an_image_pastes_the_path_of_a_saved_png() {
 }
 
 #[test]
-fn the_changes_badge_shows_diffs_and_commits_from_the_overview() {
+fn the_changes_badge_opens_the_panel_on_diffs_and_commits() {
     let dir = temp_dir("changes-badge");
     let mut h = harness(&dir);
     add_project(&mut h, "api", Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 500.0)));
@@ -1765,7 +1621,6 @@ fn the_changes_badge_shows_diffs_and_commits_from_the_overview() {
     add_card(&mut h, "a", pos2(40.0, 40.0));
     h.state_mut().world.camera = tcanvas::shell::world::Camera { center: pos2(500.0, 250.0), zoom: 0.8 };
     steps(&mut h, 2);
-    assert!(h.state().world.space.is_none(), "\"All\" view");
 
     // Clean repo: the work is in the commits.
     let now = tcanvas::shell::world::unix_now();
@@ -1784,22 +1639,6 @@ fn the_changes_badge_shows_diffs_and_commits_from_the_overview() {
     h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Diff { key: "p-api".into(), file: sha, text: "commit ccc\n+new\n".into(), truncated: false, problem: None })]);
     steps(&mut h, 3);
     assert!(h.query_by_label("+new").is_some(), "commit diff shown");
-}
-
-#[test]
-fn a_new_group_from_the_overview_never_covers_an_existing_one() {
-    let dir = temp_dir("new-group");
-    let mut h = harness(&dir);
-    add_project(&mut h, "api", Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 500.0)));
-    add_card(&mut h, "a", pos2(40.0, 40.0));
-    h.state_mut().world.camera = tcanvas::shell::world::Camera { center: pos2(500.0, 250.0), zoom: 0.8 };
-    steps(&mut h, 2);
-    h.state_mut().dispatch(vec![Event::NewProject { at: None }]);
-    steps(&mut h, 40);
-    let w = &h.state().world;
-    let (a, b) = (w.projects[0].rect, w.projects[1].rect);
-    assert!(!a.expand(20.0).intersects(b), "{a:?} / {b:?}");
-    assert!(sees_whole(&h, b), "the new frame is on screen to name it");
 }
 
 #[test]
@@ -1824,7 +1663,7 @@ fn widget_rect(h: &Harness<'_, App>, label: &str) -> Rect {
 }
 
 #[test]
-fn free_grid_makes_the_open_group_the_whole_canvas() {
+fn the_open_group_is_the_whole_canvas() {
     let dir = temp_dir("free-grid");
     let mut h = harness(&dir);
     add_project(&mut h, "api", Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 500.0)));
@@ -1832,13 +1671,10 @@ fn free_grid_makes_the_open_group_the_whole_canvas() {
     add_card(&mut h, "a", pos2(40.0, 40.0));
     let b = add_card(&mut h, "b", pos2(700.0, 40.0));
     steps(&mut h, 2);
-    assert!(h.query_by_label("Grille libre").is_none(), "no option in \"All\"");
 
     h.get_by_label("● api").click();
     steps(&mut h, 45);
-    h.get_by_label("Grille libre").click();
-    steps(&mut h, 3);
-    assert!(h.state().world.free_grid);
+    assert!(h.query_by_label("Grille libre").is_none(), "not an option");
 
     // The label is a bar pinned at the top left of the canvas, whatever the camera.
     let vp = h.state().viewport();
@@ -1872,19 +1708,10 @@ fn free_grid_makes_the_open_group_the_whole_canvas() {
     h.key_press(Key::Enter);
     steps(&mut h, 3);
     assert_eq!(project_name(&h, "p-api"), "Backend");
-
-    // Back to "All": same layout, the option is hidden, the label is on the frame again.
-    h.get_by_label("Tous").click();
-    steps(&mut h, 3);
-    assert!(h.query_by_label("Grille libre").is_none());
-    assert_eq!(group_of(&h, &b).as_deref(), Some("p-api"));
-    let frame = screen_of(&h, project_rect(&h, "p-api"));
-    let close = widget_rect(&h, "Fermer le groupe Backend");
-    assert!((close.max.y - frame.min.y).abs() < 10.0, "label above the frame: {close:?} vs {frame:?}");
 }
 
 #[test]
-fn free_grid_toggle_in_english() {
+fn an_open_group_offers_no_free_grid_option_in_english() {
     let dir = temp_dir("free-grid-en");
     let mut h = harness_in(&dir, Lang::En);
     add_project(&mut h, "api", Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 500.0)));
@@ -1892,9 +1719,8 @@ fn free_grid_toggle_in_english() {
     steps(&mut h, 2);
     h.get_by_label("● api").click();
     steps(&mut h, 3);
-    h.get_by_label("Free grid").click();
-    steps(&mut h, 3);
-    assert!(h.state().world.free_grid);
+    assert!(h.query_by_label("Free grid").is_none());
+    assert!(h.query_by_label("Close group api").is_some(), "the group is open");
 }
 
 #[test]
@@ -2175,8 +2001,9 @@ fn shop_group(h: &mut Harness<'_, App>) -> (String, String) {
     let nested = add_card(h, "pdf", pos2(700.0, 40.0));
     h.state_mut().world.card_mut(&main).unwrap().cwd = Some("/home/me/shop/src".into());
     h.state_mut().world.card_mut(&nested).unwrap().cwd = Some("/home/me/shop/.claude/worktrees/invoices/".into());
-    h.state_mut().dispatch(vec![Event::EnterSpace(Some(id))]);
-    steps(h, 3);
+    // Already open: this frames it, with a flight.
+    h.state_mut().dispatch(vec![Event::EnterSpace(id)]);
+    steps(h, 45);
     (main, nested)
 }
 
@@ -3057,20 +2884,6 @@ fn quick_messages_are_added_and_edited_in_their_dialog() {
 }
 
 #[test]
-fn a_card_outside_any_group_has_no_quick_messages() {
-    let dir = temp_dir("quick-message-no-group");
-    let mut h = harness(&dir);
-    let id = add_card(&mut h, "seul", Pos2::ZERO);
-    h.state_mut().world.camera = tcanvas::shell::world::Camera { center: pos2(250.0, 150.0), zoom: 1.0 };
-    steps(&mut h, 2);
-    card_menu(&mut h, &id);
-    h.get_by_label("Envoyer un message").click();
-    steps(&mut h, 2);
-    assert!(h.query_by_label("Les messages rapides appartiennent à un groupe : placez ce terminal dans un groupe.").is_some());
-    assert!(h.query_by_label("+ Ajouter un message…").is_none());
-}
-
-#[test]
 fn quick_messages_in_english() {
     let dir = temp_dir("quick-message-en");
     let mut h = harness_in(&dir, Lang::En);
@@ -3766,7 +3579,7 @@ fn tasks_group(h: &mut Harness<'_, App>) -> String {
     h.state_mut().world.projects[0].cwd = Some("/home/me/shop".into());
     add_card(h, "front", pos2(40.0, 40.0));
     agent_hello(h);
-    h.state_mut().dispatch(vec![Event::EnterSpace(Some(id.clone()))]);
+    h.state_mut().dispatch(vec![Event::EnterSpace(id.clone())]);
     steps(h, 3);
     id
 }
@@ -4038,10 +3851,10 @@ fn opening_the_panel_never_takes_the_keyboard_later() {
     let id = add_project(&mut h, "shop", Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 500.0)));
     h.state_mut().world.projects[0].cwd = Some("/home/me/shop".into());
     agent_hello(&mut h);
-    // Opened in the "All" view: no panel to show, the focus request goes.
+    // Opened before the list arrived: no quick add to give the keyboard to, the request goes.
     ctrl_shift(&h, Key::T);
     steps(&mut h, 3);
-    h.state_mut().dispatch(vec![Event::EnterSpace(Some(id)), task_board("p-shop", vec![])]);
+    h.state_mut().dispatch(vec![Event::EnterSpace(id), task_board("p-shop", vec![])]);
     steps(&mut h, 3);
     h.event(egui::Event::Text("ls -la".into()));
     h.key_press(Key::Enter);
@@ -4057,7 +3870,7 @@ fn without_the_agent_the_panel_is_read_only() {
     let id = add_project(&mut h, "shop", Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 500.0)));
     h.state_mut().world.projects[0].cwd = Some("/home/me/shop".into());
     // A list read before the agent went away.
-    h.state_mut().dispatch(vec![Event::EnterSpace(Some(id)), Event::ToggleTasks, task_board("p-shop", shop_tasks()), Event::AgentLost]);
+    h.state_mut().dispatch(vec![Event::EnterSpace(id), Event::ToggleTasks, task_board("p-shop", shop_tasks()), Event::AgentLost]);
     steps(&mut h, 3);
     assert!(h.query_by_label("L'agent n'est pas connecté : la liste est celle lue en dernier et ne peut pas changer avant son retour.").is_some());
     assert!(h.query_by_label("Invoice PDF").is_some(), "still shown");
@@ -4122,7 +3935,7 @@ fn a_group_without_a_folder_has_no_task_list() {
     let dir = temp_dir("tasks-unlinked");
     let mut h = harness(&dir);
     let id = add_project(&mut h, "draft", Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 500.0)));
-    h.state_mut().dispatch(vec![Event::EnterSpace(Some(id)), Event::ToggleTasks]);
+    h.state_mut().dispatch(vec![Event::EnterSpace(id), Event::ToggleTasks]);
     steps(&mut h, 3);
     assert!(h.query_by_label("Ce groupe n'est relié à aucun dossier : il n'a pas de liste de tâches. Reliez-le au dossier de son projet pour y garder des tâches.").is_some());
     assert!(!h.state().agent_sent().iter().any(|c| matches!(c, protocol::AgentCmd::WatchTasks { .. })), "nothing to follow");
@@ -4234,14 +4047,14 @@ fn the_cleanup_window_follows_its_group(lang: Lang) {
     h.get_by_label(remove).click();
     steps(&mut h, 2);
     assert!(h.query_by_label(ask).is_some());
-    h.state_mut().dispatch(vec![Event::EnterSpace(Some(blog.clone()))]);
+    h.state_mut().dispatch(vec![Event::EnterSpace(blog.clone())]);
     steps(&mut h, 3);
     assert!(!h.state().worktrees.cleanup_open() && !h.state().worktrees.has_dialog());
     assert!(h.query_by_label(title).is_none() && h.query_by_label(ask).is_none());
     assert!(sent_cleanups(&h).is_empty());
 
-    // Back in the group: closed until asked again. A removal sent, then "All" shown.
-    h.state_mut().dispatch(vec![Event::EnterSpace(Some("p-shop".into()))]);
+    // Back in the group: closed until asked again. A removal sent, then another one shown.
+    h.state_mut().dispatch(vec![Event::EnterSpace("p-shop".into())]);
     steps(&mut h, 3);
     assert!(!h.state().worktrees.cleanup_open());
     h.get_by_label(button).click();
@@ -4254,14 +4067,12 @@ fn the_cleanup_window_follows_its_group(lang: Lang) {
     steps(&mut h, 2);
     let removal = protocol::Cleanup::RemoveWorktree { path: "/home/me/shop-taxes".into(), delete_branch: Some("taxes".into()), ignored: seen(&[]) };
     assert_eq!(sent_cleanups(&h), vec![removal.clone()]);
-    h.state_mut().dispatch(vec![Event::EnterSpace(None)]);
-    steps(&mut h, 3);
-    assert!(!h.state().worktrees.cleanup_open(), "'All' closes it too");
 
     // In another group, its own window open: the answer is a toast about `shop`, not applied to
     // `blog`'s window.
-    h.state_mut().dispatch(vec![Event::EnterSpace(Some(blog))]);
+    h.state_mut().dispatch(vec![Event::EnterSpace(blog)]);
     steps(&mut h, 3);
+    assert!(!h.state().worktrees.cleanup_open());
     h.get_by_label(button).click();
     steps(&mut h, 3);
     let blog_title = if fr { "Nettoyer les worktrees - blog" } else { "Clean up worktrees - blog" };
@@ -4298,4 +4109,390 @@ fn a_branch_with_no_commit_of_its_own_says_so() {
         assert!(h.query_by_label(reason).is_some(), "{reason} missing");
         assert_eq!(h.query_all_by_label(not_merged).count(), 1, "only invoices");
     }
+}
+
+// --- One project at a time, linked from the inside -------------------------------------------
+
+/// Three projects in their own corner, the first one open.
+fn three_projects(h: &mut Harness<'_, App>) {
+    for (n, name) in ["api", "web", "db"].into_iter().enumerate() {
+        add_project(h, name, Rect::from_min_size(pos2(n as f32 * 3000.0, 0.0), Vec2::new(600.0, 400.0)));
+    }
+    steps(h, 3);
+}
+
+fn open_project(h: &mut Harness<'_, App>, name: &str) {
+    h.get_by_label(&format!("● {name}")).click();
+    steps(h, 3);
+    assert_eq!(h.state().world.space, Some(format!("p-{name}")));
+}
+
+fn close_open_project(h: &mut Harness<'_, App>, name: &str) {
+    h.get_by_label(&format!("Fermer le groupe {name}")).click();
+    steps(h, 3);
+    h.get_by_label("Tout fermer").click();
+    steps(h, 3);
+}
+
+fn orphan(session: &str) -> Event {
+    Event::Agent(AgentEvent::Session(SessionInfo {
+        session: session.into(),
+        status: TermStatus::Idle,
+        command: None,
+        cwd: Some("/srv".into()),
+        last_exit: None,
+        last_duration_secs: None,
+        tail: vec![],
+        agent_session_id: None,
+        agent_transcript: None,
+        last_prompt: None,
+    }))
+}
+
+#[test]
+fn a_project_is_always_open_and_nothing_shows_them_all() {
+    for (lang, all) in [(Lang::Fr, "Tous"), (Lang::En, "All")] {
+        let dir = temp_dir(&format!("no-all-{lang:?}"));
+        let mut h = harness_in(&dir, lang);
+        three_projects(&mut h);
+        assert_eq!(h.state().world.space.as_deref(), Some("p-api"), "the first project opens by itself");
+        assert!(h.query_by_label(all).is_none(), "no overview chip");
+    }
+}
+
+#[test]
+fn a_project_is_linked_from_the_button_of_its_row() {
+    let dir = temp_dir("link-button");
+    let mut h = harness(&dir);
+    three_projects(&mut h);
+    h.state_mut().dispatch(vec![Event::AddWire("p-api".into(), "p-db".into())]);
+    steps(&mut h, 2);
+    let (chip, button) = (widget_rect(&h, "⇄ db"), widget_rect(&h, "Lier à un projet"));
+    assert!(button.min.x > chip.max.x && (button.center().y - chip.center().y).abs() < 1.0, "at the end of the row: {chip:?} {button:?}");
+
+    h.get_by_label("Lier à un projet").click();
+    steps(&mut h, 3);
+    assert!(h.query_by_label("■ web").is_some());
+    assert!(h.query_by_label("■ db").is_none() && h.query_by_label("■ api").is_none(), "neither the linked one nor itself");
+    h.event(egui::Event::Text("we".into()));
+    steps(&mut h, 2);
+    h.key_press(Key::Enter);
+    steps(&mut h, 3);
+    assert!(h.state().world.wires.iter().any(|w| w.same_as("p-api", "p-web")));
+    assert_eq!(h.state().world.space.as_deref(), Some("p-api"), "stays in the project");
+    assert!(h.query_by_label("⇄ web").is_some());
+    assert!(h.query_by_label("■ web").is_none(), "list closed");
+
+    open_project(&mut h, "web");
+    assert!(h.query_by_label("⇄ api").is_some(), "linked both ways");
+}
+
+#[test]
+fn escape_closes_the_link_list_without_linking() {
+    let dir = temp_dir("link-escape");
+    let mut h = harness_in(&dir, Lang::En);
+    three_projects(&mut h);
+    h.get_by_label("Link to a project").click();
+    steps(&mut h, 3);
+    assert!(h.query_by_label("■ web").is_some());
+    h.key_press(Key::Escape);
+    steps(&mut h, 3);
+    assert!(h.query_by_label("■ web").is_none());
+    assert!(h.state().world.wires.is_empty());
+}
+
+#[test]
+fn right_clicking_a_chip_removes_a_direct_link_only() {
+    for (lang, remove, through) in [(Lang::Fr, "Retirer le lien", "Relié par « web »"), (Lang::En, "Remove the link", "Linked through “web”")] {
+        let dir = temp_dir(&format!("link-remove-{lang:?}"));
+        let mut h = harness_in(&dir, lang);
+        three_projects(&mut h);
+        h.state_mut().dispatch(vec![Event::AddWire("p-api".into(), "p-web".into()), Event::AddWire("p-web".into(), "p-db".into())]);
+        steps(&mut h, 2);
+
+        let far = widget_rect(&h, "⇄ db").center();
+        right_click_at(&mut h, far);
+        assert!(h.query_by_label(through).is_some() && h.query_by_label(remove).is_none(), "indirect: says where it goes through");
+        h.key_press(Key::Escape);
+        steps(&mut h, 2);
+
+        let near = widget_rect(&h, "⇄ web").center();
+        right_click_at(&mut h, near);
+        h.get_by_label(remove).click();
+        steps(&mut h, 3);
+        assert!(h.query_by_label("⇄ web").is_none() && h.query_by_label("⇄ db").is_none(), "the rest of the chain goes with it");
+        assert_eq!(h.state().world.wires.len(), 1, "web and db stay linked");
+    }
+}
+
+#[test]
+fn closing_the_open_project_goes_back_to_the_last_visited_one() {
+    let dir = temp_dir("close-visited");
+    let mut h = harness(&dir);
+    three_projects(&mut h);
+    open_project(&mut h, "db");
+    open_project(&mut h, "web");
+    close_open_project(&mut h, "web");
+    assert_eq!(h.state().world.space.as_deref(), Some("p-db"), "visited just before");
+    close_open_project(&mut h, "db");
+    assert_eq!(h.state().world.space.as_deref(), Some("p-api"));
+    close_open_project(&mut h, "api");
+    assert_eq!(h.state().world.space, None);
+
+    // Nothing left: the empty screen offers to create a project.
+    h.get_by_label("+ Créer un projet").click();
+    steps(&mut h, 3);
+    let w = &h.state().world;
+    assert_eq!((w.projects.len(), w.space.as_ref()), (1, Some(&w.projects[0].id)));
+    assert!(h.state().projects_editing(), "to name it");
+    assert!(h.query_by_label("+ Créer un projet").is_none());
+}
+
+#[test]
+fn a_terminal_opened_without_any_project_gets_one() {
+    let dir = temp_dir("first-terminal");
+    let mut h = harness_in(&dir, Lang::En);
+    steps(&mut h, 2);
+    assert!(h.query_by_label("+ Create a project").is_some());
+    ctrl_shift(&h, Key::N);
+    steps(&mut h, 45);
+    let w = &h.state().world;
+    assert_eq!((w.projects.len(), w.cards.len()), (1, 1));
+    assert_eq!(w.cards[0].project.as_ref(), Some(&w.projects[0].id));
+    assert_eq!(w.space.as_ref(), Some(&w.projects[0].id));
+    assert_eq!(w.focused.as_ref(), Some(&w.cards[0].id), "the keyboard goes to the terminal, not to the project's name");
+}
+
+#[test]
+fn orphaned_sessions_go_to_one_recovered_project_without_leaving_the_open_one() {
+    let dir = temp_dir("recovered");
+    let mut h = harness(&dir);
+    three_projects(&mut h);
+    h.state_mut().dispatch(vec![orphan("tc_one")]);
+    steps(&mut h, 2);
+    assert_eq!(h.state().world.space.as_deref(), Some("p-api"));
+    assert!(h.query_by_label("● Terminaux retrouvés").is_some());
+    let id = h.state().world.card("one").unwrap().project.clone().unwrap();
+    h.state_mut().dispatch(vec![Event::RenameProject(id.clone(), "Old stuff".into()), orphan("tc_two")]);
+    steps(&mut h, 2);
+    let w = &h.state().world;
+    assert_eq!(w.card("two").unwrap().project.as_ref(), Some(&id), "reused even when renamed");
+    assert!(!w.cards[0].rect.intersects(w.cards[1].rect));
+    assert_eq!(w.projects.len(), 4);
+}
+
+#[test]
+fn a_layout_saved_on_the_overview_opens_a_project_and_loses_nothing() {
+    let dir = temp_dir("old-overview");
+    std::fs::create_dir_all(&dir).unwrap();
+    let rect = |x: f32, w: f32| format!(r#"{{"min":{{"x":{x},"y":9000.0}},"max":{{"x":{},"y":9300.0}}}}"#, x + w);
+    let project = |id: &str, x: f32| format!(r#"{{"id":"p-{id}","name":"{id}","color":[1,2,3],"rect":{},"cwd":null}}"#, rect(x, 600.0));
+    let json = format!(
+        r#"{{"version":2,"camera":{{"center":{{"x":0.0,"y":0.0}},"zoom":0.2}},
+        "cards":[{{"id":"a","name":"a","rect":{},"cwd":null,"project":"p-api"}},{{"id":"loose","name":"loose","rect":{},"cwd":null,"project":null}}],
+        "projects":[{},{}],"wires":[{{"from":"p-api","to":"p-web"}}],"space":null,
+        "space_cameras":{{"":{{"center":{{"x":0.0,"y":0.0}},"zoom":0.2}}}},"changes_open":false}}"#,
+        rect(9000.0, 500.0),
+        rect(-9000.0, 500.0),
+        project("api", 9000.0),
+        project("web", 20_000.0)
+    );
+    std::fs::write(dir.join("layout.json"), json).unwrap();
+    let mut h = harness(&dir);
+    steps(&mut h, 4);
+    assert_eq!(h.state().world.space.as_deref(), Some("p-api"));
+    assert!(sees_whole(&h, project_rect(&h, "p-api")), "framed");
+    assert!(h.query_by_label("⇄ web").is_some(), "link kept");
+    h.get_by_label("● Terminaux retrouvés").click();
+    steps(&mut h, 3);
+    assert!(h.query_by_label("Fermer le terminal loose").is_some());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn the_menus_never_take_a_terminal_out_of_every_project() {
+    let dir = temp_dir("no-loose");
+    let mut h = harness(&dir);
+    three_projects(&mut h);
+    let a = add_card(&mut h, "a", pos2(50.0, 50.0));
+    steps(&mut h, 2);
+    let title = screen_of(&h, h.state().world.card(&a).unwrap().rect).min + Vec2::new(150.0, 8.0);
+    right_click_at(&mut h, title);
+    h.get_by_label("Déplacer vers").click();
+    steps(&mut h, 2);
+    assert!(h.query_by_label("web").is_some() && h.query_by_label("Aucun groupe").is_none());
+    h.key_press(Key::Escape);
+    steps(&mut h, 2);
+    let label = widget_rect(&h, "Fermer le groupe api").min - Vec2::new(20.0, -8.0);
+    right_click_at(&mut h, label);
+    assert!(h.query_by_label("Fermer le groupe et ses terminaux…").is_some());
+    assert!(h.query_by_label("Supprimer le cadre (garde les terminaux)").is_none());
+}
+
+#[test]
+fn typing_in_the_link_list_stays_out_of_the_terminal_and_the_palette_replaces_it() {
+    let dir = temp_dir("link-typing");
+    let mut h = harness(&dir);
+    three_projects(&mut h);
+    let a = add_card(&mut h, "a", pos2(50.0, 50.0));
+    h.state_mut().dispatch(vec![Event::FocusCard(a.clone())]);
+    steps(&mut h, 2);
+    h.get_by_label("Lier à un projet").click();
+    steps(&mut h, 3);
+    h.event(egui::Event::Text("we".into()));
+    steps(&mut h, 2);
+    assert!(h.query_by_label("■ web").is_some() && h.query_by_label("■ db").is_none(), "filtered");
+    assert!(h.state().cards.written(&a).is_empty(), "nothing typed in the terminal");
+
+    // The palette's shortcut works from the list: it takes its place, and the keyboard.
+    ctrl_shift(&h, Key::P);
+    steps(&mut h, 3);
+    assert!(h.state().jump_open() && h.query_by_label("■ web").is_none());
+    h.event(egui::Event::Text("db".into()));
+    steps(&mut h, 2);
+    h.key_press(Key::Enter);
+    steps(&mut h, 3);
+    assert_eq!(h.state().world.space.as_deref(), Some("p-db"));
+}
+
+#[test]
+fn a_terminal_moved_out_of_sight_loses_the_keyboard() {
+    let dir = temp_dir("move-focus");
+    let mut h = harness(&dir);
+    three_projects(&mut h);
+    let a = add_card(&mut h, "a", pos2(50.0, 50.0));
+    h.state_mut().dispatch(vec![Event::FocusCard(a.clone()), Event::AssignCard { card: a.clone(), project: "p-web".into() }]);
+    steps(&mut h, 2);
+    h.event(egui::Event::Text("rm".into()));
+    steps(&mut h, 2);
+    assert_eq!(h.state().world.focused, None);
+    assert!(h.state().cards.written(&a).is_empty());
+}
+
+#[test]
+fn closing_a_project_during_a_camera_flight_still_frames_the_next_one() {
+    let dir = temp_dir("close-flight");
+    let mut h = harness(&dir);
+    three_projects(&mut h);
+    let far = Rect::from_min_size(pos2(-9000.0, -9000.0), Vec2::splat(500.0));
+    h.state_mut().dispatch(vec![Event::FitRect(far)]);
+    steps(&mut h, 3);
+    h.state_mut().dispatch(vec![Event::RemoveProject("p-api".into())]);
+    steps(&mut h, 45);
+    assert_eq!(h.state().world.space.as_deref(), Some("p-web"));
+    assert!(sees_whole(&h, project_rect(&h, "p-web")));
+}
+
+// --- Changes panel: split and line wrap ------------------------------------------------------
+
+/// The `api` project with its Changes panel open on two files, and the diff of the first one.
+fn changes_open(h: &mut Harness<'_, App>, diff: &str) {
+    if h.state().world.project("p-api").is_none() {
+        add_project(h, "api", Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 500.0)));
+        h.state_mut().world.projects[0].cwd = Some("~/api".into());
+        h.state_mut().world.changes_open = true;
+    }
+    steps(h, 3);
+    let now = tcanvas::shell::world::unix_now();
+    h.state_mut().dispatch(vec![Event::Agent(changes("p-api", &[("src/main.rs", now - 60), ("src/old.rs", now - 600)]))]);
+    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Diff { key: "p-api".into(), file: "src/main.rs".into(), text: diff.into(), truncated: false, problem: None })]);
+    steps(h, 5);
+}
+
+const SPLIT_FR: &str = "Glisser pour redimensionner la liste et le diff · double-clic : taille par défaut";
+const SPLIT_EN: &str = "Drag to resize the list and the diff · double-click: default size";
+
+#[test]
+fn the_list_and_the_diff_are_resized_by_dragging_the_line_between_them() {
+    let dir = temp_dir("changes-split");
+    let y;
+    {
+        let mut h = harness(&dir);
+        changes_open(&mut h, "+new\n");
+        let start = widget_rect(&h, SPLIT_FR).center();
+        let diff = h.get_by_label("+new").rect().min.y;
+        drag(&mut h, start, start + Vec2::new(0.0, 250.0));
+        y = widget_rect(&h, SPLIT_FR).center().y;
+        assert!((y - start.y - 250.0).abs() < 12.0, "follows the pointer even with a short list: {} -> {y}", start.y);
+        assert!((h.get_by_label("+new").rect().min.y - diff - (y - start.y)).abs() < 1.0, "the diff starts lower");
+
+        // Never out of sight, at either end.
+        let at = widget_rect(&h, SPLIT_FR).center();
+        drag(&mut h, at, pos2(at.x, 895.0));
+        let low = widget_rect(&h, SPLIT_FR).center();
+        assert!(low.y < 900.0 - 80.0 && low.y > y, "room left for the diff: {low:?}");
+        drag(&mut h, low, pos2(low.x, 5.0));
+        let high = widget_rect(&h, SPLIT_FR).center();
+        assert!(high.y > h.get_by_label("Fichier modifié src/main.rs").rect().max.y, "room left for the list: {high:?}");
+
+        drag(&mut h, high, pos2(high.x, y));
+        h.state_mut().save_now();
+    }
+    // Kept after a restart, then back to the default with a double-click.
+    let mut h = harness(&dir);
+    changes_open(&mut h, "+new\n");
+    let split = widget_rect(&h, SPLIT_FR).center();
+    assert!((split.y - y).abs() < 12.0, "{} vs {y}", split.y);
+    for _ in 0..2 {
+        h.drag_at(split);
+        h.step();
+        h.drop_at(split);
+        h.step();
+    }
+    steps(&mut h, 3);
+    assert!(widget_rect(&h, SPLIT_FR).center().y < split.y - 100.0, "default: the list takes what it needs");
+}
+
+#[test]
+fn long_diff_lines_wrap_inside_the_panel_on_request() {
+    for (lang, wrap, split) in [(Lang::Fr, "Retour à la ligne", SPLIT_FR), (Lang::En, "Wrap", SPLIT_EN)] {
+        let dir = temp_dir(&format!("changes-wrap-{lang:?}"));
+        let words = format!("+{}", "some words ".repeat(30)).trim_end().to_string();
+        let path = format!("+{}", "x".repeat(300));
+        let diff = format!("{words}\n{path}\n+last\n");
+        {
+            let mut h = harness_in(&dir, lang);
+            changes_open(&mut h, &diff);
+            assert!(h.query_by_label(split).is_some());
+            let line = h.get_by_label("+last").rect().height();
+            assert!(h.get_by_label(&words).rect().height() < 1.5 * line, "off by default: one row");
+            h.get_by_label(wrap).click();
+            steps(&mut h, 3);
+            for long in [&words, &path] {
+                let r = h.get_by_label(long).rect();
+                assert!(r.height() > 2.5 * line && r.max.x <= 1400.0, "{lang:?}: several rows, inside the panel: {r:?}");
+            }
+            assert!(h.get_by_label("+last").rect().min.y >= h.get_by_label(&path).rect().max.y, "nothing overlaps");
+            h.state_mut().save_now();
+        }
+        let mut h = harness_in(&dir, lang);
+        changes_open(&mut h, &diff);
+        assert!(h.get_by_label(&words).rect().height() > 30.0, "kept after a restart");
+    }
+}
+
+#[test]
+fn a_long_wrapped_diff_scrolls_to_its_last_line() {
+    let dir = temp_dir("changes-wrap-long");
+    let mut h = harness_in(&dir, Lang::En);
+    let mut diff: String = (0..500).map(|i| format!("+line {i}{}\n", " some words".repeat(i % 40))).collect();
+    diff.push_str("+the end\n");
+    changes_open(&mut h, &diff);
+    h.get_by_label("Wrap").click();
+    steps(&mut h, 3);
+    assert!(h.query_by_label("+the end").is_none(), "only the visible lines are drawn");
+    let over = h.get_by_label("+line 0").rect().center();
+    wheel_at(&mut h, over, -1_000_000.0);
+    let end = h.get_by_label("+the end").rect();
+    // Turned off and on again in the middle: the same lines stay in view.
+    wheel_at(&mut h, over, 9_000.0);
+    let first = |h: &Harness<'_, App>| (0..500).find(|i| h.query_by_label(&format!("+line {i}{}", " some words".repeat(i % 40))).is_some()).expect("a line in view");
+    let wrapped = first(&h);
+    assert!((50..480).contains(&wrapped), "in the middle: {wrapped}");
+    for _ in 0..2 {
+        h.get_by_label("Wrap").click();
+        steps(&mut h, 5);
+        assert!(first(&h).abs_diff(wrapped) <= 1, "{} vs {wrapped}", first(&h));
+    }
+    assert!(end.max.y <= 900.0 && end.min.y > 700.0, "at the bottom of the panel: {end:?}");
 }
