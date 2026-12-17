@@ -152,6 +152,12 @@ pub fn waiting_for(mark: Option<&AgentMark>, fg: Option<&Foreground>) -> Option<
     }
 }
 
+/// What tells a coding agent from any other: its pane, its process, and its own session (another
+/// conversation in the same process is another one to answer).
+pub fn agent_key(pane_pid: u32, agent: u32, session_id: Option<&str>) -> String {
+    format!("{pane_pid} {agent} {}", session_id.unwrap_or_default())
+}
+
 /// The processes a hook's mark names.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Owners {

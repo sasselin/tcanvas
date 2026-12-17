@@ -224,7 +224,7 @@ impl Queue {
         if rows.is_empty() {
             return None;
         }
-        let replying = world.replying_to.as_ref().and_then(|card| rows.iter().position(|r| r.card.as_ref() == Some(card)));
+        let replying = world.replying_to.as_ref().filter(|_| world.reply_typing).and_then(|card| rows.iter().position(|r| r.card.as_ref() == Some(card)));
         self.replies.close();
         if let Some(at) = replying {
             let row = &rows[(at + 1) % rows.len()];

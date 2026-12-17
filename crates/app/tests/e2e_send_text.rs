@@ -86,7 +86,7 @@ fn wait(h: &mut Harness<'_, App>, what: &str, secs: u64, cond: impl Fn(&App) -> 
 /// Sends text to a card the way any slice does, and returns what the sender is told once the
 /// agent answered.
 fn send(h: &mut Harness<'_, App>, id: &str, text: &str, enter: bool) -> SendOutcome {
-    h.state_mut().dispatch(vec![Event::SendText { card: id.into(), text: text.into(), enter, only_if_ready: false }]);
+    h.state_mut().dispatch(vec![Event::SendText { card: id.into(), text: text.into(), enter, only_if_ready: false, agent: None }]);
     wait(h, &format!("outcome of {text:?}"), 15, |app| app.cards.last_outcome(id).is_some());
     h.state().cards.last_outcome(id).cloned().unwrap()
 }

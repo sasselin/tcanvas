@@ -124,7 +124,7 @@ impl Agent {
     }
 
     fn send_limited(&mut self, id: u64, session: &str, text: &str, enter: bool, limit_ms: Option<u64>) {
-        self.command(&AgentCmd::SendText { id, session: session.into(), text: text.into(), enter, limit_ms, only_if_ready: false });
+        self.command(&AgentCmd::SendText { id, session: session.into(), text: text.into(), enter, limit_ms, only_if_ready: false, agent: None, bracketed: None });
     }
 
     fn command(&mut self, cmd: &AgentCmd) {
@@ -134,9 +134,28 @@ impl Agent {
 
     /// A message (then Enter) for a coding agent only.
     fn message(&mut self, id: u64, session: &str, text: &str) -> (Option<Problem>, bool) {
-        self.command(&AgentCmd::SendText { id, session: session.into(), text: text.into(), enter: true, limit_ms: None, only_if_ready: true });
+        self.command(&AgentCmd::SendText { id, session: session.into(), text: text.into(), enter: true, limit_ms: None, only_if_ready: true, agent: None, bracketed: None });
         let (_, problem, pasted) = self.answers(&[id]).remove(0);
         (problem, pasted)
+    }
+
+    /// The same for the agent `key` names (`SessionInfo::message_to`), from an app whose client was
+    /// asked for bracketed paste or not.
+    fn message_to(&mut self, id: u64, session: &str, text: &str, key: Option<&str>, bracketed: Option<bool>) -> (Option<Problem>, bool) {
+        self.command(&AgentCmd::SendText { id, session: session.into(), text: text.into(), enter: true, limit_ms: None, only_if_ready: true, agent: key.map(String::from), bracketed });
+        let (_, problem, pasted) = self.answers(&[id]).remove(0);
+        (problem, pasted)
+    }
+
+    /// The agent that expects a message in `session`, other than `not`.
+    fn key_of(&self, session: &str, not: Option<&str>) -> String {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            match self.events.recv_timeout(deadline.saturating_duration_since(Instant::now())).expect("an agent that expects a message") {
+                AgentEvent::Session(info) if info.session == session && info.message_to.is_some() && info.message_to.as_deref() != not => return info.message_to.unwrap(),
+                _ => {}
+            }
+        }
     }
 
     fn send(&mut self, id: u64, session: &str, text: &str, enter: bool) {
@@ -536,4 +555,77 @@ fn the_command_acts_only_on_the_program_that_was_checked() {
     server.tmux(&["set-hook", "-gu", "after-display-message"]);
     assert_eq!(std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default().trim(), "cat", "the program did change");
     assert_eq!(server.got("tc_a", "p.txt"), "up\n");
+}
+
+/// Another agent of the same session, ready too, gets nothing of a message for the first one: in
+/// another pane, then after a new conversation in the same process.
+#[test]
+fn a_message_goes_only_to_the_agent_it_is_for() {
+    let Some(server) = Server::bash("which") else { return };
+    let mut agent = Agent::spawn(&server.socket);
+    two_ready_panes(&server);
+    let first = agent.key_of("tc_a", None);
+    server.select("tc_a", 1);
+    let second = agent.key_of("tc_a", Some(&first));
+    let refused = (Some(Problem::NotReady), false);
+    assert_eq!(agent.message_to(1, "tc_a", "for the first", Some(&first), None), refused);
+    assert_eq!(agent.message_to(2, "tc_a", "for the second", Some(&second), None), (None, false));
+    server.wait_file("1.txt", "up\nfor the second\n");
+    // A new conversation, before the paste, then between the paste and the Enter.
+    let option = |id: &str| {
+        let mark = server.mark("tc_a");
+        format!("set -p -t '=tc_a:' @tc_agent_session '{} {id}'", mark.trim_start_matches("ready "))
+    };
+    let set = |line: &str| server.tmux(&["if-shell", "-F", "1", line]);
+    let old = server.tmux(&["display-message", "-p", "-t", "=tc_a:", "#{@tc_agent_session}"]);
+    set(&option("6e6577"));
+    assert_eq!(agent.message_to(3, "tc_a", "late", Some(&second), None), refused);
+    set(&format!("set -p -t '=tc_a:' @tc_agent_session '{old}'"));
+    server.after_paste(&option("6e6577"));
+    assert_eq!(agent.message_to(4, "tc_a", "half", Some(&second), None), (Some(Problem::NotReady), true));
+    assert_eq!(both_got(&server), ["up\n", "up\nfor the second\nhalf"]);
+}
+
+/// The minor version of tmux 3, for what each one can tell.
+fn tmux_minor() -> u32 {
+    let out = Command::new("tmux").arg("-V").output().unwrap();
+    let version = String::from_utf8_lossy(&out.stdout).trim().trim_start_matches("tmux 3.").to_string();
+    version.chars().take_while(char::is_ascii_digit).collect::<String>().parse().expect("tmux 3.x")
+}
+
+/// Several lines go only where they arrive as one paste; one line goes anyway.
+#[test]
+fn several_lines_go_only_where_they_arrive_as_one_message() {
+    let Some(server) = Server::bash("lines") else { return };
+    let mut agent = Agent::spawn(&server.socket);
+    let refused = |known| (Some(Problem::SeveralLines { known }), false);
+    // What the pane's program asked for, and what the app's client would have been asked.
+    for (k, asked) in [true, false].into_iter().enumerate() {
+        let (session, out) = (["tc_a", "tc_b"][k], format!("lines{k}.txt"));
+        let mode = if asked { "printf \"\\033[?2004h\"; " } else { "printf \"\\033[?2004l\"; " };
+        server.type_line(session, &format!("sh -c '{mode}{AGENT} hook {READY} >/dev/null; echo up > {out}; cat >> {out}'"));
+        server.wait_file(&out, "up\n");
+        let id = 10 * k as u64;
+        let (two, pasted) = ("one\ntwo", "\x1b[200~one\ntwo\x1b[201~\n");
+        let mut want = String::from("up\n");
+        match tmux_minor() {
+            ..=3 => {
+                assert_eq!(agent.message_to(id, session, two, None, None), refused(false), "the app does not say");
+                let sent = agent.message_to(id + 1, session, two, None, Some(asked));
+                assert_eq!(sent, if asked { (None, false) } else { refused(true) });
+                want += if asked { pasted } else { "" };
+            }
+            4..=6 => assert_eq!(agent.message_to(id, session, two, None, Some(true)), refused(false)),
+            _ => {
+                // Whatever the app's client was asked: it always is.
+                let sent = agent.message_to(id, session, two, None, Some(true));
+                assert_eq!(sent, if asked { (None, false) } else { refused(true) });
+                want += if asked { pasted } else { "" };
+            }
+        }
+        assert_eq!(agent.message_to(id + 2, session, "three", None, None), (None, false));
+        want += if asked { "\x1b[200~three\x1b[201~\n" } else { "three\n" };
+        server.wait_file(&out, &want);
+    }
+    assert_eq!(server.tmux(&["list-buffers"]), "", "no buffer left behind");
 }

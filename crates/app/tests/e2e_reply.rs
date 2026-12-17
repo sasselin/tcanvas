@@ -3,9 +3,11 @@
 //! throwaway socket, with a scratch `HOME`.
 //!
 //! The coding agent is a stand-in: a script that marks its pane through the real hook (turn over),
-//! then writes down every line it is sent. Checks: the reply and its Enter arrive, once, as typed;
-//! an agent that asks by the time of the Enter gets nothing; when it quit meanwhile, its shell runs
-//! nothing. In both last cases the draft is kept.
+//! then writes down every line it is sent. Checks: the reply and its Enter arrive, once, as typed,
+//! and several lines where tmux tells that they arrive as one text; a reply answered while no frame
+//! was drawn is not offered again; an agent that asks by the time of the Enter gets nothing, nor does
+//! another one, ready too, in front of the first one; when it quit meanwhile, its shell runs nothing.
+//! In these last cases the draft is kept.
 //!
 //! On Windows, the Linux agent must be provided: `TCANVAS_E2E_AGENT=/wsl/path/tcanvas-agent`
 //! (see `scripts/test-windows.sh`). Without it, the test is skipped.
@@ -145,17 +147,36 @@ impl Scene {
     /// A line typed in the shell by the app (not a reply).
     fn run(&mut self, line: &str) {
         let id = self.id.clone();
-        self.h.state_mut().dispatch(vec![Event::SendText { card: id.clone(), text: line.into(), enter: true, only_if_ready: false }]);
+        self.h.state_mut().dispatch(vec![Event::SendText { card: id.clone(), text: line.into(), enter: true, only_if_ready: false, agent: None }]);
         wait(&mut self.h, "the line is typed", 15, |h| h.state().cards.last_outcome(&id) == Some(&SendOutcome::Sent));
+    }
+
+    /// The command of a stand-in, which asks for bracketed paste as real agents do.
+    fn agent_line(&self, out: &str) -> String {
+        format!("sh -c 'printf \"\\033[?2004h\"; \"{}\" hook Stop <turn.json >/dev/null; echo up >{out}; cat >>{out}'", self.agent)
+    }
+
+    /// The agent that expects a message, as the app knows it.
+    fn expecting(&self) -> Option<String> {
+        self.h.state().world.card(&self.id)?.info.as_ref()?.message_to.clone()
+    }
+
+    /// What a stand-in wrote, without the marks around each paste.
+    fn got(&self, name: &str) -> String {
+        self.file(name).replace("\x1b[200~", "").replace("\x1b[201~", "")
     }
 
     /// A stand-in agent whose turn is over, writing what it gets to `out`: opens the reply.
     fn ready_agent(&mut self, out: &str) {
-        let line = format!("sh -c '\"{}\" hook Stop <turn.json >/dev/null; echo up >{out}; cat >>{out}'", self.agent);
+        // The app may still know the one before: not that one.
+        let before = self.expecting();
+        let line = self.agent_line(out);
         self.run(&line);
         self.wait_file(out, "up\n");
         let id = self.id.clone();
-        wait(&mut self.h, "a message is expected", 20, |h| h.state().world.card(&id).and_then(|c| c.info.as_ref()).is_some_and(|i| i.waiting_for == Some(WaitingFor::Message)));
+        wait(&mut self.h, "a message is expected", 20, |h| {
+            h.state().world.card(&id).and_then(|c| c.info.as_ref()).is_some_and(|i| i.waiting_for == Some(WaitingFor::Message) && i.message_to != before)
+        });
         wait(&mut self.h, "the row offers a reply", 5, |h| h.query_by_label("Reply to writer, blog").is_some());
         self.h.get_by_label("Reply to writer, blog").click();
         wait(&mut self.h, "the field", 5, |h| h.query_by_label("Your reply to writer, blog").is_some());
@@ -164,6 +185,12 @@ impl Scene {
 
     fn type_text(&mut self, text: &str) {
         self.h.event(egui::Event::Text(text.into()));
+        self.h.step();
+    }
+
+    /// What is typed next replaces the draft.
+    fn select_draft(&mut self) {
+        self.h.key_press_modifiers(Modifiers::COMMAND, Key::A);
         self.h.step();
     }
 
@@ -244,21 +271,45 @@ fn a_reply_reaches_only_an_agent_that_expects_it() {
     s.wait_file("shell.txt", "shell\n");
     let shell = s.front();
 
-    // 1. It expects a message: two lines and one Enter.
+    // 1. It expects a message: one line and one Enter, once, although no frame is drawn until long
+    //    after the app's time limit.
     s.ready_agent("ready.txt");
+    s.type_text("go on");
+    assert_eq!(s.file("ready.txt"), "up\n", "nothing before Enter");
+    s.h.key_press(Key::Enter);
+    s.h.step();
+    s.h.step();
+    s.behind_its_back("the reply arrives", |s| s.got("ready.txt") == "up\ngo on\n");
+    std::thread::sleep(Duration::from_secs(11));
+    let toasts = s.h.state().pending_toasts();
+    s.h.step();
+    assert_eq!(s.h.state().pending_toasts(), toasts, "no notice of a text given up");
+    assert_eq!(s.h.state().cards.last_outcome(&s.id), Some(&SendOutcome::Sent), "not given up");
+    assert_eq!((s.draft(), s.h.state().queue.replies.open_card()), (None, None));
+    s.settled();
+    assert_eq!(s.got("ready.txt"), "up\ngo on\n", "once");
+    s.end_agent(&shell);
+
+    // Two lines: one message, where this tmux tells that they arrive as one.
+    s.ready_agent("lines.txt");
+    let id = s.id.clone();
+    wait(&mut s.h, "bracketed paste is on", 10, |h| h.state().cards.bracketed_paste(&id));
     s.type_text("go on");
     s.h.key_press_modifiers(Modifiers::SHIFT, Key::Enter);
     s.type_text("and test");
-    assert_eq!(s.file("ready.txt"), "up\n", "nothing before Enter");
     s.h.key_press(Key::Enter);
-    s.wait_file("ready.txt", "up\ngo on\nand test\n");
     s.settled();
-    assert_eq!((s.file("ready.txt").as_str(), s.draft()), ("up\ngo on\nand test\n", None), "once");
-    assert_eq!(s.h.state().queue.replies.open_card(), None);
+    let version = String::from_utf8_lossy(&in_wsl("tmux").arg("-V").output().unwrap().stdout).trim().to_string();
+    if ["tmux 3.4", "tmux 3.5", "tmux 3.6"].iter().any(|v| version.starts_with(v)) {
+        assert_eq!((s.got("lines.txt").as_str(), s.draft().as_deref()), ("up\n", Some("go on\nand test")), "{version} cannot tell");
+    } else {
+        assert_eq!((s.got("lines.txt").as_str(), s.draft()), ("up\ngo on\nand test\n", None), "{version}");
+    }
     s.end_agent(&shell);
 
     // 2. It asks for a permission by the time of the Enter.
     s.ready_agent("asks.txt");
+    s.select_draft();
     s.type_text("yes");
     let mark = s.tmux(&["display-message", "-p", "-t", &s.target(), "#{@tc_agent}"]);
     assert!(mark.starts_with("ready "), "{mark}");
@@ -271,7 +322,7 @@ fn a_reply_reaches_only_an_agent_that_expects_it() {
 
     // 3. It quit between the opening and the Enter: its shell is in front, the mark still there.
     s.ready_agent("quit.txt");
-    s.h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    s.select_draft();
     s.type_text("echo ran >> ran.txt");
     s.end_agent(&shell);
     assert!(s.tmux(&["display-message", "-p", "-t", &s.target(), "#{@tc_agent}"]).starts_with("ready "), "left behind");
@@ -282,4 +333,20 @@ fn a_reply_reaches_only_an_agent_that_expects_it() {
     s.run("echo end >> ran.txt");
     s.wait_file("ran.txt", "end\n");
     assert_eq!(s.file("quit.txt"), "up\n");
+
+    // 4. Another agent, ready too, is in front of the one the reply was opened for.
+    s.ready_agent("first.txt");
+    s.select_draft();
+    s.type_text("for the first");
+    let target = s.target();
+    s.tmux(&["split-window", "-t", &target, "-c", &s.home]);
+    s.behind_its_back("the second shell", |s| s.front() == shell);
+    let line = format!("cd '{}'; {}", s.home, s.agent_line("second.txt"));
+    s.tmux(&["send-keys", "-t", &target, "-l", &line]);
+    s.tmux(&["send-keys", "-t", &target, "Enter"]);
+    s.behind_its_back("the second agent", |s| s.file("second.txt") == "up\n");
+    s.h.key_press(Key::Enter);
+    s.settled();
+    assert_eq!((s.got("first.txt").as_str(), s.got("second.txt").as_str(), s.draft().as_deref()), ("up\n", "up\n", Some("for the first")));
+    wait(&mut s.h, "the field closes: another agent is there", 10, |h| h.state().queue.replies.open_card().is_none());
 }

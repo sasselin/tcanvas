@@ -6,9 +6,12 @@
 //!   (`protocol::WaitingFor::Message`), and always sent with `only_if_ready`: checked again in the
 //!   terminal before the paste and before the Enter;
 //! - it belongs to a terminal (its card's id), never to a place in the list;
-//! - the field borrows the keyboard when it opens, and whatever closes it leaves the keyboard to no
-//!   terminal: what is typed on after that goes nowhere. Only then does Escape give it back to the
-//!   terminal that had it (`App::gives_keyboard_back`).
+//! - it is for the agent the field was opened for (`SessionInfo::message_to`), not for another one
+//!   in the same terminal: the field closes when it changes, and the agent's side checks it too;
+//! - the field borrows the keyboard when it opens. While it is open, only a click on a terminal, or
+//!   going to one, gives a terminal the keyboard: what another field borrowed comes back here.
+//!   Whatever closes it leaves the keyboard to no terminal: what is typed on after that goes nowhere.
+//!   Only then does Escape give it back to the terminal that had it (`App::gives_keyboard_back`).
 //!
 //! Drafts live as long as the app and their terminal do; nothing is saved to disk.
 
@@ -21,7 +24,7 @@ use super::project_name;
 use crate::shell::event::{Event, SendOutcome, SendRefusal};
 use crate::shell::i18n::t;
 use crate::shell::theme;
-use crate::shell::widgets::{strong, visible_text};
+use crate::shell::widgets::{escape_pressed, strong, visible_text};
 use crate::shell::world::{Card, CardId, QueueKey, QueueKind, World};
 
 /// Longest reply, in bytes. The agent has no limit of its own: past this, it is a file to point the
@@ -37,9 +40,16 @@ const SEND_H: f32 = 30.0;
 const GAP: f32 = 8.0;
 
 /// Whether the coding agent of `card` says it ended its turn and expects a message. Not for a
-/// permission or a choice, nor when unknown (no hooks, an older tcanvas-agent).
+/// permission or a choice, nor when unknown (no hooks), nor with an older tcanvas-agent, which names
+/// no agent and would not check that the reply goes to the right one.
 pub fn expects_message(card: &Card) -> bool {
-    card.status() == Some(TermStatus::WaitingInput) && card.info.as_ref().is_some_and(|i| i.waiting_for == Some(WaitingFor::Message))
+    agent_of(card).is_some()
+}
+
+/// Which coding agent expects a message there.
+fn agent_of(card: &Card) -> Option<&str> {
+    let info = card.info.as_ref().filter(|i| i.waiting_for == Some(WaitingFor::Message))?;
+    info.message_to.as_deref().filter(|_| card.status() == Some(TermStatus::WaitingInput))
 }
 
 /// What became of the last reply that did not go through.
@@ -65,14 +75,20 @@ struct Draft {
     text: String,
     /// Handed to the agent, not answered yet: the text is locked.
     sending: bool,
+    /// The text of the last try, to know it again when its answer comes late.
+    sent: String,
     note: Option<Note>,
     typed: Option<Typed>,
 }
 
 struct Open {
     card: CardId,
+    /// The agent there when it opened.
+    agent: String,
     /// Its row in the list, where the field is drawn.
     row: QueueKey,
+    /// Given the keyboard back: it takes it at the end of the frame.
+    retake: bool,
     /// Just opened: it takes the keyboard, and no key pressed before.
     fresh: bool,
     /// Scroll the list to it.
@@ -173,10 +189,19 @@ impl Replies {
         self.drafts.get(card).map(|d| d.text.as_str()).filter(|text| !text.is_empty())
     }
 
-    /// The terminal the field is open for, if it has the keyboard (or is about to take it).
-    pub fn typing(&self, ctx: &egui::Context) -> Option<CardId> {
+    /// The field has the keyboard (or is about to take it).
+    pub fn typing(&self, ctx: &egui::Context) -> bool {
         let focused = ctx.memory(|m| m.focused());
-        self.open.as_ref().filter(|o| o.fresh || focused.is_some() && [Some(field_id(&o.card)), o.button].contains(&focused)).map(|o| o.card.clone())
+        self.open.as_ref().is_some_and(|o| o.fresh || focused.is_some() && [Some(field_id(&o.card)), o.button].contains(&focused))
+    }
+
+    /// At the end of a frame: the keyboard given back to the field is there for the next keys.
+    pub fn take_keyboard(&mut self, ctx: &egui::Context) {
+        if let Some(open) = &mut self.open
+            && std::mem::take(&mut open.retake)
+        {
+            ctx.memory_mut(|m| m.request_focus(field_id(&open.card)));
+        }
     }
 
     /// Opens the field for a terminal, if its agent expects a message: the keyboard leaves the
@@ -184,7 +209,8 @@ impl Replies {
     /// keyboard.
     pub fn start(&mut self, world: &World, card: &str, events: &mut Vec<Event>) {
         let (Some(row), Some(card)) = (row_of(world, card), world.card(card)) else { return };
-        self.open = Some(Open { card: card.id.clone(), row: row.clone(), fresh: true, reveal: true, composing: false, later: Vec::new(), button: None });
+        let Some(agent) = agent_of(card) else { return };
+        self.open = Some(Open { card: card.id.clone(), agent: agent.into(), row: row.clone(), retake: false, fresh: true, reveal: true, composing: false, later: Vec::new(), button: None });
         events.push(Event::BorrowKeyboard);
         if !world.shows_card(card) {
             events.extend(card.project.clone().map(Event::EnterSpace));
@@ -198,10 +224,11 @@ impl Replies {
     }
 
     /// Every frame, once the rows are up to date: the field goes with its row (or stays with its
-    /// terminal, in another row), drafts go with their terminal.
+    /// terminal, in another row) and with its agent, drafts go with their terminal.
     pub fn poll(&mut self, world: &World) {
         if let Some(open) = &mut self.open {
-            match row_of(world, &open.card).filter(|_| !world.queue_hidden) {
+            let same = world.card(&open.card).and_then(agent_of) == Some(open.agent.as_str());
+            match row_of(world, &open.card).filter(|_| same && !world.queue_hidden) {
                 Some(row) if *row != open.row => open.row = row.clone(),
                 Some(_) => {}
                 None => self.open = None,
@@ -222,18 +249,27 @@ impl Replies {
         match ev {
             // Going to a terminal: the keyboard is for it, once there.
             Event::FlyTo(_) => self.close(),
+            Event::ReturnKeyboard if world.focused.is_none() => {
+                if let Some(open) = &mut self.open {
+                    open.retake = true;
+                }
+            }
             Event::TextSendOutcome { card, outcome, only_if_ready: true } => self.settle(world, card, outcome),
             _ => {}
         }
     }
 
     fn settle(&mut self, world: &World, card: &str, outcome: &SendOutcome) {
-        let Some(draft) = self.drafts.get_mut(card).filter(|d| d.sending) else { return };
-        draft.sending = false;
+        // On its way, or given up and answered at last.
+        let Some(draft) = self.drafts.get_mut(card).filter(|d| d.sending || matches!(d.note, Some(Note::Unsure(_)))) else { return };
+        // Written over since: what is there now was never sent.
+        let other = !draft.sending && draft.text != draft.sent;
+        (draft.sending, draft.note) = (false, None);
         if let Some(open) = self.open.as_mut().filter(|o| o.card == card) {
             open.reveal = true;
         }
         match outcome {
+            SendOutcome::Sent if other => {}
             SendOutcome::Sent => {
                 self.drafts.remove(card);
                 if self.open_card() == Some(card) {
@@ -244,7 +280,9 @@ impl Replies {
             SendOutcome::Refused(why @ (SendRefusal::NoAnswer | SendRefusal::AgentStopped)) => draft.note = Some(Note::Unsure(why.clone())),
             SendOutcome::Refused(why) => draft.note = Some(Note::NotSent(why.clone())),
             SendOutcome::PastedNotSubmitted(why) => {
-                draft.text.clear();
+                if !other {
+                    draft.text.clear();
+                }
                 let prompt = world.card(card).and_then(|c| c.info.as_ref()).and_then(|i| i.agent_prompt_mark.clone());
                 draft.typed = Some(Typed { why: why.clone(), prompt });
             }
@@ -272,6 +310,8 @@ impl Replies {
             ui.input_mut(|i| i.events = std::mem::take(&mut routed.kept));
         } else {
             open.later.clear();
+            // Whatever an input method was composing ended with the keyboard.
+            open.composing &= ui.input(|i| i.key_pressed(Key::Escape));
         }
 
         let mut send = false;
@@ -312,17 +352,17 @@ impl Replies {
             if field.gained_focus() {
                 events.push(Event::BorrowKeyboard);
             }
-            let escape = ui.input(|i| i.key_pressed(Key::Escape));
-            if field.lost_focus() && escape {
-                if open.composing {
-                    // It cancels the composition, not the reply.
+            let escape = escape_pressed(ui);
+            if field.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
+                if open.composing || !escape {
+                    // It cancels the composition, not the reply; or it was held down since before.
                     open.composing = false;
                     ui.memory_mut(|m| m.request_focus(field_id));
                 } else {
                     closed = true;
                 }
             }
-            if field.changed() && !draft.sending {
+            if field.changed() && matches!(draft.note, Some(Note::NotSent(_))) {
                 draft.note = None;
             }
 
@@ -369,8 +409,8 @@ impl Replies {
             ui.ctx().request_repaint();
         }
         if send {
-            (draft.sending, draft.note) = (true, None);
-            events.push(Event::SendText { card: card.id.clone(), text: clean(&draft.text), enter: true, only_if_ready: true });
+            (draft.sending, draft.note, draft.sent) = (true, None, draft.text.clone());
+            events.push(Event::SendText { card: card.id.clone(), text: clean(&draft.text), enter: true, only_if_ready: true, agent: Some(open.agent.clone()) });
         }
         if closed {
             self.close();

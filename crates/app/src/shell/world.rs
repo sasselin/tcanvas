@@ -316,10 +316,12 @@ pub struct World {
     pub keyboard_owner: Option<CardId>,
     /// The filter field of the status bar has the keyboard (by filters).
     pub filter_typing: bool,
-    /// The terminal being answered from "Your turn", while the reply's field has the keyboard (by
-    /// queue): no terminal takes it, nor is given it back, until the user leaves the field
-    /// (`Event::FocusCard`, `ReturnKeyboard`).
+    /// The terminal being answered from "Your turn", while the reply's field is open (by queue), with
+    /// the keyboard or not: only a click on a terminal, or going to one, gives a terminal the
+    /// keyboard.
     pub replying_to: Option<CardId>,
+    /// That field has the keyboard (by queue).
+    pub reply_typing: bool,
     /// The rail is collapsed (saved). A narrow window shows it collapsed too, without changing this.
     pub rail_collapsed: bool,
     /// The list of the "Your turn" queue is hidden in the rail (saved).
@@ -707,6 +709,7 @@ mod tests {
             agent_prompt_head: None,
             agent_turn_head: None,
             waiting_for: None,
+            message_to: None,
         });
         assert_eq!(c.title(), "python3 -m http.server");
         c.name = Some("API".into());

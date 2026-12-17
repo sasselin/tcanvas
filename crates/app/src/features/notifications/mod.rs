@@ -116,7 +116,7 @@ impl Notifications {
         if !world.window_focused {
             return;
         }
-        let Some(id) = world.focused.clone().or_else(|| world.replying_to.clone()) else { return };
+        let Some(id) = world.focused.clone().or_else(|| world.replying_to.clone().filter(|_| world.reply_typing)) else { return };
         if let Some(card) = world.card_mut(&id) {
             card.attention = false;
         }
@@ -162,7 +162,7 @@ impl Notifications {
 
     fn notify(&mut self, world: &mut World, id: &CardId, notice: &Notice) {
         let window_focused = world.window_focused;
-        let watching = window_focused && [&world.focused, &world.replying_to].contains(&&Some(id.clone()));
+        let watching = window_focused && (world.focused.as_ref() == Some(id) || world.reply_typing && world.replying_to.as_ref() == Some(id));
         let Some(card) = world.card_mut(id) else { return };
         // A move, a copy, text not sent: shown even to a user watching the card (the text may
         // have been sent from elsewhere), with no alert border and no Windows toast.
@@ -279,6 +279,7 @@ mod tests {
             agent_prompt_head: None,
             agent_turn_head: None,
             waiting_for: None,
+            message_to: None,
         }
     }
 

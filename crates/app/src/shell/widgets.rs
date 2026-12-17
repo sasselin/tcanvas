@@ -224,8 +224,17 @@ pub fn borrow_keyboard(ui: &Ui, field: &Response, events: &mut Vec<Event>) {
     if field.gained_focus() {
         events.push(Event::BorrowKeyboard);
     } else if field.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
-        events.push(Event::ReturnKeyboard);
+        if escape_pressed(ui) {
+            events.push(Event::ReturnKeyboard);
+        } else {
+            field.request_focus();
+        }
     }
+}
+
+/// Escape was pressed, not held down since before: its repeats leave nothing more.
+pub fn escape_pressed(ui: &Ui) -> bool {
+    ui.input(|i| i.events.iter().any(|ev| matches!(ev, egui::Event::Key { key: Key::Escape, pressed: true, repeat: false, .. })))
 }
 
 /// Something wrong with the app itself, said in the status bar.

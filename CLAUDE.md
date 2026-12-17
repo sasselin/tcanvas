@@ -44,7 +44,9 @@ Cargo workspace (`Cargo.toml`, edition 2024, resolver 3):
   the status loop trusts it only while one of those pids is in the foreground. Both `ready` and
   `asking` are `TermStatus::WaitingInput`; `SessionInfo::waiting_for` tells them apart. An Enter
   on a permission prompt usually means "Yes": when in doubt the mark is `asking`, and
-  `SendText { only_if_ready }` checks it again before the paste and before the Enter. Without
+  `SendText { only_if_ready }` checks it again before the paste and before the Enter, and refuses
+  several lines where they could be several Enters (`send.rs`, `takes_lines`: depends on the tmux
+  version). Without
   hooks, a known agent CLI quiet for 5 s counts as waiting (for what is unknown). The same hook keeps the last prompt
   and moves prompt/turn marks (with the checked-out commit) that a started task's status follows
   (`tasks/start.rs`, `Follow`). `install-hooks --tasks` is the separate, opt-in task integration
@@ -100,7 +102,7 @@ Cargo workspace (`Cargo.toml`, edition 2024, resolver 3):
   - `SendText`/`TextSendOutcome`: the only way to type into a terminal (quick messages, replies;
     the outcome's `only_if_ready` says which of the two it answers).
   - `World`: `card_worktrees` and `git_groups` (by worktrees), `card_tasks` and `task_lists` (by
-    tasks), `queue` and `replying_to` (by queue, read by jump, terminal_card and
+    tasks), `queue`, `replying_to` and `reply_typing` (by queue, read by jump, terminal_card and
     notifications), `review_unsupported` and
     `reviewed_worktrees` (by changes, read by the branch menu).
 
@@ -305,13 +307,19 @@ cargo build --release --target x86_64-pc-windows-gnu -p tcanvas   # Windows cros
   that finished, `rail::rings`). Rows and buttons get their id from what they are about, so a click
   acts on the row pressed even if the rows moved since.
 - A reply (`queue/reply.rs`) is offered only for `WaitingFor::Message`, always sent with
-  `only_if_ready`, and belongs to a card's id, never to a row. Its field borrows the keyboard
-  (`World::replying_to`): until the user leaves it, nothing gives the keyboard to a terminal (a
-  flight that lands, the drawer closing, a worktree's terminal opening), and whatever closes it
-  (Escape, the row leaving, a reply sent) leaves the keyboard to no terminal, so that what is typed
-  on goes nowhere. A second Escape gives it back; Ctrl+Shift+J and N take it where they go. Drafts
-  stay in memory, one per terminal, never on disk. Closing the window waits for a text on its way
-  (`App::logic`).
+  `only_if_ready`, and belongs to a card's id, never to a row, and to the very agent it was opened for
+  (`SessionInfo::message_to`, checked by the agent too; an older agent names none: no reply). Its field
+  borrows the keyboard. While it is open (`World::replying_to`), with the keyboard (`reply_typing`) or
+  not, only a click on a terminal or going to one (Ctrl+Shift+J, N, a row) gives a terminal the
+  keyboard: what the filter or the drawer borrowed comes back to the field. Whatever closes it
+  (Escape, the row leaving, a reply sent) leaves the keyboard to no terminal, so that what is typed on
+  goes nowhere; a second Escape gives it back. Drafts stay in memory, one per terminal, never on disk.
+- A key held down types nothing in a terminal that got the keyboard meanwhile (`App::route_input`),
+  and only a first press of Escape gives the keyboard back, never its repeats
+  (`widgets::escape_pressed`).
+- The agent's answers are handled, then overdue sends given up, in that order and even without a frame
+  (`App::settle`, called from `logic`: a minimized or covered window draws none). Closing the window
+  waits for a text on its way (`App::hold_close`), never longer than its time limit.
 - One status bar, 44 points high (`App::status_ui` sets the order, `drawer/status_bar.rs` `fit`
   shares the room). Nothing shows there about the app itself while all is well; a problem shows with
   its button, gathered with the others behind one button when the bar is narrow, never out of reach.

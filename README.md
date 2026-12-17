@@ -468,14 +468,19 @@ stays) or shows it again.
 **Reply** answers a coding agent without going to its terminal. It is offered when the agent reports,
 through its hooks, that its turn is over and it expects a message. A permission or a choice only leads
 to the terminal: `Enter` there would pick the first answer, usually "Yes". The field opens under the
-row and brings the terminal in view, so you can read it while you write; no terminal has the keyboard
-meanwhile, nor once the field closes.
+row and brings the terminal in view, so you can read it while you write. While it is open, only a click
+on a terminal (or going to one) gives a terminal the keyboard; once it closes, none has it.
 
 The agent's state is checked again just before the text is pasted, and just before `Enter`: if it
-asks something or quit meanwhile, nothing more is typed there and the app says so. A text that was not
+asks something or quit meanwhile, or if another agent is there (another pane, a new conversation),
+nothing more is typed there and the app says so. A text that was not
 sent stays in the field, with the reason. If it was typed in the terminal without its `Enter`, or if
 no answer came and it may have arrived, the field says that too, before you send anything again. Each
 terminal keeps its draft until it is closed or the app quits; drafts are not saved to disk.
+
+Several lines are sent only where they arrive as one message, which depends on tmux: up to 3.3 and
+from 3.7 it can tell. With tmux 3.4 to 3.6, write a reply on one line: one of several is refused, and
+kept.
 
 What the app knows is what the agent's hooks say. Only Claude Code and Qwen Code report the tasks they
 run in the background: with the others, look at the terminal before you answer.

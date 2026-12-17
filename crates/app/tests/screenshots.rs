@@ -306,6 +306,7 @@ fn waiting_since(h: &mut Harness<'_, App>, cards: &[(&str, u64)]) {
 /// The coding agent of a card ended its turn, started by `prompt`: the queue offers to answer it.
 fn expects_message(h: &mut Harness<'_, App>, id: &str, prompt: &str) {
     let mut info = h.state().world.card(id).and_then(|c| c.info.clone()).expect("a status");
+    info.message_to = Some("10 11 s".into());
     (info.status, info.waiting_for, info.last_prompt) = (TermStatus::WaitingInput, Some(protocol::WaitingFor::Message), Some(prompt.into()));
     h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Session(info))]);
     steps(h, 2);
@@ -366,6 +367,7 @@ fn add_card(h: &mut Harness<'_, App>, id: &str, t: Term<'_>) {
         agent_prompt_head: None,
         agent_turn_head: None,
         waiting_for: None,
+        message_to: None,
     };
     app.dispatch(vec![Event::Agent(AgentEvent::Session(info))]);
 }
@@ -1250,6 +1252,7 @@ fn api_claude(h: &mut Harness<'_, App>, lines: Vec<String>, status: TermStatus) 
         agent_prompt_head: None,
         agent_turn_head: None,
         waiting_for: None,
+        message_to: None,
     };
     app.dispatch(vec![Event::Agent(AgentEvent::Session(info))]);
 }

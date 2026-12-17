@@ -149,6 +149,9 @@ pub enum SendRefusal {
     Expired,
     /// Asked only for a coding agent that expects a message, and none does there.
     NotReady,
+    /// Several lines for a coding agent, which would not get them as one text (`known`), or tmux
+    /// cannot tell.
+    SeveralLines { known: bool },
     /// tmux refused it (its message).
     Failed(String),
 }
@@ -251,9 +254,12 @@ pub enum Event {
         text: String,
         enter: bool,
         only_if_ready: bool,
+        /// With `only_if_ready`: the very agent it is for (`SessionInfo::message_to`).
+        agent: Option<String>,
     },
     /// What became of a `SendText` to this card (`only_if_ready`: as it was asked, which tells a
-    /// reply from a quick message sent to the same card meanwhile).
+    /// reply from a quick message sent to the same card meanwhile). After a `NoAnswer`, a second one
+    /// comes if the agent answers late.
     TextSendOutcome {
         card: CardId,
         outcome: SendOutcome,
@@ -265,7 +271,7 @@ pub enum Event {
     /// Takes the keyboard away from the terminal that has it, until `ReturnKeyboard`.
     BorrowKeyboard,
     /// Gives the keyboard back to the terminal it was borrowed from, unless another one took it or
-    /// that one is out of sight, or a reply is being written.
+    /// that one is out of sight. To the field of the open reply, if there is one.
     ReturnKeyboard,
     /// Smoothly moves the camera to the card, then focuses it.
     FlyTo(CardId),

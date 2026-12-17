@@ -105,8 +105,13 @@ impl Texts {
             SendRefusal::Busy(mode) => (self.send_refused_busy)(mode),
             SendRefusal::Expired => self.send_refused_expired.into(),
             SendRefusal::NotReady => self.send_refused_not_ready.into(),
+            SendRefusal::SeveralLines { known } => self.several_lines(*known).into(),
             SendRefusal::Failed(detail) => (self.send_refused_failed)(detail),
         }
+    }
+
+    fn several_lines(&self, known: bool) -> &'static str {
+        if known { self.send_refused_lines } else { self.send_refused_lines_unknown }
     }
 
     pub fn problem(&self, p: &Problem) -> String {
@@ -135,6 +140,7 @@ impl Texts {
             Problem::PaneBusy { mode, .. } => (self.send_refused_busy)(mode),
             Problem::Expired => self.send_refused_expired.into(),
             Problem::NotReady => self.send_refused_not_ready.into(),
+            Problem::SeveralLines { known } => self.several_lines(*known).into(),
             Problem::BranchChanged { path, expected, found } => (self.branch_changed)(path, expected, found.as_deref().unwrap_or(self.detached_head)),
             Problem::InvalidBranchName { branch } => (self.invalid_branch_name)(branch),
             Problem::BranchExists { branch } => (self.branch_exists)(branch),
@@ -950,6 +956,9 @@ pub struct Texts {
     pub send_refused_busy: fn(&str) -> String,
     pub send_refused_expired: &'static str,
     pub send_refused_not_ready: &'static str,
+    /// Several lines for a coding agent: it would take each one as a message; tmux cannot tell.
+    pub send_refused_lines: &'static str,
+    pub send_refused_lines_unknown: &'static str,
     /// Text typed into a card but not submitted: card title, then why (`send_refused_*`).
     pub text_not_submitted: fn(&str, &str) -> String,
     pub notice_not_submitted: &'static str,
@@ -1935,6 +1944,8 @@ pub const EN: Texts = Texts {
     send_refused_busy: |m| format!("its pane shows a tmux screen ({m}): close it first."),
     send_refused_expired: "the agent could not get to it in time; it was not sent.",
     send_refused_not_ready: "no coding agent is waiting for a message there.",
+    send_refused_lines: "the program there would take each line as a message of its own: write it on one line.",
+    send_refused_lines_unknown: "tmux 3.4 to 3.6 cannot tell whether several lines would arrive as one message: write it on one line, or update tmux to 3.7.",
     text_not_submitted: |card, why| format!("Text typed into “{card}” but not submitted: {why}"),
     notice_not_submitted: "Text not submitted",
     copy_text: "Copy the text",
@@ -2910,6 +2921,8 @@ pub const FR: Texts = Texts {
     send_refused_busy: |m| format!("son volet affiche un écran tmux ({m}) : fermez-le d'abord."),
     send_refused_expired: "l'agent n'a pas pu le transmettre à temps ; il n'a pas été envoyé.",
     send_refused_not_ready: "aucun agent de code n'y attend de message.",
+    send_refused_lines: "le programme y prendrait chaque ligne pour un message à part : écrivez-le sur une seule ligne.",
+    send_refused_lines_unknown: "tmux 3.4 à 3.6 ne dit pas si plusieurs lignes arriveraient en un seul message : écrivez-le sur une seule ligne, ou passez à tmux 3.7.",
     text_not_submitted: |card, why| format!("Texte tapé dans « {card} » mais pas validé : {why}"),
     notice_not_submitted: "Texte non validé",
     copy_text: "Copier le texte",

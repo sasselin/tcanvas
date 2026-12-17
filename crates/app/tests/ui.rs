@@ -221,6 +221,7 @@ fn card_with_prompt(h: &mut Harness<'_, App>, prompt: &str) -> String {
         agent_prompt_head: None,
         agent_turn_head: None,
         waiting_for: None,
+        message_to: None,
     };
     h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Session(info))]);
     steps(h, 2);
@@ -274,6 +275,7 @@ fn the_header_shows_the_last_prompt_elided_with_the_full_text_on_hover() {
         agent_prompt_head: None,
         agent_turn_head: None,
         waiting_for: None,
+        message_to: None,
     };
     h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Session(info))]);
     steps(&mut h, 2);
@@ -418,6 +420,7 @@ fn agent_status_changes_raise_a_clickable_toast() {
         agent_prompt_head: None,
         agent_turn_head: None,
         waiting_for: None,
+        message_to: None,
     };
     h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Session(info(TermStatus::Running)))]);
     h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Session(info(TermStatus::WaitingInput)))]);
@@ -503,6 +506,7 @@ fn unknown_canvas_sessions_are_adopted() {
         agent_prompt_head: None,
         agent_turn_head: None,
         waiting_for: None,
+        message_to: None,
     };
     h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Session(info))]);
     steps(&mut h, 2);
@@ -1468,6 +1472,7 @@ fn set_status(h: &mut Harness<'_, App>, id: &str, status: TermStatus) {
         agent_prompt_head: None,
         agent_turn_head: None,
         waiting_for: None,
+        message_to: None,
     };
     h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Session(info))]);
 }
@@ -3405,6 +3410,7 @@ fn group_with_messages(h: &mut Harness<'_, App>, messages: &[(&str, &str, bool)]
             agent_prompt_head: None,
             agent_turn_head: None,
             waiting_for: None,
+            message_to: None,
         })),
     ]);
     steps(h, 2);
@@ -3504,16 +3510,16 @@ fn a_card_that_cannot_take_a_message_says_so_and_keeps_the_text() {
 
     // What tmux could not take is kept too, and a later success clears it.
     h.state_mut().world.card_mut(&id).unwrap().pty_dead = false;
-    h.state_mut().dispatch(vec![Event::SendText { card: id.clone(), text: "go".into(), enter: true, only_if_ready: false }]);
+    h.state_mut().dispatch(vec![Event::SendText { card: id.clone(), text: "go".into(), enter: true, only_if_ready: false, agent: None }]);
     text_sent(&mut h, 0, Some(protocol::Problem::SessionNotFound { session: format!("tc_{id}") }));
     assert_eq!(h.state().cards.unsent_text(&id), Some(("go", &SendRefusal::NoSession)));
     assert!(h.query_all_by_label("Texte non envoyé à « srv » : sa session tmux n'existe plus.").count() >= 1);
-    h.state_mut().dispatch(vec![Event::SendText { card: id.clone(), text: "go".into(), enter: true, only_if_ready: false }]);
+    h.state_mut().dispatch(vec![Event::SendText { card: id.clone(), text: "go".into(), enter: true, only_if_ready: false, agent: None }]);
     text_sent(&mut h, 1, None);
     assert_eq!(h.state().cards.unsent_text(&id), None, "stale once a text got through");
 
     // Pasted, but its Enter would have landed in a tmux screen: told, not offered again.
-    h.state_mut().dispatch(vec![Event::SendText { card: id.clone(), text: "go".into(), enter: true, only_if_ready: false }]);
+    h.state_mut().dispatch(vec![Event::SendText { card: id.clone(), text: "go".into(), enter: true, only_if_ready: false, agent: None }]);
     let busy = protocol::Problem::PaneBusy { session: format!("tc_{id}"), mode: "clock-mode".into() };
     h.state_mut().dispatch(vec![Event::Agent(AgentEvent::TextSent { id: 2, session: String::new(), problem: Some(busy), pasted: true })]);
     steps(&mut h, 3);
@@ -3526,7 +3532,7 @@ fn a_card_that_cannot_take_a_message_says_so_and_keeps_the_text() {
     h.state_mut().dispatch(vec![Event::NewCard { at: None, project: Some("p-api".into()), command: Some("claude".into()), setup: None, cwd: None }]);
     steps(&mut h, 45);
     let starting = h.state().world.members("p-api").last().unwrap().id.clone();
-    h.state_mut().dispatch(vec![Event::SendText { card: starting.clone(), text: "go".into(), enter: true, only_if_ready: false }]);
+    h.state_mut().dispatch(vec![Event::SendText { card: starting.clone(), text: "go".into(), enter: true, only_if_ready: false, agent: None }]);
     steps(&mut h, 2);
     assert_eq!(h.state().cards.unsent_text(&starting), Some(("go", &SendRefusal::Starting)));
     assert_eq!(texts_sent(&h).len(), 3, "the starting card got none");
@@ -3617,7 +3623,7 @@ fn quick_messages_in_english() {
     h.get_by_label("Cancel").click();
     steps(&mut h, 2);
     h.state_mut().world.card_mut(&id).unwrap().pty_dead = true;
-    h.state_mut().dispatch(vec![Event::SendText { card: id.clone(), text: "go on".into(), enter: true, only_if_ready: false }]);
+    h.state_mut().dispatch(vec![Event::SendText { card: id.clone(), text: "go on".into(), enter: true, only_if_ready: false, agent: None }]);
     steps(&mut h, 2);
     assert_eq!(h.query_all_by_label("Text not sent to “srv”: its session has ended.").count(), 2, "the strip and the toast");
     assert!(h.query_by_label("Copy the text").is_some());
@@ -4910,6 +4916,7 @@ fn orphan(session: &str) -> Event {
         agent_prompt_head: None,
         agent_turn_head: None,
         waiting_for: None,
+        message_to: None,
     }))
 }
 
@@ -6088,6 +6095,7 @@ fn session_info(session: &str, status: TermStatus, prompts: u64, turns: u64) -> 
         agent_prompt_head: (prompts > 0).then(|| "a".repeat(40)),
         agent_turn_head: (turns > 0).then(|| "b".repeat(40)),
         waiting_for: None,
+        message_to: None,
     }))
 }
 
@@ -7638,6 +7646,7 @@ fn the_merge_button_says_why_it_cannot_merge() {
         agent_prompt_head: None,
         agent_turn_head: None,
         waiting_for: None,
+        message_to: None,
     };
     h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Session(info.clone()))]);
     steps(&mut h, 3);
@@ -8446,7 +8455,10 @@ use protocol::{Problem, WaitingFor};
 
 /// A coding agent's state in a card: what it waits for (`Some`), or at work (`None`).
 fn agent_state(h: &mut Harness<'_, App>, id: &str, waiting_for: Option<WaitingFor>) {
-    agent_info(h, id, |i| (i.status, i.waiting_for) = (if waiting_for.is_some() { TermStatus::WaitingInput } else { TermStatus::Running }, waiting_for));
+    agent_info(h, id, |i| {
+        (i.status, i.waiting_for) = (if waiting_for.is_some() { TermStatus::WaitingInput } else { TermStatus::Running }, waiting_for);
+        i.message_to = (waiting_for == Some(WaitingFor::Message)).then(|| "10 11 s".into());
+    });
 }
 
 fn agent_info(h: &mut Harness<'_, App>, id: &str, change: impl FnOnce(&mut SessionInfo)) {
@@ -8777,6 +8789,246 @@ fn the_send_button_works_with_the_keyboard() {
     nothing_typed(&h, "the button");
 }
 
+/// The reply stays open without the keyboard, which another field borrowed or a click left to
+/// nobody: it comes back to the reply, never to the terminal that had it before.
+#[test]
+fn what_borrowed_the_keyboard_from_an_open_reply_gives_it_back_to_the_reply() {
+    type Leaving = (&'static str, fn(&mut Harness<'_, App>));
+    let filter = |h: &mut Harness<'_, App>| {
+        ctrl_shift(h, Key::F);
+        steps(h, 3);
+        h.key_press(Key::Escape);
+    };
+    let drawer = |h: &mut Harness<'_, App>| {
+        for _ in 0..2 {
+            ctrl_shift(h, Key::T);
+            steps(h, 3);
+        }
+    };
+    let drawer_button = |h: &mut Harness<'_, App>| {
+        ctrl_shift(h, Key::T);
+        steps(h, 3);
+        h.get_by_label("Fermer le panneau").click();
+    };
+    let nobody = |h: &mut Harness<'_, App>| {
+        let corner = h.state().viewport().left_top() + Vec2::new(20.0, 20.0);
+        click_at(h, corner);
+        h.key_press(Key::Escape);
+    };
+    let leavings: [Leaving; 4] = [("the filter", filter), ("the drawer", drawer), ("the drawer's button", drawer_button), ("a click on the canvas", nobody)];
+    for (what, leave) in leavings {
+        let dir = temp_dir("reply-borrowed");
+        let mut h = harness(&dir);
+        let (_, _, near) = reply_scene(&mut h);
+        h.state_mut().world.projects[0].cwd = Some("/home/me/shop".into());
+        h.state_mut().dispatch(vec![task_board("p-shop", vec![])]);
+        open_reply(&mut h, "shop");
+        type_text(&mut h, "draft");
+        steps(&mut h, 40);
+        leave(&mut h);
+        h.step();
+        type_text(&mut h, " rm x");
+        steps(&mut h, 2);
+        nothing_typed(&h, what);
+        assert_eq!((h.state().world.focused.as_deref(), draft(&h, &near).as_deref()), (None, Some("draft rm x")), "{what}");
+    }
+}
+
+/// Open without the keyboard, a reply still leaves it to nobody but the terminal one asks for.
+#[test]
+fn a_terminal_that_opens_by_itself_takes_nothing_from_a_reply_left_open() {
+    let dir = temp_dir("reply-left-open");
+    let mut h = harness(&dir);
+    reply_scene(&mut h);
+    open_reply(&mut h, "shop");
+    steps(&mut h, 40);
+    let corner = h.state().viewport().left_top() + Vec2::new(20.0, 20.0);
+    click_at(&mut h, corner);
+    assert!(!h.state().world.reply_typing && h.state().world.replying_to.is_some());
+    h.state_mut().dispatch(vec![Event::NewCard { at: None, project: Some("p-blog".into()), command: None, setup: None, cwd: None }]);
+    steps(&mut h, 45);
+    type_text(&mut h, "x");
+    assert_eq!(h.state().world.focused, None);
+    nothing_typed(&h, "by itself");
+    // Asked for with the mouse: it gets it.
+    h.get_by_label("Terminal").click();
+    steps(&mut h, 45);
+    assert_eq!(h.state().world.focused, h.state().world.cards.last().map(|c| c.id.clone()));
+}
+
+#[test]
+fn a_key_held_down_while_the_keyboard_moves_types_nothing_in_the_terminal() {
+    let dir = temp_dir("held-keys");
+    let mut h = harness(&dir);
+    let (shell, _, near) = reply_scene(&mut h);
+    let hold = |h: &mut Harness<'_, App>, key: Key| {
+        for _ in 0..6 {
+            h.key_down(key);
+            h.step();
+        }
+    };
+    // Escape closes the reply, and nothing more; another press gives the keyboard back.
+    open_reply(&mut h, "shop");
+    steps(&mut h, 40);
+    hold(&mut h, Key::Escape);
+    assert_eq!((h.state().queue.replies.open_card(), h.state().world.focused.as_deref()), (None, None));
+    h.key_up(Key::Escape);
+    hold(&mut h, Key::Escape);
+    assert_eq!(h.state().world.focused.as_deref(), Some(shell.as_str()));
+    h.key_up(Key::Escape);
+    nothing_typed(&h, "a reply");
+    // The same for the filter, a window, and the Enter that chooses a terminal.
+    ctrl_shift(&h, Key::F);
+    steps(&mut h, 3);
+    hold(&mut h, Key::Escape);
+    h.key_up(Key::Escape);
+    ctrl_shift(&h, Key::K);
+    steps(&mut h, 3);
+    hold(&mut h, Key::Escape);
+    h.key_up(Key::Escape);
+    steps(&mut h, 3);
+    assert!(!h.state().shortcuts_open());
+    nothing_typed(&h, "the filter, a window");
+    ctrl_shift(&h, Key::P);
+    steps(&mut h, 3);
+    type_text(&mut h, "writer shop");
+    for _ in 0..50 {
+        h.key_down(Key::Enter);
+        h.step();
+    }
+    assert_eq!(h.state().world.focused.as_deref(), Some(near.as_str()));
+    nothing_typed(&h, "the palette");
+    // Pressed there, a key repeats there.
+    h.key_up(Key::Enter);
+    h.key_down(Key::Enter);
+    h.step();
+    h.key_down(Key::Enter);
+    h.step();
+    assert_eq!(h.state().cards.written(&near), b"\r\r");
+}
+
+/// An Escape held since before the field had the keyboard does not take it away.
+#[test]
+fn an_escape_held_down_since_before_leaves_the_field_alone() {
+    let dir = temp_dir("held-escape-field");
+    let mut h = harness(&dir);
+    reply_scene(&mut h);
+    h.key_down(Key::Escape);
+    h.step();
+    open_reply(&mut h, "shop");
+    h.key_down(Key::Escape);
+    h.step();
+    type_text(&mut h, "a");
+    assert_eq!(reply_field(&h).as_deref(), Some("a"));
+    ctrl_shift(&h, Key::F);
+    steps(&mut h, 3);
+    h.key_down(Key::Escape);
+    h.step();
+    type_text(&mut h, "b");
+    assert_eq!((h.state().filters.text.as_str(), reply_field(&h).as_deref()), ("b", Some("a")));
+}
+
+/// Another agent in the same terminal (another pane, another conversation): not the one the reply
+/// was written for.
+#[test]
+fn a_reply_is_for_the_agent_it_was_opened_for() {
+    let dir = temp_dir("reply-other-agent");
+    let mut h = harness(&dir);
+    let (_, _, near) = reply_scene(&mut h);
+    open_reply(&mut h, "shop");
+    type_text(&mut h, "yes");
+    // In the very frame of the Enter: refused, whatever the frame's order.
+    agent_info(&mut h, &near, |i| i.message_to = Some("12 13 t".into()));
+    h.key_press(Key::Enter);
+    steps(&mut h, 3);
+    assert_eq!((reply_field(&h), draft(&h, &near).as_deref(), replies_sent(&h).len()), (None, Some("yes"), 0));
+    let sent = Event::SendText { card: near.clone(), text: "yes".into(), enter: true, only_if_ready: true, agent: Some("10 11 s".into()) };
+    h.state_mut().dispatch(vec![sent]);
+    assert!(replies_sent(&h).is_empty());
+    // Opened for that one, the reply names it.
+    steps(&mut h, 30);
+    open_reply(&mut h, "shop");
+    h.key_press(Key::Enter);
+    steps(&mut h, 2);
+    let named = h.state().agent_sent().iter().any(|c| matches!(c, protocol::AgentCmd::SendText { agent: Some(a), .. } if a == "12 13 t"));
+    assert!(named);
+    // An older tcanvas-agent names none, and would not check: no reply.
+    answer(&mut h, 0, None, false);
+    agent_info(&mut h, &near, |i| i.message_to = None);
+    steps(&mut h, 3);
+    assert!(h.query_by_label(&reply_button("shop")).is_none());
+}
+
+#[test]
+fn an_interrupted_composition_does_not_block_enter() {
+    let dir = temp_dir("reply-composition-cut");
+    let mut h = harness(&dir);
+    let (_, _, near) = reply_scene(&mut h);
+    open_reply(&mut h, "shop");
+    steps(&mut h, 40);
+    type_text(&mut h, "go");
+    h.event(egui::Event::Ime(egui::ImeEvent::Preedit { text: "^".into(), active_range_chars: None }));
+    h.step();
+    let body = screen_of(&h, h.state().world.card(&near).unwrap().rect).center();
+    click_at(&mut h, body);
+    h.get_by_label("Votre réponse à writer, shop").click();
+    steps(&mut h, 3);
+    h.key_press(Key::Enter);
+    steps(&mut h, 3);
+    assert_eq!(replies_sent(&h).len(), 1);
+}
+
+/// The agent answers after the app gave up: what is said is put right.
+#[test]
+fn a_late_answer_corrects_what_was_said() {
+    let overdue = |h: &mut Harness<'_, App>| {
+        h.state_mut().cards.overdue_sends();
+        steps(h, 3);
+        assert!(h.query_by_label_contains("Sans confirmation : l'agent n'a pas répondu à temps").is_some());
+    };
+    let dir = temp_dir("reply-late");
+    let mut h = harness(&dir);
+    let (_, _, near) = reply_scene(&mut h);
+    send_reply(&mut h, "go on");
+    overdue(&mut h);
+    answer(&mut h, 0, None, false);
+    assert_eq!((draft(&h, &near), reply_field(&h), h.state().cards.unsent_text(&near)), (None, None, None));
+    // Written over meanwhile: what is there now stays.
+    steps(&mut h, 30);
+    send_reply(&mut h, "go on");
+    overdue(&mut h);
+    type_text(&mut h, "!");
+    answer(&mut h, 1, None, false);
+    assert_eq!(draft(&h, &near).as_deref(), Some("go on!"));
+    assert!(h.query_by_label_contains("Sans confirmation").is_none() && h.query_by_label("Envoyer").is_some());
+    // Sent again: the answer to the first try is not the second one's.
+    h.key_press(Key::Enter);
+    steps(&mut h, 2);
+    overdue(&mut h);
+    h.key_press(Key::Enter);
+    steps(&mut h, 2);
+    answer(&mut h, 2, Some(Problem::NotReady), false);
+    assert!(h.query_by_label("Envoi…").is_some());
+    answer(&mut h, 3, None, false);
+    assert_eq!(draft(&h, &near), None);
+}
+
+#[test]
+fn several_lines_refused_say_what_to_do() {
+    let dir = temp_dir("reply-lines");
+    let mut h = harness(&dir);
+    reply_scene(&mut h);
+    send_reply(&mut h, "one\ntwo");
+    answer(&mut h, 0, Some(Problem::SeveralLines { known: true }), false);
+    assert!(h.query_by_label("Non envoyé : le programme y prendrait chaque ligne pour un message à part : écrivez-le sur une seule ligne.").is_some());
+    h.key_press(Key::Enter);
+    steps(&mut h, 2);
+    answer(&mut h, 1, Some(Problem::SeveralLines { known: false }), false);
+    assert!(h.query_by_label_contains("Non envoyé : tmux 3.4 à 3.6 ne dit pas").is_some());
+    i18n::set(Lang::En);
+    assert_eq!(i18n::t().problem(&Problem::SeveralLines { known: true }), "the program there would take each line as a message of its own: write it on one line.");
+}
+
 #[test]
 fn escape_closes_a_reply_then_gives_the_keyboard_back() {
     let dir = temp_dir("reply-escape");
@@ -8962,7 +9214,7 @@ fn a_reply_sent_clears_its_draft_and_closes_its_field() {
     send_reply(&mut h, "go on");
     let toasts = h.state().pending_toasts();
     // A quick message sent to it meanwhile has its own outcome.
-    h.state_mut().dispatch(vec![Event::SendText { card: near.clone(), text: "note".into(), enter: false, only_if_ready: false }]);
+    h.state_mut().dispatch(vec![Event::SendText { card: near.clone(), text: "note".into(), enter: false, only_if_ready: false, agent: None }]);
     answer(&mut h, 1, None, false);
     assert_eq!((draft(&h, &near).as_deref(), reply_field(&h).as_deref()), (Some("go on"), Some("go on")));
     answer(&mut h, 0, None, false);
@@ -9164,6 +9416,42 @@ fn closing_the_app_waits_for_a_reply_on_its_way() {
     h.state_mut().dispatch(vec![Event::Agent(AgentEvent::TextSent { id: 1, session: String::new(), problem: None, pasted: false })]);
     h.step();
     assert!(commands(&h).contains(&egui::ViewportCommand::Close));
+}
+
+/// The Enter and the close button in one frame.
+#[test]
+fn closing_in_the_frame_of_the_enter_waits_too() {
+    let dir = temp_dir("reply-close-enter");
+    let mut h = harness(&dir);
+    reply_scene(&mut h);
+    open_reply(&mut h, "shop");
+    type_text(&mut h, "go");
+    h.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+    one_frame(&mut h, vec![enter(true)]);
+    assert_eq!(replies_sent(&h).len(), 1);
+    assert!(h.output().viewport_output[&egui::ViewportId::ROOT].commands.contains(&egui::ViewportCommand::CancelClose));
+}
+
+/// The window covered or minimized: no frame is drawn, only `logic` runs. A send still ends, and the
+/// window can be closed.
+#[test]
+fn a_covered_window_can_be_closed_once_the_send_is_over() {
+    use eframe::App as _;
+    let dir = temp_dir("reply-covered");
+    let mut h = harness(&dir);
+    reply_scene(&mut h);
+    send_reply(&mut h, "go");
+    let ctx = h.ctx.clone();
+    let logic = |h: &mut Harness<'_, App>| {
+        let mut input = egui::RawInput::default();
+        input.viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+        let out = ctx.run_logic(&input, |ctx| h.state_mut().logic(ctx, &mut eframe::Frame::_new_kittest()));
+        out.viewport_commands.get(&egui::ViewportId::ROOT).cloned().unwrap_or_default()
+    };
+    assert!(logic(&mut h).contains(&egui::ViewportCommand::CancelClose), "on its way");
+    h.state_mut().cards.overdue_sends();
+    assert!(!logic(&mut h).contains(&egui::ViewportCommand::CancelClose), "over");
+    assert!(!h.state().cards.sending());
 }
 
 #[test]
