@@ -189,8 +189,6 @@ pub struct Tasks {
     undo: Vec<Undo>,
     /// The last refusal of a change from the panel, translated.
     error: Option<(ProjectId, String)>,
-    /// In the "All" view: the group of the last focused terminal.
-    shown: Option<ProjectId>,
     /// The task shown to the user (`Event::ShowTask`): highlighted in the panel, Enter opens it.
     selected: Option<(ProjectId, String)>,
     /// Scroll the panel to it at the next frame.
@@ -274,10 +272,9 @@ impl Tasks {
         &self.quick
     }
 
-    /// The group the panel is about: the open one, else (in the "All" view) that of the last
-    /// focused terminal.
+    /// The group the panel is about: the open one.
     pub fn panel_project<'a>(&self, world: &'a World) -> Option<&'a Project> {
-        world.space.as_deref().or(self.shown.as_deref()).and_then(|id| world.project(id))
+        world.open_group()
     }
 
     fn tasks_of(&self, key: &str) -> &[Task] {
@@ -505,11 +502,6 @@ impl Tasks {
                 self.focus_quick = world.tasks_open;
                 world.touch();
             }
-            Event::FocusCard(id) => {
-                if let Some(p) = world.card(id).and_then(|c| c.project.clone()) {
-                    self.shown = Some(p);
-                }
-            }
             Event::Agent(AgentEvent::Tasks(board)) => {
                 if world.project(&board.key).is_some_and(|p| p.cwd.is_some()) {
                     if let Some(list) = &board.list {
@@ -574,7 +566,6 @@ impl Tasks {
                     world.tasks_open = true;
                     world.touch();
                 }
-                self.shown = Some(project.clone());
                 (self.selected, self.reveal) = (Some((project.clone(), task.clone())), true);
                 // The panel takes the keyboard (Enter opens the task), not the focused terminal.
                 out.push(Event::Unfocus);
@@ -1447,7 +1438,6 @@ mod tests {
         let mut out = vec![];
         tasks.handle(&Event::ShowTask { project: "blog".into(), task: "a".into() }, &mut w, &mut out);
         assert!(w.tasks_open);
-        assert_eq!(tasks.shown.as_deref(), Some("blog"));
         assert_eq!(tasks.selected, Some(("blog".into(), "a".into())));
         assert!(tasks.reveal && tasks.editor().is_none(), "revealed, not opened");
         assert!(matches!(out.as_slice(), [Event::Unfocus]), "the panel takes the keyboard");

@@ -1,17 +1,17 @@
-//! Projects (groups): named frames on the canvas. A card explicitly belongs to a group
-//! (`Card::project`) and the frame fits its members. A group can be linked to a folder.
+//! Projects (groups): a card explicitly belongs to a group (`Card::project`), and the open group
+//! is the whole canvas. A group can be linked to a folder.
 
 use egui::text::CCursor;
 use egui::text_selection::CCursorRange;
-use egui::{Align2, CornerRadius, FontId, Id, Key, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind, TextEdit, Ui, Vec2, pos2, vec2};
+use egui::{Align2, CornerRadius, FontId, Id, Key, Rect, Sense, Stroke, StrokeKind, TextEdit, Ui, Vec2, pos2, vec2};
 
 mod folder_picker;
 
 use crate::shell::event::{Event, Notice};
 use crate::shell::i18n::t;
-use crate::shell::theme::{self, HEADER_H, LINKED_ROW_GAP, LINKED_ROW_H, PINNED_MARGIN};
+use crate::shell::theme::{self, HEADER_H, PINNED_MARGIN};
 use crate::shell::widgets::confirm;
-use crate::shell::world::{Body, CardId, CommandTemplate, EMPTY_PROJECT, PROJECT_COLORS, Project, ProjectId, QuickMessage, World, new_id};
+use crate::shell::world::{CardId, CommandTemplate, PROJECT_COLORS, Project, ProjectId, QuickMessage, World};
 use folder_picker::{Choice, FolderPicker};
 
 /// Width of the × button at the end of the label.
@@ -257,8 +257,13 @@ fn rows_dialog<R: Row>(ctx: &egui::Context, editor: &mut RowEditor<R>, group: &s
                 if ui.button(t().save).clicked() {
                     result = Some(true);
                 }
+                // Like Escape: unsaved changes are never thrown away without asking.
                 if ui.button(t().cancel).clicked() {
-                    result = Some(false);
+                    if clean_rows(&editor.rows) != editor.saved {
+                        editor.confirm_discard = true;
+                    } else {
+                        result = Some(false);
+                    }
                 }
             });
         }
@@ -285,7 +290,7 @@ pub fn menu_name(name: &str) -> String {
     format!("{}…", name.chars().take(MENU_NAME_CHARS - 1).collect::<String>())
 }
 
-/// Rename in progress, directly in the frame's label.
+/// Rename in progress, directly in the group's label.
 struct Editing {
     id: ProjectId,
     text: String,
@@ -300,18 +305,10 @@ pub struct Projects {
     editing: Option<Editing>,
     /// Group close requested, awaiting confirmation.
     confirm_close: Option<ProjectId>,
-    /// Alt + drag in progress from this group's label: pulling a wire to another group.
-    wire_from: Option<ProjectId>,
     /// Command templates being edited.
     templates: Option<RowEditor<CommandTemplate>>,
     /// Quick messages being edited.
     messages: Option<RowEditor<QuickMessage>>,
-}
-
-/// Group (other than `from`) whose frame or label is under `at` (world units): the end of a
-/// wire pulled from `from`. `label_h` is the label height in world units.
-pub fn link_target(world: &World, from: &str, at: Pos2, label_h: f32) -> Option<ProjectId> {
-    world.projects.iter().filter(|p| p.id != from && world.shows_project(p)).find(|p| Rect::from_min_max(p.rect.min - vec2(0.0, label_h), p.rect.max).contains(at)).map(|p| p.id.clone())
 }
 
 /// Member terminals of the group.
@@ -339,8 +336,7 @@ pub fn close_message(world: &World, id: &str) -> (String, String) {
     (title, body)
 }
 
-/// Where to place a card joining a group via the menu: right of its members, or in the center
-/// of the frame if it is empty.
+/// Where to place a card joining a group: right of its members, or in the center if it is empty.
 pub fn arrival_spot(world: &World, project: &str, card: &str) -> Option<Rect> {
     let p = world.project(project)?;
     let size = world.card(card)?.rect.size();
@@ -349,7 +345,7 @@ pub fn arrival_spot(world: &World, project: &str, card: &str) -> Option<Rect> {
         Some(r) => pos2(r.max.x + 40.0 + size.x / 2.0, r.min.y + size.y / 2.0),
         None => p.rect.center(),
     };
-    Some(world.free_spot(near, size))
+    Some(world.free_spot(project, near, size))
 }
 
 /// Linked-folder label, shortened from the left to keep the end of the path.
@@ -385,22 +381,36 @@ pub fn shortcuts(world: &World, id: &str) -> Vec<String> {
     out
 }
 
-/// Center of a new frame placed to the right of all existing content.
-fn free_area(world: &World) -> Pos2 {
-    let all = world.cards.iter().map(|c| c.rect).chain(world.projects.iter().map(|p| p.rect)).reduce(|a, b| a.union(b));
-    match all {
-        Some(r) => pos2(r.max.x + 400.0 + EMPTY_PROJECT.x / 2.0, r.min.y + EMPTY_PROJECT.y / 2.0),
-        None => world.camera.center,
+/// Without any project: the way to create one, in the middle of the canvas.
+fn no_project_ui(ui: &Ui, vp: Rect, events: &mut Vec<Event>) {
+    let rect = Rect::from_center_size(vp.center(), vec2(260.0, 44.0));
+    let resp = ui.interact(rect, Id::unique("create-project"), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t().create_project));
+    let painter = ui.painter_at(vp);
+    painter.rect_filled(rect, CornerRadius::same(8), theme::FOCUS.gamma_multiply(if resp.hovered() { 0.6 } else { 0.35 }));
+    painter.text(rect.center(), Align2::CENTER_CENTER, t().create_project, FontId::proportional(16.0), theme::TEXT);
+    painter.text(rect.center_bottom() + vec2(0.0, 16.0), Align2::CENTER_TOP, t().empty_canvas, FontId::proportional(14.0), theme::TEXT_DIM);
+    if resp.clicked() {
+        events.push(Event::NewProject);
     }
 }
 
-/// Moves a frame and all its members.
-pub fn move_project(world: &mut World, id: &str, delta: Vec2) {
-    for card in world.cards.iter_mut().filter(|c| c.project.as_deref() == Some(id)) {
-        card.rect = card.rect.translate(delta);
-    }
-    if let Some(p) = world.projects.iter_mut().find(|p| p.id == id) {
-        p.rect = p.rect.translate(delta);
+/// Moves a terminal to another group, next to its members.
+fn assign(world: &mut World, card: &str, project: &str, out: &mut Vec<Event>) {
+    let Some(c) = world.card(card).filter(|c| c.project.as_deref() != Some(project)) else { return };
+    let was_visible = world.shows_card(c);
+    let (Some(spot), Some(name)) = (arrival_spot(world, project, card), world.project(project).map(|p| p.name.clone())) else { return };
+    let c = world.card_mut(card).expect("card exists");
+    c.project = Some(project.to_string());
+    c.rect = spot;
+    out.push(Event::SettleCard(card.to_string()));
+    if was_visible {
+        // The terminal leaves the open space: no more typing in it, and say where it went (click
+        // on the toast: go there).
+        if world.focused.as_deref() == Some(card) {
+            world.focused = None;
+        }
+        out.push(Event::Notify(card.to_string(), Notice::Moved(name)));
     }
     world.touch();
 }
@@ -453,57 +463,35 @@ impl Projects {
         self.editing = Some(Editing { id: p.id.clone(), text: p.name.clone(), fresh: true });
     }
 
-    /// Frames (below the cards) and their labels. With the free grid, the open group has no
-    /// frame and its label is a bar pinned at the top left of the canvas, above the cards.
-    pub fn ui(&mut self, ui: &mut Ui, world: &mut World, vp: Rect, events: &mut Vec<Event>) {
-        if world.free_grid_active() {
-            let Some(i) = world.projects.iter().position(|p| world.space.as_ref() == Some(&p.id)) else { return };
-            let id = Id::unique(("pinned-group", &world.projects[i].id));
-            // Above the cards (canvas layer), below menus and the palette.
-            egui::Area::new(id).order(egui::Order::Middle).fixed_pos(vp.min).show(ui.ctx(), |ui| {
-                ui.set_clip_rect(vp);
-                let bar = self.label(ui, world, i, vp.min + Vec2::splat(PINNED_MARGIN), vp, vp, true, events);
-                // The area must cover the bar for the pointer to reach it (no widget added).
-                ui.expand_to_include_rect(bar);
-            });
+    /// The open group is the whole canvas: no frame, its label is a bar pinned at the top left,
+    /// above the cards. Without any group, a button to create one.
+    pub fn ui(&mut self, ui: &mut Ui, world: &World, vp: Rect, events: &mut Vec<Event>) {
+        let Some(p) = world.open_group() else {
+            if world.projects.is_empty() {
+                no_project_ui(ui, vp, events);
+            }
             return;
-        }
-        let painter = ui.painter_at(vp);
-        let cam = world.camera;
-        for i in 0..world.projects.len() {
-            let p = &world.projects[i];
-            if !world.shows_project(p) {
-                continue;
-            }
-            let id = p.id.clone();
-            let color = theme::rgb(p.color);
-            let screen = cam.rect_to_screen(p.rect, vp);
-            if !vp.intersects(screen.expand(HEADER_H + LINKED_ROW_H + LINKED_ROW_GAP)) {
-                continue;
-            }
-            painter.rect_filled(screen, CornerRadius::same(10), color.gamma_multiply(0.07));
-            painter.rect_stroke(screen, CornerRadius::same(10), Stroke::new(1.5, color.gamma_multiply(0.6)), StrokeKind::Inside);
-            self.drag_feedback(ui, world, &id, screen, color);
-            // Open group with links: its label rises to leave room for the row of linked
-            // groups (see the `wires` slice) between the label and the frame.
-            let lift = if world.space.as_ref() == Some(&id) && !world.linked_groups(&id).is_empty() { LINKED_ROW_H + LINKED_ROW_GAP } else { 0.0 };
-            self.label(ui, world, i, pos2(screen.min.x, screen.min.y - HEADER_H - 4.0 - lift), screen, vp, false, events);
-        }
-        self.wire_drag(ui, world, vp, events);
+        };
+        let id = Id::unique(("pinned-group", &p.id));
+        // Above the cards (canvas layer), below menus and the palette.
+        egui::Area::new(id).order(egui::Order::Middle).fixed_pos(vp.min).show(ui.ctx(), |ui| {
+            ui.set_clip_rect(vp);
+            let bar = self.label(ui, world, p, vp, events);
+            // The area must cover the bar for the pointer to reach it (no widget added).
+            ui.expand_to_include_rect(bar);
+        });
     }
 
-    /// A group's label (name, folder, new terminal, changes, ×) from `header_min`, and the
-    /// empty-group button in the middle of `body`, clipped to `clip`. `pinned`: fixed bar of the
-    /// free grid. Returns the screen area covered by the label.
-    #[allow(clippy::too_many_arguments)]
-    fn label(&mut self, ui: &mut Ui, world: &mut World, i: usize, header_min: Pos2, body: Rect, clip: Rect, pinned: bool, events: &mut Vec<Event>) -> Rect {
-        let painter = ui.painter_at(clip);
-        let p = &world.projects[i];
+    /// The group's bar (name, folder, new terminal, changes, ×), and the empty-group button in
+    /// the middle of the canvas `vp`. Returns the screen area covered by the bar.
+    fn label(&mut self, ui: &mut Ui, world: &World, p: &Project, vp: Rect, events: &mut Vec<Event>) -> Rect {
+        let painter = ui.painter_at(vp);
+        let header_min = vp.min + Vec2::splat(PINNED_MARGIN);
         let id = p.id.clone();
         let color = theme::rgb(p.color);
 
         // The number recalls the Ctrl+Shift+<n> shortcut.
-        let number = if i < 9 { format!("{}  ", i + 1) } else { String::new() };
+        let number = world.projects.iter().take(9).position(|q| q.id == id).map(|i| format!("{}  ", i + 1)).unwrap_or_default();
         let label = format!("{number}{}", p.name);
         let folder = folder_label(p.cwd.as_deref());
         let font = FontId::proportional(14.0);
@@ -581,14 +569,14 @@ impl Projects {
             painter.rect_filled(delta_rect, CornerRadius::same(6), bg);
             painter.text(delta_rect.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, delta_label, folder_font.clone(), if n > 0 { theme::TEXT } else { theme::TEXT_DIM });
             if delta_r.clicked() {
-                events.push(Event::ShowChanges(id.clone()));
+                events.push(Event::ShowChanges);
             }
             bar = bar.union(delta_rect);
         }
 
-        // Empty group: the obvious action, in the middle of the frame.
-        if world.members(&id).next().is_none() && body.width() > 220.0 && body.height() > 80.0 {
-            let empty_rect = Rect::from_center_size(body.center(), vec2(220.0, 44.0));
+        // Empty group: the obvious action, in the middle of the canvas.
+        if world.members(&id).next().is_none() && vp.width() > 220.0 && vp.height() > 80.0 {
+            let empty_rect = Rect::from_center_size(vp.center(), vec2(220.0, 44.0));
             let empty_r = ui.interact(empty_rect, eid.with("empty-add"), Sense::click());
             empty_r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t().open_a_terminal));
             painter.rect_filled(empty_rect, CornerRadius::same(8), if empty_r.hovered() { color.gamma_multiply(0.6) } else { color.gamma_multiply(0.35) });
@@ -598,11 +586,11 @@ impl Projects {
             }
         }
 
-        let head = ui.interact(header, eid.with("head"), Sense::click_and_drag()).on_hover_text(t().group_header_hint);
+        let head = ui.interact(header, eid.with("head"), Sense::click()).on_hover_text(t().group_header_hint);
         // × button at the end of the label, registered after: it wins the click.
         let close_rect = Rect::from_min_size(pos2(header.max.x - CLOSE_W, header.min.y), vec2(CLOSE_W, HEADER_H));
         let close = ui.interact(close_rect, eid.with("close"), Sense::click()).on_hover_text(t().close_group_hint);
-        let a11y = (t().close_group_a11y)(&world.projects[i].name);
+        let a11y = (t().close_group_a11y)(&p.name);
         close.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &a11y));
         let hot = close.hovered();
         if hot {
@@ -615,69 +603,15 @@ impl Projects {
         if close.clicked() {
             events.push(Event::RequestCloseProject(id.clone()));
         }
-        // Pinned bar (free grid): the group is the whole canvas, there is nothing to move it
-        // against nor to link it to.
-        if !pinned && head.drag_started_by(PointerButton::Primary) && ui.input(|inp| inp.modifiers.alt) {
-            self.wire_from = Some(id.clone());
-        }
-        if !pinned && head.dragged_by(PointerButton::Primary) && self.wire_from.as_deref() != Some(id.as_str()) {
-            move_project(world, &id, head.drag_delta() / world.camera.zoom);
-        }
         if head.double_clicked() {
-            self.start_rename(&world.projects[i]);
+            self.start_rename(p);
         }
         let mut pick = false;
-        let git = world.git_groups.contains(&id);
-        head.context_menu(|ui| pick = self.menu(ui, &world.projects[i], git, events));
+        head.context_menu(|ui| pick = self.menu(ui, p, git, events));
         if pick {
             self.open_picker(world, &id, events);
         }
         bar
-    }
-
-    /// Alt + drag from a label: a line follows the pointer; released over another group, it
-    /// links the two.
-    fn wire_drag(&mut self, ui: &Ui, world: &World, vp: Rect, events: &mut Vec<Event>) {
-        let Some(from) = self.wire_from.clone() else { return };
-        let Some(p) = world.project(&from) else {
-            self.wire_from = None;
-            return;
-        };
-        let cam = world.camera;
-        let Some(pointer) = ui.input(|i| i.pointer.interact_pos()) else { return };
-        let label_h = (HEADER_H + 4.0) / cam.zoom;
-        let target = link_target(world, &from, cam.to_world(pointer, vp), label_h);
-        let painter = ui.painter_at(vp);
-        if let Some(t) = target.as_deref().and_then(|t| world.project(t)) {
-            painter.rect_stroke(cam.rect_to_screen(t.rect, vp), CornerRadius::same(10), Stroke::new(3.0, theme::FOCUS), StrokeKind::Outside);
-        }
-        let start = cam.rect_to_screen(p.rect, vp).center_top() - vec2(0.0, HEADER_H / 2.0 + 4.0);
-        painter.line_segment([start, pointer], Stroke::new(2.5, theme::FOCUS));
-        if ui.input(|i| i.pointer.any_released()) {
-            self.wire_from = None;
-            if let Some(target) = target {
-                events.push(Event::AddWire(from, target));
-            }
-        }
-    }
-
-    /// While a terminal is dragged: the frame it will land in lights up; leaving the open
-    /// group is signaled (red dashes), since the terminal will then leave this space.
-    fn drag_feedback(&self, ui: &Ui, world: &World, id: &str, screen: Rect, color: egui::Color32) {
-        let Some(card) = world.dragging.as_deref().and_then(|c| world.card(c)) else { return };
-        let target = world.drop_target(card.rect.center());
-        let painter = ui.painter();
-        let joining = target.as_deref() == Some(id) && card.project.as_deref() != Some(id);
-        let leaving = target.is_none() && card.project.as_deref() == Some(id);
-        if joining {
-            painter.rect_filled(screen, CornerRadius::same(10), color.gamma_multiply(0.12));
-            painter.rect_stroke(screen, CornerRadius::same(10), Stroke::new(3.0, color), StrokeKind::Inside);
-        } else if leaving {
-            let red = egui::Color32::from_rgb(220, 80, 80);
-            let pts = [screen.left_top(), screen.right_top(), screen.right_bottom(), screen.left_bottom(), screen.left_top()];
-            painter.extend(egui::Shape::dashed_line(&pts, Stroke::new(2.0, red), 10.0, 6.0));
-            painter.text(screen.center_top() + vec2(0.0, 16.0), Align2::CENTER_TOP, t().drop_to_leave_group, FontId::proportional(14.0), red);
-        }
     }
 
     /// Input field over the label. Enter or click elsewhere: confirm; Escape: cancel.
@@ -752,10 +686,6 @@ impl Projects {
             events.push(Event::RequestCloseProject(p.id.clone()));
             ui.close();
         }
-        if ui.button(t().remove_frame).clicked() {
-            events.push(Event::RemoveProject(p.id.clone()));
-            ui.close();
-        }
         pick
     }
 
@@ -820,73 +750,14 @@ impl Projects {
         }
     }
 
-    fn assign(&mut self, world: &mut World, card: &str, project: Option<ProjectId>, relocate: bool, out: &mut Vec<Event>) {
-        let Some(c) = world.card(card) else { return };
-        if c.project == project {
-            return;
-        }
-        let was_visible = world.shows_card(c);
-        let spot = match (&project, relocate) {
-            (Some(p), true) => arrival_spot(world, p, card),
-            // Moved out of the group via the menu: placed away from the frame it leaves.
-            (None, true) => {
-                c.project.as_deref().and_then(|p| world.project(p)).map(|p| world.free_spot(pos2(p.rect.max.x + 80.0 + c.rect.width() / 2.0, p.rect.min.y + c.rect.height() / 2.0), c.rect.size()))
-            }
-            _ => None,
-        };
-        let name = project.as_deref().and_then(|p| world.project(p)).map(|p| p.name.clone());
-        let c = world.card_mut(card).expect("card exists");
-        c.project = project;
-        if let Some(r) = spot {
-            c.rect = r;
-        }
-        let hidden_now = !world.shows_card(world.card(card).expect("card exists"));
-        if relocate {
-            out.push(Event::SettleCard(card.to_string()));
-        }
-        if was_visible && hidden_now {
-            // The terminal leaves the open space: say where it went (click on the toast: go there).
-            out.push(Event::Notify(card.to_string(), Notice::Moved(name)));
-        }
-        world.touch();
-    }
-
     pub fn handle(&mut self, ev: &Event, world: &mut World, out: &mut Vec<Event>) {
         match ev {
-            Event::NewProject { at } => {
-                // From a project space, the new project is a separate space: place it
-                // away from everything, then open it.
-                let in_space = world.space.is_some();
-                let center = match at {
-                    Some(at) => *at,
-                    None if in_space => free_area(world),
-                    None => world.camera.center,
-                };
-                let n = world.projects.len();
-                let p = Project {
-                    id: new_id(),
-                    name: (t().default_project_name)(n + 1),
-                    color: PROJECT_COLORS[n % PROJECT_COLORS.len()],
-                    rect: Rect::from_center_size(center, EMPTY_PROJECT),
-                    cwd: None,
-                    templates: Vec::new(),
-                    messages: Vec::new(),
-                    worktree_location: None,
-                    task_settings: Default::default(),
-                };
-                self.start_rename(&p);
-                let id = p.id.clone();
-                world.projects.push(p);
-                // Never on top of a group or a terminal: at the nearest free spot.
-                world.place_clear(&Body::Group(id.clone()));
-                world.touch();
-                if in_space {
-                    out.push(Event::EnterSpace(Some(id.clone())));
+            Event::NewProject => {
+                let id = world.new_project((t().default_project_name)(world.projects.len() + 1));
+                if let Some(p) = world.project(&id) {
+                    self.start_rename(p);
                 }
-                // Renaming happens on the label: it must be on screen.
-                if let Some(r) = world.body_rect(&Body::Group(id)) {
-                    out.push(Event::RevealRect(r));
-                }
+                out.push(Event::EnterSpace(id));
             }
             Event::RenameProject(id, name) => {
                 if let Some(p) = world.projects.iter_mut().find(|p| &p.id == id)
@@ -962,17 +833,9 @@ impl Projects {
                     p.on_listing(listing);
                 }
             }
-            // In a group: its neighbors move aside (then the refitted frame pushes the other
-            // groups). Outside a group: it moves away from groups itself, and pushes free terminals.
-            Event::SettleCard(id) => match world.card(id).map(|c| c.project.is_some()) {
-                Some(true) => {
-                    world.settle(id);
-                }
-                Some(false) => {
-                    world.separate(&Body::Card(id.clone()));
-                }
-                None => {}
-            },
+            Event::SettleCard(id) => {
+                world.settle(id);
+            }
             Event::RequestCloseProject(id) => {
                 if world.project(id).is_some() {
                     self.confirm_close = Some(id.clone());
@@ -980,14 +843,16 @@ impl Projects {
             }
             Event::RemoveProject(id) => {
                 world.projects.retain(|p| &p.id != id);
+                // Its terminals are closed first; one left behind must stay reachable.
                 for card in world.cards.iter_mut().filter(|c| c.project.as_ref() == Some(id)) {
                     card.project = None;
                 }
+                world.recover_cards();
                 world.touch();
             }
             // Group vanished in the meantime: do nothing.
-            Event::AssignCard { card, project, relocate } if project.as_ref().is_none_or(|p| world.project(p).is_some()) => {
-                self.assign(world, card, project.clone(), *relocate, out);
+            Event::AssignCard { card, project } if world.project(project).is_some() => {
+                assign(world, card, project, out);
             }
             _ => {}
         }
@@ -1000,31 +865,6 @@ mod tests {
     use crate::shell::world::Card;
 
     #[test]
-    fn moving_a_project_carries_its_cards_only() {
-        let mut w = World::default();
-        w.projects.push(Project {
-            id: "p".into(),
-            name: "p".into(),
-            color: [0; 3],
-            rect: Rect::from_min_size(Pos2::ZERO, Vec2::splat(1000.0)),
-            cwd: None,
-            templates: Vec::new(),
-            messages: Vec::new(),
-            worktree_location: None,
-            task_settings: Default::default(),
-        });
-        let mut member = Card::new(Rect::from_min_size(pos2(100.0, 100.0), Vec2::splat(50.0)), None);
-        member.project = Some("p".into());
-        w.add_card(member);
-        // Under the frame but not a member: does not move.
-        w.add_card(Card::new(Rect::from_min_size(pos2(200.0, 100.0), Vec2::splat(50.0)), None));
-        move_project(&mut w, "p", vec2(500.0, -20.0));
-        assert_eq!(w.projects[0].rect.min, pos2(500.0, -20.0));
-        assert_eq!(w.cards[0].rect.min, pos2(600.0, 80.0));
-        assert_eq!(w.cards[1].rect.min, pos2(200.0, 100.0));
-    }
-
-    #[test]
     fn group_members_and_close_message() {
         crate::shell::i18n::set(crate::shell::i18n::Lang::Fr);
         let mut w = World::default();
@@ -1032,7 +872,7 @@ mod tests {
             id: "p".into(),
             name: "API".into(),
             color: [0; 3],
-            rect: Rect::from_min_size(Pos2::ZERO, Vec2::splat(1000.0)),
+            rect: Rect::from_min_size(egui::Pos2::ZERO, Vec2::splat(1000.0)),
             cwd: None,
             templates: Vec::new(),
             messages: Vec::new(),
@@ -1094,50 +934,39 @@ mod tests {
         (w, id)
     }
 
-    fn assign(w: &mut World, card: &str, project: Option<&str>, relocate: bool) -> Vec<Event> {
+    fn assign(w: &mut World, card: &str, project: &str) -> Vec<Event> {
         let mut out = vec![];
-        Projects::default().handle(&Event::AssignCard { card: card.into(), project: project.map(Into::into), relocate }, w, &mut out);
+        Projects::default().handle(&Event::AssignCard { card: card.into(), project: project.into() }, w, &mut out);
         w.refit_projects();
         out
     }
 
     #[test]
-    fn dropping_keeps_position_and_menu_relocates_next_to_members() {
-        let (mut w, id) = two_groups();
-        assert!(assign(&mut w, &id, Some("web"), false).is_empty(), "'All': it stays visible, no toast");
-        assert_eq!(w.card(&id).unwrap().project.as_deref(), Some("web"));
-        // WEB grew up to the card, which stayed where it was dropped: API, now empty, moved aside.
-        assert!(!w.projects[0].rect.intersects(w.projects[1].rect), "{:?} / {:?}", w.projects[0].rect, w.projects[1].rect);
-
-        let (mut w, id) = two_groups();
-        assign(&mut w, &id, Some("web"), true);
-        let rect = w.card(&id).unwrap().rect;
-        assert!(rect.min.x >= 5400.0, "placed right of WEB's members: {rect:?}");
-        assert!(w.projects[1].rect.contains_rect(rect), "WEB's frame contains it");
-        assert_eq!(w.projects[0].rect.size(), crate::shell::world::EMPTY_PROJECT, "API, empty, keeps a minimum size");
-    }
-
-    #[test]
-    fn leaving_the_open_space_says_where_the_terminal_went() {
+    fn a_moved_terminal_lands_next_to_its_new_neighbors_and_says_so() {
         let (mut w, id) = two_groups();
         w.space = Some("api".into());
-        let notices = |out: &[Event]| out.iter().filter(|e| matches!(e, Event::Notify(..))).cloned().collect::<Vec<_>>();
-        let out = assign(&mut w, &id, Some("web"), true);
-        assert!(matches!(notices(&out).as_slice(), [Event::Notify(c, Notice::Moved(Some(g)))] if *c == id && g == "WEB"), "{out:?}");
-        assert!(out.iter().any(|e| matches!(e, Event::SettleCard(c) if *c == id)), "it makes room for itself");
-        let out = assign(&mut w, &id, None, true);
-        assert!(notices(&out).is_empty(), "already hidden: nothing to announce");
-        assert_eq!(w.card(&id).unwrap().project, None);
-        assert!(!w.projects[1].rect.intersects(w.card(&id).unwrap().rect), "moved out via the menu: placed outside the frame");
-        assert!(notices(&assign(&mut w, &id, Some("gone"), true)).is_empty());
-        assert_eq!(w.card(&id).unwrap().project, None, "unknown group: nothing changes");
+        let out = assign(&mut w, &id, "web");
+        assert!(matches!(out.as_slice(), [Event::SettleCard(s), Event::Notify(c, Notice::Moved(g))] if *s == id && *c == id && g == "WEB"), "{out:?}");
+        let rect = w.card(&id).unwrap().rect;
+        assert!(rect.min.x >= 5400.0, "placed right of WEB's members: {rect:?}");
+        assert!(w.projects[1].rect.contains_rect(rect));
+        assert_eq!(w.projects[0].rect.size(), crate::shell::world::EMPTY_PROJECT, "API, empty, keeps a minimum size");
+
+        assert!(assign(&mut w, &id, "web").is_empty(), "already there");
+        assert!(assign(&mut w, &id, "gone").is_empty(), "unknown group: nothing changes");
+        let out = assign(&mut w, &id, "api");
+        assert!(!out.iter().any(|e| matches!(e, Event::Notify(..))), "was hidden: nothing to announce");
+        assert_eq!(w.card(&id).unwrap().project.as_deref(), Some("api"));
     }
 
     #[test]
-    fn removing_a_frame_frees_its_terminals() {
+    fn removing_a_group_never_leaves_a_terminal_out_of_reach() {
         let (mut w, id) = two_groups();
         Projects::default().handle(&Event::RemoveProject("api".into()), &mut w, &mut vec![]);
-        assert_eq!(w.card(&id).unwrap().project, None);
+        assert_eq!(w.card(&id).unwrap().project.as_deref(), Some(crate::shell::world::RECOVERED_PROJECT));
+        w.remove_card(&id);
+        Projects::default().handle(&Event::RemoveProject(crate::shell::world::RECOVERED_PROJECT.into()), &mut w, &mut vec![]);
+        assert_eq!(w.projects.len(), 1, "closed first: no group comes back");
     }
 
     #[test]
@@ -1211,8 +1040,10 @@ mod tests {
     fn new_project_lifecycle() {
         let mut w = World::default();
         let mut p = Projects::default();
-        p.handle(&Event::NewProject { at: Some(pos2(10.0, 10.0)) }, &mut w, &mut vec![]);
+        let mut out = vec![];
+        p.handle(&Event::NewProject, &mut w, &mut out);
         assert_eq!(w.projects.len(), 1);
+        assert!(matches!(out.as_slice(), [Event::EnterSpace(id)] if *id == w.projects[0].id), "opened");
         assert!(p.has_dialog(), "offers to name the project right away");
         let id = w.projects[0].id.clone();
         p.handle(&Event::RenameProject(id.clone(), "API".into()), &mut w, &mut vec![]);
@@ -1220,54 +1051,5 @@ mod tests {
         assert_eq!((w.projects[0].name.as_str(), w.projects[0].cwd.as_deref()), ("API", Some("~/api")));
         p.handle(&Event::RemoveProject(id), &mut w, &mut vec![]);
         assert!(w.projects.is_empty());
-    }
-
-    #[test]
-    fn a_project_created_from_a_space_opens_apart_from_the_rest() {
-        let mut w = World::default();
-        w.projects.push(Project {
-            id: "api".into(),
-            name: "API".into(),
-            color: [0; 3],
-            rect: Rect::from_min_size(Pos2::ZERO, Vec2::splat(1000.0)),
-            cwd: None,
-            templates: Vec::new(),
-            messages: Vec::new(),
-            worktree_location: None,
-            task_settings: Default::default(),
-        });
-        w.space = Some("api".into());
-        let mut out = vec![];
-        Projects::default().handle(&Event::NewProject { at: None }, &mut w, &mut out);
-        let new = &w.projects[1];
-        assert!(!new.rect.intersects(w.projects[0].rect));
-        assert!(matches!(out.as_slice(), [Event::EnterSpace(Some(id)), Event::RevealRect(_)] if id == &new.id));
-    }
-
-    #[test]
-    fn a_new_group_never_lands_on_an_existing_one() {
-        let mut w = World::default();
-        w.projects.push(Project {
-            id: "api".into(),
-            name: "API".into(),
-            color: [0; 3],
-            rect: Rect::from_center_size(Pos2::ZERO, EMPTY_PROJECT),
-            cwd: None,
-            templates: Vec::new(),
-            messages: Vec::new(),
-            worktree_location: None,
-            task_settings: Default::default(),
-        });
-        // "All" view, camera centered on the existing group, or creation at a precise point inside it.
-        for at in [None, Some(pos2(20.0, 10.0))] {
-            Projects::default().handle(&Event::NewProject { at }, &mut w, &mut vec![]);
-        }
-        let rects: Vec<Rect> = w.projects.iter().map(|p| w.body_rect(&Body::Group(p.id.clone())).unwrap()).collect();
-        for i in 0..rects.len() {
-            for j in i + 1..rects.len() {
-                assert!(!rects[i].intersects(rects[j]), "{i}/{j}: {rects:?}");
-            }
-        }
-        assert_eq!(w.projects[0].rect, Rect::from_center_size(Pos2::ZERO, EMPTY_PROJECT), "the existing one stays in place");
     }
 }
