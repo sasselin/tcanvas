@@ -203,7 +203,7 @@ pub fn inputs(world: &World) -> u64 {
 mod tests {
     use super::*;
     use crate::shell::world::Project;
-    use egui::{Rect, pos2, vec2};
+
     use protocol::{Extra, Priority, SessionInfo, TaskList};
 
     fn project(id: &str, cwd: Option<&str>) -> Project {
@@ -211,7 +211,7 @@ mod tests {
             id: id.into(),
             name: id.into(),
             color: [1, 2, 3],
-            rect: Rect::from_min_size(pos2(0.0, 0.0), vec2(100.0, 100.0)),
+            tiles: Default::default(),
             cwd: cwd.map(Into::into),
             templates: Vec::new(),
             messages: Vec::new(),
@@ -270,7 +270,7 @@ mod tests {
         let mut w = World::default();
         w.projects = vec![project("api", Some("/srv/api")), project("web", Some("/srv/web")), project("notes", None)];
         for (id, group, status, attention) in cards {
-            let mut c = Card::with_id(id.to_string(), Rect::from_min_size(pos2(0.0, 0.0), vec2(10.0, 10.0)), None);
+            let mut c = Card::with_id(id.to_string(), None);
             c.name = Some(id.to_string());
             c.project = group.map(String::from);
             c.info = Some(info(c.session(), *status, &["", "Continue? [y/N]", "  "]));
@@ -500,9 +500,9 @@ mod tests {
         let mut w = world(&[("a", Some("api"), Running, false)]);
         let before = inputs(&w);
         assert_eq!(inputs(&w), before, "stable");
-        w.camera.zoom = 2.0;
-        w.cards[0].rect = w.cards[0].rect.translate(egui::vec2(5.0, 0.0));
-        assert_eq!(inputs(&w), before, "moving around changes nothing");
+        w.cards[0].screen = Some(egui::Rect::from_min_size(egui::pos2(5.0, 0.0), egui::vec2(400.0, 300.0)));
+        w.projects[0].tiles.set_text_size("a", 130);
+        assert_eq!(inputs(&w), before, "where it is on screen changes nothing");
         for change in [
             |w: &mut World| w.cards[0].info.as_mut().unwrap().status = WaitingInput,
             |w: &mut World| w.cards[0].attention = true,

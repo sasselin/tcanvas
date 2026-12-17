@@ -1,4 +1,4 @@
-//! The header above the canvas, all about the open project: its name and menu, its branch, its
+//! The header above the tiles, all about the open project: its name and menu, its branch, its
 //! folder, its linked projects, then the new terminal button. The shell lays the parts out
 //! (`App::header_ui`): each slice says how wide its part is, `fit` shares the room, each slice
 //! draws its part. The branch comes from `worktrees`, the links from `wires`, the rest from here.
@@ -288,7 +288,7 @@ impl Projects {
         if add.clicked() {
             // Reached with Tab and Enter: the keyboard goes to the new terminal.
             add.surrender_focus();
-            events.push(Event::NewCard { at: None, project: None, command: None, setup: None, cwd: None });
+            events.push(Event::NewCard { project: None, command: None, setup: None, cwd: None });
         }
         let Some(p) = project else { return };
         let more = widgets::named(ui.interact(arrow, Id::unique(("new-terminal-menu", &p.id)), Sense::click()), &(t().new_terminal_menu_a11y)(&p.name));
@@ -314,7 +314,7 @@ impl Projects {
             for tpl in &p.templates {
                 let hover = RichText::new(format!("{}\n\n{}", tpl.name, tpl.command)).monospace();
                 if widgets::menu_row(ui, None, &menu_name(&tpl.name)).on_hover_text(hover).clicked() {
-                    events.push(Event::NewCard { at: None, project: Some(p.id.clone()), command: Some(tpl.command.clone()), setup: None, cwd: None });
+                    events.push(Event::NewCard { project: Some(p.id.clone()), command: Some(tpl.command.clone()), setup: None, cwd: None });
                     ui.close();
                 }
             }

@@ -11,7 +11,6 @@ pub enum Shortcut {
     Jump,
     NewCard,
     Search,
-    FitAll,
     /// Project #1 to #9 (order of the list).
     Project(usize),
     CloseCard,
@@ -25,7 +24,7 @@ pub enum Shortcut {
     QueueNext,
 }
 
-/// Ctrl+Shift+<letter> shortcuts. Digits (projects, fit all) are handled apart: physical key.
+/// Ctrl+Shift+<letter> shortcuts. Digits (projects) are handled apart: physical key.
 pub const GLOBAL: &[(Shortcut, Key)] = &[
     (Shortcut::Jump, Key::P),
     (Shortcut::NewCard, Key::N),
@@ -47,7 +46,7 @@ pub fn shortcut_of(ev: &egui::Event) -> Option<Shortcut> {
     // Digits: physical key, so Ctrl+Shift+1 also works on AZERTY (where 1 is on "&").
     let digit = [physical_key.as_ref(), Some(key)].into_iter().flatten().find_map(|k| DIGITS.iter().position(|d| d == k));
     if let Some(n) = digit {
-        return Some(if n == 0 { Shortcut::FitAll } else { Shortcut::Project(n) });
+        return (n > 0).then_some(Shortcut::Project(n));
     }
     GLOBAL.iter().find(|(_, k)| k == key).map(|(s, _)| *s)
 }
@@ -70,7 +69,6 @@ pub enum Input {
     DoubleClick,
     RightClick,
     Drag,
-    MiddleDrag,
     Wheel,
 }
 
@@ -121,7 +119,6 @@ fn input_name(tx: &Texts, input: Input) -> String {
         Input::DoubleClick => tx.mouse_double_click.to_owned(),
         Input::RightClick => tx.mouse_right_click.to_owned(),
         Input::Drag => tx.mouse_drag.to_owned(),
-        Input::MiddleDrag => tx.mouse_middle_drag.to_owned(),
         Input::Wheel => tx.mouse_wheel.to_owned(),
     }
 }
@@ -143,7 +140,6 @@ pub fn action(tx: &Texts, s: Shortcut) -> &'static str {
         Shortcut::Jump => tx.key_jump,
         Shortcut::NewCard => tx.key_new_card,
         Shortcut::Search => tx.key_search,
-        Shortcut::FitAll => tx.key_fit_all,
         Shortcut::Project(_) => tx.key_project,
         Shortcut::CloseCard => tx.key_close_card,
         Shortcut::Help => tx.key_help,
@@ -153,10 +149,10 @@ pub fn action(tx: &Texts, s: Shortcut) -> &'static str {
     }
 }
 
-/// The combo of a Ctrl+Shift+<letter> shortcut, shown in hints (`Shortcut::Project` and
-/// `Shortcut::FitAll`, on digits, are not in `GLOBAL`: Ctrl+Shift+0).
+/// The combo of a Ctrl+Shift+<letter> shortcut, shown in hints (`Shortcut::Project`, on digits, is
+/// not in `GLOBAL`: Ctrl+Shift+1).
 pub fn combo_of(s: Shortcut) -> Combo {
-    let key = GLOBAL.iter().find(|(g, _)| *g == s).map_or(Key::Num0, |(_, k)| *k);
+    let key = GLOBAL.iter().find(|(g, _)| *g == s).map_or(Key::Num1, |(_, k)| *k);
     Combo::ctrl_shift(Input::Key(key))
 }
 
@@ -175,7 +171,6 @@ pub fn sections() -> Vec<Section> {
     let row = |combos: Vec<Combo>, action: &'static str| Row { combos, action };
     let mut global: Vec<Row> = GLOBAL.iter().map(|(s, k)| row(vec![Combo::ctrl_shift(Input::Key(*k))], action(tx, *s))).collect();
     global.push(row(vec![Combo::ctrl_shift(Input::Digits)], action(tx, Shortcut::Project(1))));
-    global.push(row(vec![Combo::ctrl_shift(Input::Key(Key::Num0))], action(tx, Shortcut::FitAll)));
     vec![
         Section { title: tx.keys_global, rows: global },
         Section {
@@ -189,22 +184,12 @@ pub fn sections() -> Vec<Section> {
             ],
         },
         Section {
-            title: tx.keys_canvas,
-            rows: vec![
-                row(vec![Combo::plain(Input::Wheel), Combo::plain(Input::Drag), Combo::plain(Input::MiddleDrag)], tx.key_pan),
-                row(vec![Combo::shift(Input::Drag)], tx.key_hand),
-                row(vec![Combo::ctrl(Input::Wheel)], tx.key_zoom),
-                row(vec![Combo::plain(Input::DoubleClick)], tx.key_new_card_here),
-                row(vec![Combo::plain(Input::Click)], tx.key_minimap),
-            ],
-        },
-        Section {
             title: tx.keys_cards,
             rows: vec![
-                row(vec![Combo::plain(Input::Drag)], tx.key_move_card),
-                row(vec![Combo::plain(Input::DoubleClick)], tx.key_fly_to),
                 row(vec![Combo::plain(Input::RightClick)], tx.key_card_menu),
-                row(vec![Combo::plain(Input::Drag)], tx.key_resize),
+                row(vec![Combo::plain(Input::Click)], tx.key_show_tab),
+                row(vec![Combo::plain(Input::Drag)], tx.key_split_resize),
+                row(vec![Combo::plain(Input::DoubleClick)], tx.key_split_even),
             ],
         },
         Section {
@@ -258,7 +243,9 @@ mod tests {
         i18n::set(Lang::En);
         let rows: Vec<(String, &str)> = sections().iter().flat_map(|s| s.rows.iter()).map(|r| (r.combos.iter().map(|c| c.format()).collect::<Vec<_>>().join(" / "), r.action)).collect();
         for (combo, action) in [
-            ("Ctrl+Shift+0", "Frame the whole project (or the filter's matches)"),
+            ("click", "Tab in a title bar: show that terminal"),
+            ("drag", "Line between two terminals: resize them"),
+            ("double-click", "Line between two terminals: same size"),
             ("click", "Branch button, at the top: the worktrees (changes, review, terminals, new one, clean up)"),
             ("click", "Link button, after the linked projects at the top: link another one"),
             ("click", "Linked project: open it"),
@@ -273,7 +260,7 @@ mod tests {
             ("Enter", "Reply: send it"),
             ("Shift+Enter", "Reply: new line"),
             ("Escape", "Reply: close it, its text is kept (again: the keyboard goes back to the terminal)"),
-            ("click", "Project in the left rail: open it, again to frame it"),
+            ("click", "Project in the left rail: open it"),
             ("drag", "Project in the left rail: move it"),
             ("right-click", "Project in the left rail: its menu, or sort them all by name"),
             ("click", "Terminal in the left rail: go to it"),
@@ -309,7 +296,7 @@ mod tests {
     fn digit_shortcuts_use_the_physical_key() {
         let cs = Modifiers::CTRL | Modifiers::SHIFT;
         assert_eq!(shortcut_of(&key(Key::Num3, cs)), Some(Shortcut::Project(3)));
-        assert_eq!(shortcut_of(&key(Key::Num0, cs)), Some(Shortcut::FitAll));
+        assert_eq!(shortcut_of(&key(Key::Num0, cs)), None, "nothing on 0");
         // AZERTY: the "&" key produces a logical key with no digit, but the physical key is 1.
         let azerty = egui::Event::Key { key: Key::Exclamationmark, physical_key: Some(Key::Num1), pressed: true, repeat: false, modifiers: cs };
         assert_eq!(shortcut_of(&azerty), Some(Shortcut::Project(1)));

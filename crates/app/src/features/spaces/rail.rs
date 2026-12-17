@@ -467,7 +467,7 @@ fn project_row(ui: &mut Ui, p: &Project, n: usize, open: bool, marks: Marks) -> 
     if resp.dragged() { resp } else { resp.on_hover_text(row_hint(&p.name, marks, n, true)) }
 }
 
-/// A terminal of the open project: its status and its `title`; a click flies to it. Returns its
+/// A terminal of the open project: its status and its `title`; a click goes to it. Returns its
 /// rect.
 fn card_row(ui: &mut Ui, c: &Card, title: &str, events: &mut Vec<Event>) -> Rect {
     let (_, rect) = ui.allocate_space(vec2(ui.available_width(), CARD_ROW_H));
@@ -494,7 +494,7 @@ fn card_row(ui: &mut Ui, c: &Card, title: &str, events: &mut Vec<Event>) -> Rect
     if resp.clicked() {
         // Reached with Tab and Enter: the keyboard goes to the terminal, not to the row.
         resp.surrender_focus();
-        events.push(Event::FlyTo(c.id.clone()));
+        events.push(Event::GoToCard(c.id.clone()));
     }
     rect
 }
@@ -588,7 +588,7 @@ mod tests {
 
     /// A terminal of `project` running `command`.
     fn card(w: &mut World, project: &str, command: Option<&str>, status: TermStatus) {
-        let mut c = Card::new(Rect::from_min_size(Pos2::ZERO, Vec2::new(500.0, 300.0)), None);
+        let mut c = Card::new(None);
         c.project = Some(project.into());
         c.info = Some(SessionInfo {
             session: c.session(),
@@ -746,7 +746,7 @@ mod tests {
         i18n::set(Lang::En);
         assert_eq!(row_name("api", Marks { calling: true, ..Marks::default() }), "Open project api, needs attention");
         assert_eq!(row_name("api", Marks { waiting: true, running: true, ..Marks::default() }), "Open project api, waiting for input", "one disc: waiting first");
-        assert_eq!(row_hint("api", Marks { running: true, ..Marks::default() }, 1, true), "api · active\nOpen it, again to frame it · Ctrl+Shift+2 · Drag: move · Right-click: menu");
+        assert_eq!(row_hint("api", Marks { running: true, ..Marks::default() }, 1, true), "api · active\nOpen it · Ctrl+Shift+2 · Drag: move · Right-click: menu");
         assert!(!row_hint("api", Marks::default(), 9, true).contains("Ctrl"), "no shortcut past the ninth");
     }
 

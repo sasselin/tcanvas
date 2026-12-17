@@ -19,7 +19,6 @@ use std::time::Instant;
 use egui::{CentralPanel, Frame, Popup, Ui};
 
 use crate::features::agent_link::{AgentLink, AgentMode};
-use crate::features::canvas::Canvas;
 use crate::features::changes::Changes;
 use crate::features::drawer::status_bar::{self, Wanted, Widths};
 use crate::features::drawer::{Drawer, Tab};
@@ -35,6 +34,7 @@ use crate::features::shortcuts::keymap::{Shortcut, shortcut_of};
 use crate::features::spaces::{Spaces, rail};
 use crate::features::tasks::Tasks;
 use crate::features::terminal_card::{Launcher, TerminalCards};
+use crate::features::tiles;
 use crate::features::updates::Updates;
 use crate::features::wires::{self, Wires};
 use crate::features::worktrees::Worktrees;
@@ -60,7 +60,6 @@ impl Config {
 
 pub struct App {
     pub world: World,
-    canvas: Canvas,
     pub cards: TerminalCards,
     pub changes: Changes,
     pub tasks: Tasks,
@@ -98,7 +97,6 @@ impl App {
         persistence.load(&mut world);
         Self {
             world,
-            canvas: Canvas::default(),
             cards: TerminalCards::new(ctx.clone(), config.launcher),
             changes: Changes::default(),
             tasks: Tasks::default(),
@@ -123,9 +121,10 @@ impl App {
         }
     }
 
-    /// Canvas area on screen (between the header and the drawer or the status bar, right of the rail).
-    pub fn viewport(&self) -> egui::Rect {
-        self.canvas.viewport()
+    /// The room the tiles share on screen (between the header and the drawer or the status bar,
+    /// right of the rail).
+    pub fn room(&self) -> egui::Rect {
+        self.world.tiles_room()
     }
 
     pub fn pending_toasts(&self) -> usize {
@@ -210,11 +209,11 @@ impl App {
 
     /// Escape, when neither a terminal nor anything else has the keyboard (after a click in the
     /// drawer, say): it goes back to the open reply, else to the terminal it was borrowed from, if
-    /// that one is in view. Not the Escape that closes a reply (the view is on another terminal by
+    /// that one is on screen. Not the Escape that closes a reply (the view is on another terminal by
     /// then, and the user may type on), nor its repeats while it is held down.
     fn gives_keyboard_back(&self, pending: &[egui::Event], typing_elsewhere: bool) -> bool {
         let escape = pending.iter().any(|ev| matches!(ev, egui::Event::Key { key: egui::Key::Escape, pressed: true, repeat: false, .. }));
-        let in_view = |id: &String| self.world.card(id).is_some_and(|c| self.world.shows_card(c) && self.viewport().intersects(self.world.camera.rect_to_screen(c.rect, self.viewport())));
+        let in_view = |id: &String| self.world.card(id).is_some_and(|c| self.world.shows_card(c) && c.screen.is_some());
         let back = self.world.replying_to.is_some() || self.world.keyboard_owner.as_ref().is_some_and(in_view);
         escape && !typing_elsewhere && !self.world.reply_typing && self.world.focused.is_none() && back
     }
@@ -229,17 +228,12 @@ impl App {
                 Shortcut::Help => self.shortcuts_help.open(),
                 Shortcut::Tasks => events.push(Event::ToggleTasks),
                 // Not under a window the user is in (an editor, a confirmation...): the rail would
-                // change behind it, a flight would leave it open.
+                // change behind it, going to a terminal would leave it open.
                 Shortcut::Queue | Shortcut::QueueNext if self.dialog_open() => {}
                 Shortcut::Queue => events.push(Event::ToggleQueue),
                 Shortcut::QueueNext => events.extend(self.queue.next(&self.world)),
-                Shortcut::NewCard => events.push(Event::NewCard { at: None, project: None, command: None, setup: None, cwd: None }),
+                Shortcut::NewCard => events.push(Event::NewCard { project: None, command: None, setup: None, cwd: None }),
                 Shortcut::Search => self.filters.open_search(ctx, events),
-                Shortcut::FitAll => {
-                    if let Some(r) = self.filters.fit_target(&self.world) {
-                        events.push(Event::FitRect(r));
-                    }
-                }
                 Shortcut::CloseCard => {
                     if let Some(id) = self.world.focused.clone() {
                         events.push(Event::RequestClose(id));
@@ -296,19 +290,21 @@ impl App {
             Tab::Tasks => tasks.body_ui(ui, world, focus_quick_add, events),
         });
 
-        CentralPanel::default().frame(Frame::NONE).show(ui, |ui| {
-            self.world.refit_projects();
-            self.canvas.background(ui, &mut self.world, &mut events);
-            let vp = self.canvas.viewport();
-            self.spaces.keep_open(&mut self.world, vp);
-            self.projects.ui(ui, &self.world, vp, &mut events);
+        // The room left: the open project's tiles fill it.
+        CentralPanel::default().frame(Frame::NONE.fill(theme::BG)).show(ui, |ui| {
+            let room = ui.max_rect();
+            // A bar or a panel took or left room, or the window was resized: the tiles follow.
+            self.world.room = Some(room);
+            // A click between the tiles (or on an empty room) takes the keyboard from the terminals.
+            if ui.interact(room, egui::Id::unique("tiles-room"), egui::Sense::click()).clicked() {
+                events.push(Event::Unfocus);
+            }
+            self.spaces.keep_open(&mut self.world);
+            self.projects.ui(ui, &self.world, room, &mut events);
             let filters = &self.filters;
             let dimmed = |w: &World, c: &Card| filters.dims(w, c);
-            let wheel_taken = self.cards.ui(ui, &mut self.world, &dimmed, &mut events);
-            self.canvas.minimap(ui, &mut self.world);
-            self.canvas.hand_tool(ui, &mut self.world);
-            self.canvas.navigate(ui, &mut self.world, wheel_taken);
-            self.canvas.animate(ui, &mut self.world, &mut events);
+            self.cards.ui(ui, &mut self.world, &dimmed, &mut events);
+            tiles::view::splitters_ui(ui, &mut self.world);
         });
 
         self.jump.ui(&ctx, &self.world, &mut events);
@@ -318,7 +314,7 @@ impl App {
         self.worktrees.dialogs(&ctx, &self.world, &mut events);
         self.tasks.dialogs(&ctx, &self.world, &mut events);
         self.changes.dialogs(&ctx, &self.world, &mut events);
-        self.notifications.ui(&ctx, &self.world, self.canvas.viewport(), &mut events);
+        self.notifications.ui(&ctx, &self.world, self.world.tiles_room(), &mut events);
         self.updates.dialogs(&ctx);
         self.shortcuts_help.ui(&ctx);
         self.settings.ui(&ctx, &self.world, &mut events);
@@ -439,7 +435,7 @@ impl App {
 
     /// The status bar (the order is set here, each slice draws its part in the room
     /// `status_bar::fit` gives it): the drawer's tabs and the search on the left; the filter's clear
-    /// button, the status chips, "Fit" and what is wrong on the right; the settings' gear at the right
+    /// button, the status chips and what is wrong on the right; the settings' gear at the right
     /// end, outside that room: never out of reach.
     fn status_ui(&mut self, ui: &mut Ui, events: &mut Vec<Event>) {
         let Self { world, filters, drawer, agent, changes, tasks, persistence, settings, .. } = self;
@@ -460,7 +456,6 @@ impl App {
                 filter: widths(filters.search_widths()),
                 clear: widths(filters.clear_widths(ui, world)),
                 chips,
-                fit: widths(filters.fit_widths(ui)),
                 problems: Widths::default(),
             };
             let now = drawer.settle(area.width(), hold, problems, |problems| Wanted { problems: status_bar::problems_widths(ui, problems), ..parts });
@@ -472,11 +467,8 @@ impl App {
                 filters.search_ui(ui, world, rect, events);
 
                 let spots = status_bar::right_spots(area, &wanted, &now.fit);
-                filters.clear_ui(ui, world, spots.clear, now.fit.clear, events);
+                filters.clear_ui(ui, world, spots.clear, now.fit.clear);
                 filters.chips_ui(ui, world, spots.chips, events);
-                if now.fit.fit_shown {
-                    filters.fit_ui(ui, world, spots.fit, now.fit.fit, events);
-                }
                 status_bar::problems_ui(ui, area, spots.problems, &now.problems, now.fit.problems)
             })
         });
@@ -501,8 +493,8 @@ impl App {
             let mut out = Vec::new();
             let w = &mut self.world;
             self.cards.handle(&ev, w, &mut out);
-            // Before the groups: closing the open one needs its neighbors. Before the camera: going
-            // to a hidden terminal opens its space first.
+            // Before the groups: closing the open one needs its neighbors. After the cards: going to a
+            // hidden terminal opens its space before it gets the keyboard (`FocusCard` comes next).
             self.spaces.handle(&ev, w, &mut out);
             self.projects.handle(&ev, w, &mut out);
             // Before what its tabs show: they follow whether they are open.
@@ -511,7 +503,6 @@ impl App {
             self.tasks.handle(&ev, w, &mut out);
             self.worktrees.handle(&ev, w, &mut out);
             self.wires.handle(&ev, w, &mut out);
-            self.canvas.handle(&ev, w, &mut out);
             self.agent.handle(&ev, w, &mut out);
             self.notifications.handle(&ev, w, &mut out);
             self.queue.handle(&ev, w);
@@ -520,7 +511,8 @@ impl App {
             self.settings.handle(&ev, w);
             queue.extend(out);
         }
-        self.world.refit_projects();
+        // Whatever happened, each project's tiles hold exactly its terminals.
+        self.world.recover_cards();
     }
 
     pub fn save_now(&mut self) {

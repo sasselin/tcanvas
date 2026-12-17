@@ -119,7 +119,7 @@ fn real_terminals_end_to_end() {
     // 1. A new terminal starts a tmux session and shows a shell.
     let mut h = harness(&dir);
     h.step();
-    h.state_mut().dispatch(vec![Event::NewCard { at: None, project: None, command: None, setup: None, cwd: None }]);
+    h.state_mut().dispatch(vec![Event::NewCard { project: None, command: None, setup: None, cwd: None }]);
     h.step();
     let id = h.state().world.cards[0].id.clone();
     let session = format!("tc_{id}");
@@ -132,7 +132,7 @@ fn real_terminals_end_to_end() {
         std::thread::sleep(Duration::from_millis(200));
     }
     eprintln!("✓ session seen by tmux in {} ms", t.elapsed().as_millis());
-    wait(&mut h, "focus after the camera flight", 5, |app| app.world.focused.as_deref() == Some(id.as_str()));
+    wait(&mut h, "focus once there", 5, |app| app.world.focused.as_deref() == Some(id.as_str()));
 
     // 2. Keystrokes reach the shell and the output is displayed.
     std::thread::sleep(Duration::from_millis(500));
@@ -189,7 +189,7 @@ fn real_terminals_end_to_end() {
         id: "group".into(),
         name: "group".into(),
         color: [94, 129, 244],
-        rect: egui::Rect::from_min_size(egui::pos2(-3000.0, -3000.0), Vec2::new(4000.0, 2000.0)),
+        tiles: Default::default(),
         cwd: Some(linked.clone()),
         templates: Vec::new(),
         messages: Vec::new(),
@@ -198,9 +198,9 @@ fn real_terminals_end_to_end() {
         merge_strategy: None,
     };
     h.state_mut().world.projects.push(group.clone());
-    let new_card = |h: &mut Harness<'_, App>, at: egui::Pos2, project: Option<String>| {
+    let new_card = |h: &mut Harness<'_, App>, project: Option<String>| {
         let before: Vec<String> = h.state().world.cards.iter().map(|c| c.id.clone()).collect();
-        h.state_mut().dispatch(vec![Event::NewCard { at: Some(at), project, command: None, setup: None, cwd: None }]);
+        h.state_mut().dispatch(vec![Event::NewCard { project, command: None, setup: None, cwd: None }]);
         h.step();
         let id = h.state().world.cards.iter().map(|c| c.id.clone()).find(|c| !before.contains(c)).unwrap();
         wait(h, "shell ready", 30, |app| app.cards.is_running(&id) && !screen(app, &id).trim().is_empty());
@@ -208,7 +208,7 @@ fn real_terminals_end_to_end() {
         std::thread::sleep(Duration::from_millis(500));
         id
     };
-    let in_a = new_card(&mut h, egui::pos2(-2500.0, -2500.0), Some("group".into()));
+    let in_a = new_card(&mut h, Some("group".into()));
     wait(&mut h, "terminal opened in the linked folder", 15, |app| app.world.card(&in_a).and_then(|c| c.info.as_ref()).and_then(|i| i.cwd.as_deref()) == Some(linked.as_str()));
     if has_git {
         type_line(&mut h, "printf 'one\\ntwo\\n' > note.txt");
@@ -235,11 +235,11 @@ fn real_terminals_end_to_end() {
         eprintln!("git missing in WSL: change tracking not checked");
     }
     let procs_a = start_stubborn(&mut h, base + 10);
-    let in_b = new_card(&mut h, egui::pos2(-500.0, -2500.0), Some("group".into()));
+    let in_b = new_card(&mut h, Some("group".into()));
     let procs_b = start_stubborn(&mut h, base + 20);
     // The group the first terminal got: created with it, as there was none.
     let first = h.state().world.projects[0].id.clone();
-    let outside = new_card(&mut h, egui::pos2(5000.0, 5000.0), Some(first.clone()));
+    let outside = new_card(&mut h, Some(first.clone()));
     type_line(&mut h, &format!("sleep {}", base + 30));
     wait(&mut h, "process outside the group", 10, |_| proc_alive(&format!("sleep {}", base + 30)));
     for id in [&in_a, &in_b] {

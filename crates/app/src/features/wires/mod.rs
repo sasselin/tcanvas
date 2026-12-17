@@ -252,18 +252,14 @@ mod tests {
     use super::*;
     use crate::shell::world::Project;
 
-    fn r(x: f32, y: f32) -> Rect {
-        Rect::from_min_size(pos2(x, y), Vec2::new(100.0, 50.0))
-    }
-
     fn two_projects() -> World {
         let mut w = World::default();
-        for (id, x) in [("api", 0.0), ("web", 900.0)] {
+        for id in ["api", "web"] {
             w.projects.push(Project {
                 id: id.into(),
                 name: id.into(),
                 color: [1, 2, 3],
-                rect: r(x, 0.0),
+                tiles: Default::default(),
                 cwd: None,
                 templates: Vec::new(),
                 messages: Vec::new(),
@@ -310,7 +306,7 @@ mod tests {
             id: "db".into(),
             name: "db".into(),
             color: [0; 3],
-            rect: r(0.0, 900.0),
+            tiles: Default::default(),
             cwd: None,
             templates: Vec::new(),
             messages: Vec::new(),

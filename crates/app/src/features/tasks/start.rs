@@ -796,7 +796,7 @@ mod tests {
     #[test]
     fn rows_offer_start_resume_or_go_to() {
         let mut world = World::default();
-        let card = Card::new(egui::Rect::ZERO, None);
+        let card = Card::new(None);
         let session = card.session();
         let id = card.id.clone();
         world.add_card(card);

@@ -39,22 +39,38 @@ fn steps(h: &mut Harness<'_, App>, n: usize) {
     }
 }
 
-fn screen_of(h: &Harness<'_, App>, world_rect: Rect) -> Rect {
-    let app = h.state();
-    app.world.camera.rect_to_screen(world_rect, app.viewport())
+/// The cards on screen and where they were drawn at the last frame: what a "nothing moved" check
+/// compares.
+fn screens(h: &Harness<'_, App>) -> Vec<(String, Rect)> {
+    h.state().world.cards.iter().filter_map(|c| Some((c.id.clone(), c.screen?))).collect()
+}
+
+/// Where the card's tile was drawn at the last frame.
+fn screen_of(h: &Harness<'_, App>, id: &str) -> Rect {
+    h.state().world.card(id).and_then(|c| c.screen).unwrap_or_else(|| panic!("{id} is not on screen"))
+}
+
+thread_local! {
+    /// The area each project of a test stands for (`add_project`): `add_card` puts a terminal in the
+    /// project whose area holds its spot, as the tests are written with places in mind.
+    static AREAS: std::cell::RefCell<Vec<(String, Rect)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 fn add_card(h: &mut Harness<'_, App>, name: &str, at: Pos2) -> String {
-    // Placed inside a project's area: in that project, otherwise in the open one.
+    // In the project whose area holds that spot, otherwise in the open one.
     let center = at + Vec2::new(250.0, 150.0);
-    let inside = tcanvas::shell::world::project_at(&h.state().world.projects, center).map(|p| p.id.clone());
+    let inside = AREAS.with(|a| a.borrow().iter().filter(|(_, r)| r.contains(center)).min_by(|x, y| x.1.area().total_cmp(&y.1.area())).map(|(id, _)| id.clone()));
+    let inside = inside.filter(|id| h.state().world.project(id).is_some());
     let project = inside.or_else(|| h.state().world.space.clone()).unwrap_or_else(|| add_project(h, "terminals", Rect::from_min_size(at, Vec2::new(500.0, 300.0))));
     let world: &mut World = &mut h.state_mut().world;
-    let mut card = Card::new(Rect::from_min_size(at, Vec2::new(500.0, 300.0)), Some(format!("/home/me/{name}")));
+    let mut card = Card::new(Some(format!("/home/me/{name}")));
     card.name = Some(name.into());
     card.project = Some(project);
     let id = card.id.clone();
+    let project = card.project.clone().expect("in a project");
     world.add_card(card);
+    // Every terminal of these tests on screen, whatever the window's size: an even grid.
+    world.tiles_mut(&project).expect("its project").apply_preset(tcanvas::features::tiles::Preset::Grid);
     id
 }
 
@@ -86,10 +102,10 @@ fn project_menu(name: &str) -> String {
     (i18n::t().project_menu_a11y)(name)
 }
 
-/// The header: the bar above the canvas and its second row.
+/// The header: the bar above the tiles.
 fn header_rect(h: &Harness<'_, App>) -> Rect {
-    let canvas = h.state().viewport();
-    Rect::from_min_max(pos2(canvas.min.x, 0.0), pos2(h.ctx.content_rect().max.x, 52.0))
+    let room = h.state().room();
+    Rect::from_min_max(pos2(room.min.x, 0.0), pos2(h.ctx.content_rect().max.x, 52.0))
 }
 
 #[test]
@@ -103,26 +119,6 @@ fn toolbar_button_creates_and_focuses_a_terminal() {
     let app = h.state();
     assert_eq!(app.world.cards.len(), 1);
     assert_eq!(app.world.focused.as_deref(), Some(app.world.cards[0].id.as_str()));
-}
-
-#[test]
-fn double_click_on_empty_canvas_opens_a_terminal_there() {
-    let dir = temp_dir("dblclick");
-    let mut h = harness(&dir);
-    steps(&mut h, 2);
-    let vp = h.state().viewport();
-    let p = vp.center() + Vec2::new(-300.0, 150.0);
-    for _ in 0..2 {
-        h.drag_at(p);
-        h.step();
-        h.drop_at(p);
-        h.step();
-    }
-    steps(&mut h, 2);
-    let app = h.state();
-    assert_eq!(app.world.cards.len(), 1);
-    let world_point = app.world.camera.to_world(p, vp);
-    assert!(app.world.cards[0].rect.expand(200.0).contains(world_point), "card created near the double-click");
 }
 
 #[test]
@@ -158,7 +154,7 @@ fn search_shortcut_filters_cards() {
 }
 
 #[test]
-fn jump_palette_flies_to_the_chosen_terminal() {
+fn jump_palette_goes_to_the_chosen_terminal() {
     let dir = temp_dir("jump");
     let mut h = harness(&dir);
     add_card(&mut h, "api", Pos2::ZERO);
@@ -173,32 +169,8 @@ fn jump_palette_flies_to_the_chosen_terminal() {
     steps(&mut h, 45);
     let app = h.state();
     assert!(!app.jump_open());
-    assert_eq!(app.world.focused.as_deref(), Some(far.as_str()), "focus after the flight");
-    let card = app.world.card(&far).unwrap();
-    assert!(app.viewport().contains_rect(screen_of(&h, card.rect).shrink(1.0)), "the card is fully on screen");
-}
-
-#[test]
-fn dragging_the_title_bar_moves_the_card() {
-    let dir = temp_dir("drag");
-    let mut h = harness(&dir);
-    let id = add_card(&mut h, "api", Pos2::ZERO);
-    steps(&mut h, 2);
-    let before = h.state().world.card(&id).unwrap().rect;
-    let title = screen_of(&h, before).min + Vec2::new(150.0, 10.0);
-    h.drag_at(title);
-    h.step();
-    for k in 1..=10 {
-        h.hover_at(title + Vec2::new(20.0 * k as f32, 10.0 * k as f32));
-        h.step();
-    }
-    h.drop_at(title + Vec2::new(200.0, 100.0));
-    steps(&mut h, 2);
-    let after = h.state().world.card(&id).unwrap().rect;
-    let moved = after.min - before.min;
-    let zoom = h.state().world.camera.zoom;
-    assert!((moved - Vec2::new(200.0, 100.0) / zoom).length() < 25.0, "moved {moved:?}");
-    assert_eq!(after.size(), before.size());
+    assert_eq!(app.world.focused.as_deref(), Some(far.as_str()), "focused at once");
+    assert!(app.room().contains_rect(screen_of(&h, &far)), "the card is on screen");
 }
 
 /// A card whose coding agent reports `prompt` as its last one.
@@ -235,27 +207,19 @@ fn the_header_shows_the_last_prompt_elided_with_the_full_text_on_hover() {
     let prompt = format!("ajoute le total TTC au PDF {}", "et vérifie les arrondis ".repeat(10));
     let prompt = prompt.trim_end();
     let id = card_with_prompt(&mut h, prompt);
-    let card_rect = screen_of(&h, h.state().world.card(&id).unwrap().rect);
+    let card_rect = screen_of(&h, &id);
     let shown = h.get_by_label(&format!("Dernier prompt : {prompt}")).rect();
-    assert!(shown.min.y >= card_rect.min.y && shown.max.y <= card_rect.min.y + 28.0 * h.state().world.camera.zoom + 1.0, "in the title bar: {shown:?}");
+    assert!(shown.min.y >= card_rect.min.y && shown.max.y <= card_rect.min.y + 28.0 + 1.0, "in the title bar: {shown:?}");
     assert!(shown.max.x < card_rect.max.x, "elided inside the card: {shown:?} {card_rect:?}");
 
     h.hover_at(shown.center());
     steps(&mut h, 60);
     assert!(h.query_by_label(prompt).is_some(), "full prompt in the tooltip");
 
-    // The prompt does not get in the way of the title bar: dragging from it moves the card.
-    let before = h.state().world.card(&id).unwrap().rect;
-    let from = shown.center();
-    h.drag_at(from);
-    h.step();
-    for k in 1..=10 {
-        h.hover_at(from + Vec2::new(10.0 * k as f32, 5.0 * k as f32));
-        h.step();
-    }
-    h.drop_at(from + Vec2::new(100.0, 50.0));
-    steps(&mut h, 2);
-    assert_ne!(h.state().world.card(&id).unwrap().rect.min, before.min, "dragged from the prompt");
+    // The prompt does not get in the way of the title bar: a click on it gives the keyboard.
+    h.state_mut().dispatch(vec![Event::Unfocus]);
+    click_at(&mut h, shown.center());
+    assert_eq!(h.state().world.focused.as_deref(), Some(id.as_str()), "clicked on the prompt");
 
     // No agent prompt: nothing shown.
     let session = h.state().world.card(&id).unwrap().session();
@@ -288,12 +252,13 @@ fn a_narrow_card_keeps_the_prompt_reachable() {
     let mut h = harness(&dir);
     let prompt = "ajoute le total TTC au PDF";
     let id = card_with_prompt(&mut h, prompt);
-    {
-        let card = h.state_mut().world.card_mut(&id).unwrap();
-        card.rect = Rect::from_min_size(card.rect.min, Vec2::new(200.0, 300.0));
-    }
+    // A second terminal beside it takes most of the room.
+    add_card(&mut h, "web", Pos2::ZERO);
+    let project = h.state().world.card(&id).unwrap().project.clone().unwrap();
+    h.state_mut().world.tiles_mut(&project).unwrap().set_ratio(&[], 0.15);
     steps(&mut h, 2);
-    let card_rect = screen_of(&h, h.state().world.card(&id).unwrap().rect);
+    let card_rect = screen_of(&h, &id);
+    assert!(card_rect.width() < 220.0, "narrow: {card_rect:?}");
     let shown = h.get_by_label(&format!("Dernier prompt : {prompt}")).rect();
     assert!(card_rect.contains_rect(shown), "inside the card: {shown:?} {card_rect:?}");
     assert!(shown.width() >= 8.0, "a hover target: {shown:?}");
@@ -316,7 +281,6 @@ fn two_linked_groups(h: &mut Harness<'_, App>) -> (String, String) {
     add_card(h, "a", pos2(-850.0, -150.0));
     let web = add_project(h, "web", Rect::from_min_size(pos2(300.0, -200.0), Vec2::new(600.0, 400.0)));
     add_card(h, "b", pos2(350.0, -150.0));
-    h.state_mut().world.camera = tcanvas::shell::world::Camera { center: Pos2::ZERO, zoom: 0.6 };
     steps(h, 2);
     (api, web)
 }
@@ -366,36 +330,9 @@ fn the_linked_groups_stay_in_the_header() {
     steps(&mut h, 45);
     let chip = widget_rect(&h, &linked_chip("web"));
     assert!(header_rect(&h).contains_rect(chip), "{chip:?}");
-    // Still there wherever the camera goes.
-    h.state_mut().world.camera.center += Vec2::new(3000.0, 2000.0);
-    steps(&mut h, 2);
-    assert_eq!(widget_rect(&h, &linked_chip("web")), chip);
     h.get_by_label(&linked_chip("web")).click();
     steps(&mut h, 3);
     assert_eq!(h.state().world.space.as_deref(), Some(web.as_str()));
-}
-
-#[test]
-fn zooming_out_switches_to_previews_without_panicking() {
-    let dir = temp_dir("zoom");
-    let mut h = harness(&dir);
-    for k in 0..30 {
-        add_card(&mut h, &format!("t{k}"), pos2((k % 6) as f32 * 600.0, (k / 6) as f32 * 400.0));
-    }
-    steps(&mut h, 2);
-    let center = h.state().viewport().center();
-    h.hover_at(center);
-    for _ in 0..12 {
-        h.event(egui::Event::Zoom(0.7));
-        h.step();
-    }
-    let zoom = h.state().world.camera.zoom;
-    assert_eq!(zoom, tcanvas::features::canvas::MIN_ZOOM);
-    for _ in 0..30 {
-        h.event(egui::Event::Zoom(1.25));
-        h.step();
-    }
-    assert_eq!(h.state().world.camera.zoom, tcanvas::features::canvas::MAX_ZOOM);
 }
 
 #[test]
@@ -519,13 +456,19 @@ fn unknown_canvas_sessions_are_adopted() {
 #[test]
 fn layout_survives_a_restart() {
     let dir = temp_dir("restart");
-    let id;
+    let (id, tiles);
     {
         let mut h = harness(&dir);
         id = add_card(&mut h, "persistent", pos2(123.0, 456.0));
-        h.state_mut().dispatch(vec![Event::NewProject]);
-        h.state_mut().world.camera.zoom = 0.5;
+        let other = add_card(&mut h, "other", pos2(123.0, 456.0));
         steps(&mut h, 2);
+        // The line between them, dragged: a ratio of its own.
+        let (a, b) = (screen_of(&h, &id), screen_of(&h, &other));
+        drag(&mut h, pos2((a.max.x + b.min.x) / 2.0, a.center().y), pos2(a.min.x + 0.3 * (b.max.x - a.min.x), a.center().y));
+        h.state_mut().dispatch(vec![Event::NewProject]);
+        steps(&mut h, 2);
+        tiles = h.state().world.projects[0].tiles.clone();
+        assert!(matches!(tiles.root, Some(tcanvas::features::tiles::Node::Split { ratio, .. }) if (ratio - 0.3).abs() < 0.02), "{tiles:?}");
         h.state_mut().save_now();
     }
     let mut h = harness(&dir);
@@ -533,51 +476,20 @@ fn layout_survives_a_restart() {
     let app = h.state();
     let card = app.world.card(&id).expect("card restored");
     assert_eq!(card.name.as_deref(), Some("persistent"));
-    assert_eq!(card.rect.min, pos2(123.0, 456.0));
+    assert_eq!(app.world.projects[0].tiles, tiles, "the tiles as they were");
     assert_eq!(app.world.projects.len(), 2);
-    assert_eq!(app.world.camera.zoom, 0.5);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-#[test]
-fn new_terminal_when_zoomed_out_flies_in_to_a_usable_size() {
-    // Real case: view zoomed out to 0.37 → the new card stayed a "sass · idle" preview.
-    let dir = temp_dir("zoomed-out-new");
-    let mut h = harness(&dir);
-    h.state_mut().world.camera.zoom = 0.37;
-    steps(&mut h, 2);
-    h.get_by_label("Terminal").click();
-    steps(&mut h, 45);
-    let app = h.state();
-    let id = app.world.cards[0].id.clone();
-    assert_eq!(app.world.focused.as_deref(), Some(id.as_str()));
-    assert!(!tcanvas::features::terminal_card::is_preview(app.world.camera.zoom), "zoom {}", app.world.camera.zoom);
-}
-
-#[test]
-fn clicking_a_preview_zooms_in_on_it() {
-    let dir = temp_dir("preview-click");
-    let mut h = harness(&dir);
-    let id = add_card(&mut h, "far", Pos2::ZERO);
-    h.state_mut().world.camera = tcanvas::shell::world::Camera { center: pos2(250.0, 150.0), zoom: 0.3 };
-    steps(&mut h, 2);
-    let body = screen_of(&h, h.state().world.card(&id).unwrap().rect).center();
-    h.drag_at(body);
-    h.step();
-    h.drop_at(body);
-    steps(&mut h, 45);
-    let app = h.state();
-    assert_eq!(app.world.focused.as_deref(), Some(id.as_str()));
-    assert!(!tcanvas::features::terminal_card::is_preview(app.world.camera.zoom));
-}
-
-fn add_project(h: &mut Harness<'_, App>, name: &str, rect: Rect) -> String {
+/// A project, standing for `area` (see `add_card`).
+fn add_project(h: &mut Harness<'_, App>, name: &str, area: Rect) -> String {
     let id = format!("p-{name}");
+    AREAS.with(|a| a.borrow_mut().push((id.clone(), area)));
     h.state_mut().world.projects.push(tcanvas::shell::world::Project {
         id: id.clone(),
         name: name.into(),
         color: [94, 129, 244],
-        rect,
+        tiles: Default::default(),
         cwd: None,
         templates: Vec::new(),
         messages: Vec::new(),
@@ -590,17 +502,14 @@ fn add_project(h: &mut Harness<'_, App>, name: &str, rect: Rect) -> String {
     id
 }
 
-/// Current area of the group (fitted to its members).
-fn project_rect(h: &Harness<'_, App>, id: &str) -> Rect {
-    h.state().world.project(id).unwrap().rect
-}
-
-fn sees_whole(h: &Harness<'_, App>, world_rect: Rect) -> bool {
-    h.state().viewport().contains_rect(screen_of(h, world_rect).shrink(1.0))
+/// The project is open and each of its terminals on screen is in the room.
+fn shows_project(h: &Harness<'_, App>, id: &str) -> bool {
+    let w = &h.state().world;
+    w.space.as_deref() == Some(id) && w.members(id).filter_map(|c| c.screen).all(|r| h.state().room().contains_rect(r))
 }
 
 #[test]
-fn ctrl_shift_digit_flies_to_that_project_even_from_a_terminal() {
+fn ctrl_shift_digit_opens_that_project_even_from_a_terminal() {
     let dir = temp_dir("project-digit");
     let mut h = harness(&dir);
     let far = Rect::from_min_size(pos2(30_000.0, -8_000.0), Vec2::new(2000.0, 1200.0));
@@ -609,12 +518,11 @@ fn ctrl_shift_digit_flies_to_that_project_even_from_a_terminal() {
     let id = add_card(&mut h, "in-one", pos2(100.0, 100.0));
     h.state_mut().dispatch(vec![Event::FocusCard(id)]);
     steps(&mut h, 2);
-    let far = project_rect(&h, &two);
-    assert!(!sees_whole(&h, far));
+    assert!(!shows_project(&h, &two));
     // Physical key "2" (on AZERTY the logical key is U+00E9).
     h.event(egui::Event::Key { key: Key::Quote, physical_key: Some(Key::Num2), pressed: true, repeat: false, modifiers: Modifiers::CTRL | Modifiers::SHIFT });
-    steps(&mut h, 45);
-    assert!(sees_whole(&h, far), "project 2 is framed");
+    steps(&mut h, 2);
+    assert!(shows_project(&h, &two), "project 2 is open");
 }
 
 #[test]
@@ -625,14 +533,13 @@ fn palette_finds_projects() {
     let billing = add_project(&mut h, "billing", far);
     add_card(&mut h, "api", Pos2::ZERO);
     steps(&mut h, 2);
-    let far = project_rect(&h, &billing);
     ctrl_shift(&h, Key::P);
     steps(&mut h, 2);
     h.event(egui::Event::Text("bill".into()));
     steps(&mut h, 2);
     h.key_press(Key::Enter);
-    steps(&mut h, 45);
-    assert!(sees_whole(&h, far));
+    steps(&mut h, 2);
+    assert!(shows_project(&h, &billing));
 }
 
 fn order(h: &Harness<'_, App>) -> Vec<String> {
@@ -817,19 +724,14 @@ fn the_rail_opens_a_project_in_one_click() {
     h.get_by_label(&project_row("infra")).click();
     steps(&mut h, 3);
     assert_eq!(h.state().world.space.as_deref(), Some("p-infra"));
-    assert!(sees_whole(&h, project_rect(&h, "p-infra")), "the project is framed as soon as it opens");
+    assert!(shows_project(&h, "p-infra"), "the project shows as soon as it opens");
     assert_eq!((shown(&h), in_rail(&h)), ([false, true], [false, true]), "one project at a time");
     assert!(h.query_by_label(&project_menu("api")).is_none(), "the other projects' frames are hidden");
-    // Even looking exactly where the others are, nothing shows up or can be clicked.
-    h.state_mut().world.camera = tcanvas::shell::world::Camera { center: pos2(600.0, 400.0), zoom: 1.0 };
-    steps(&mut h, 2);
-    assert_eq!(shown(&h), [false, false]);
-    assert!(h.query_by_label(&project_menu("api")).is_none());
-    // Its row again: framed again. Its terminal's: there, with the keyboard.
+    // Its row again: still there. Its terminal's: there, with the keyboard.
     steps(&mut h, 30);
     h.get_by_label(&project_row("infra")).click();
-    steps(&mut h, 45);
-    assert!(sees_whole(&h, project_rect(&h, "p-infra")));
+    steps(&mut h, 3);
+    assert!(shows_project(&h, "p-infra"));
     h.get_by_label("Terminal deploy").click();
     steps(&mut h, 45);
     assert_eq!(h.state().world.focused.as_deref(), Some(deploy.as_str()));
@@ -876,8 +778,6 @@ fn a_new_terminal_opens_in_the_open_project() {
     steps(&mut h, 2);
     h.get_by_label(&project_row("api")).click();
     steps(&mut h, 3);
-    // Push the view far from the frame: a terminal created there must still stay in the project.
-    h.state_mut().world.camera.center = pos2(4_000.0, 3_000.0);
     ctrl_shift(&h, Key::N);
     steps(&mut h, 45);
     let app = h.state();
@@ -908,9 +808,8 @@ fn going_to_a_hidden_terminal_opens_its_project() {
 }
 
 #[test]
-fn the_open_project_and_its_view_survive_a_restart() {
+fn the_open_project_survives_a_restart() {
     let dir = temp_dir("space-restart");
-    let cam;
     {
         let mut h = harness(&dir);
         add_project(&mut h, "api", Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0)));
@@ -918,14 +817,11 @@ fn the_open_project_and_its_view_survive_a_restart() {
         steps(&mut h, 2);
         h.get_by_label(&project_row("infra")).click();
         steps(&mut h, 3);
-        h.state_mut().world.camera.zoom = 0.42;
-        cam = h.state().world.camera;
         h.state_mut().save_now();
     }
     let mut h = harness(&dir);
     steps(&mut h, 2);
     assert_eq!(h.state().world.space.as_deref(), Some("p-infra"));
-    assert_eq!(h.state().world.camera, cam);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -981,7 +877,7 @@ fn escape_cancels_and_clicking_elsewhere_keeps_the_new_name() {
     assert!(h.state().projects_editing(), "the second double-click starts editing");
     h.event(egui::Event::Text("Kept".into()));
     steps(&mut h, 2);
-    let elsewhere = h.state().viewport().max - Vec2::new(400.0, 300.0);
+    let elsewhere = h.state().room().max - Vec2::new(400.0, 300.0);
     h.drag_at(elsewhere);
     h.step();
     h.drop_at(elsewhere);
@@ -1017,8 +913,8 @@ fn click_at(h: &mut Harness<'_, App>, p: Pos2) {
 
 /// Center of the card's × button (square at the right of the title bar).
 fn close_button(h: &Harness<'_, App>, id: &str) -> Pos2 {
-    let r = screen_of(h, h.state().world.card(id).unwrap().rect);
-    let side = tcanvas::features::terminal_card::TITLE_H * h.state().world.camera.zoom;
+    let r = screen_of(h, id);
+    let side = tcanvas::features::terminal_card::TITLE_H;
     pos2(r.max.x - side / 2.0, r.min.y + side / 2.0)
 }
 
@@ -1113,86 +1009,10 @@ fn cursor(h: &Harness<'_, App>) -> egui::CursorIcon {
     h.output().platform_output.cursor_icon
 }
 
-fn hold_shift(h: &Harness<'_, App>, held: bool) {
-    h.event(egui::Event::ModifiersChanged(if held { Modifiers::SHIFT } else { Modifiers::NONE }));
-}
-
-#[test]
-fn holding_shift_shows_the_hand_and_drags_the_view_even_over_a_terminal() {
-    let dir = temp_dir("hand");
-    let mut h = harness(&dir);
-    let id = add_card(&mut h, "api", pos2(-250.0, -150.0));
-    steps(&mut h, 2);
-    let over_card = screen_of(&h, h.state().world.card(&id).unwrap().rect).center();
-    h.hover_at(over_card);
-    steps(&mut h, 2);
-    assert_ne!(cursor(&h), egui::CursorIcon::Grab, "no hand without Shift");
-
-    hold_shift(&h, true);
-    steps(&mut h, 2);
-    assert_eq!(cursor(&h), egui::CursorIcon::Grab, "open hand with Shift");
-
-    let cam_before = h.state().world.camera.center;
-    let card_before = h.state().world.card(&id).unwrap().rect;
-    h.event(egui::Event::PointerButton { pos: over_card, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::SHIFT });
-    h.step();
-    for k in 1..=10 {
-        h.hover_at(over_card + Vec2::new(15.0 * k as f32, 8.0 * k as f32));
-        h.step();
-    }
-    assert_eq!(cursor(&h), egui::CursorIcon::Grabbing, "closed hand while dragging");
-    h.event(egui::Event::PointerButton { pos: over_card + Vec2::new(150.0, 80.0), button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::SHIFT });
-    hold_shift(&h, false);
-    steps(&mut h, 2);
-
-    let app = h.state();
-    let moved = (app.world.camera.center - cam_before) * app.world.camera.zoom;
-    assert!((moved + Vec2::new(150.0, 80.0)).length() < 20.0, "the view follows the hand: {moved:?}");
-    assert_eq!(app.world.card(&id).unwrap().rect, card_before, "the card does not move");
-    assert_ne!(app.world.focused.as_deref(), Some(id.as_str()), "Shift + drag does not select the terminal");
-    assert_ne!(cursor(&h), egui::CursorIcon::Grab, "no hand once Shift is released");
-}
-
-#[test]
-fn dragging_empty_canvas_shows_the_closed_hand() {
-    let dir = temp_dir("hand-bg");
-    let mut h = harness(&dir);
-    steps(&mut h, 2);
-    let p = h.state().viewport().center();
-    h.drag_at(p);
-    h.step();
-    for k in 1..=5 {
-        h.hover_at(p + Vec2::new(10.0 * k as f32, 0.0));
-        h.step();
-    }
-    assert_eq!(cursor(&h), egui::CursorIcon::Grabbing);
-    h.drop_at(p + Vec2::new(50.0, 0.0));
-    steps(&mut h, 2);
-}
-
-// --- Groups fitted to their content, terminals changing groups ------------------------------
-
-/// Drags the card's title bar by `delta` (screen pixels), in small steps, then drops it.
-fn drag_card_by(h: &mut Harness<'_, App>, id: &str, delta: Vec2) {
-    let title = screen_of(h, h.state().world.card(id).unwrap().rect).min + Vec2::new(150.0, 8.0);
-    h.drag_at(title);
-    h.step();
-    for k in 1..=10 {
-        h.hover_at(title + delta * (k as f32 / 10.0));
-        h.step();
-    }
-    h.drop_at(title + delta);
-    steps(h, 3);
-}
+// --- Terminals changing groups -----------------------------------------------------------------
 
 fn group_of(h: &Harness<'_, App>, card: &str) -> Option<String> {
     h.state().world.card(card).unwrap().project.clone()
-}
-
-/// Union of the members + padding: what the frame must be.
-fn members_fit(h: &Harness<'_, App>, project: &str) -> Rect {
-    let w = &h.state().world;
-    w.members(project).map(|c| c.rect).reduce(|a, b| a.union(b)).unwrap().expand(tcanvas::shell::world::PROJECT_PAD)
 }
 
 fn right_click_at(h: &mut Harness<'_, App>, p: Pos2) {
@@ -1203,32 +1023,6 @@ fn right_click_at(h: &mut Harness<'_, App>, p: Pos2) {
         h.step();
     }
     steps(h, 2);
-}
-
-#[test]
-fn nudging_a_card_against_the_edge_never_grows_the_group_beyond_its_content() {
-    let dir = temp_dir("group-fit");
-    let mut h = harness(&dir);
-    add_project(&mut h, "api", Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 600.0)));
-    add_card(&mut h, "a", pos2(40.0, 40.0));
-    let b = add_card(&mut h, "b", pos2(700.0, 40.0));
-    steps(&mut h, 2);
-    h.get_by_label(&project_row("api")).click();
-    steps(&mut h, 45);
-    // Twenty small nudges toward the right edge: the frame follows the card, never beyond it.
-    for _ in 0..20 {
-        drag_card_by(&mut h, &b, Vec2::new(30.0, 0.0));
-        assert_eq!(group_of(&h, &b).as_deref(), Some("p-api"), "stays in the group");
-        assert_eq!(project_rect(&h, "p-api"), members_fit(&h, "p-api"));
-    }
-    let wide = project_rect(&h, "p-api");
-    // It ended up out of view: recenter on it before bringing it back.
-    h.state_mut().world.camera.center = h.state().world.card(&b).unwrap().rect.center();
-    steps(&mut h, 2);
-    // And bringing it back shrinks the frame.
-    drag_card_by(&mut h, &b, Vec2::new(-200.0, 0.0));
-    assert!(project_rect(&h, "p-api").width() < wide.width());
-    assert_eq!(project_rect(&h, "p-api"), members_fit(&h, "p-api"));
 }
 
 #[test]
@@ -1243,14 +1037,14 @@ fn move_to_menu_sends_a_terminal_to_another_group_from_its_space() {
     h.get_by_label(&project_row("api")).click();
     steps(&mut h, 45);
 
-    let title = screen_of(&h, h.state().world.card(&a).unwrap().rect).min + Vec2::new(150.0, 8.0);
+    let title = screen_of(&h, &a).min + Vec2::new(150.0, 8.0);
     right_click_at(&mut h, title);
     h.get_by_label("Déplacer vers").click();
     steps(&mut h, 2);
     h.get_by_label("web").click();
     steps(&mut h, 3);
     assert_eq!(group_of(&h, &a).as_deref(), Some("p-web"));
-    assert!(project_rect(&h, "p-web").contains_rect(h.state().world.card(&a).unwrap().rect), "placed inside web's frame");
+    assert!(h.state().world.project("p-web").unwrap().tiles.contains(&a), "in web's tiles");
     assert!(h.query_by_label("Fermer le terminal a").is_none(), "it left the open space");
     // The toast says where it went; a click takes you there.
     h.get_by_label("Déplacé vers « web »").click();
@@ -1339,16 +1133,7 @@ fn linking_a_folder_from_the_header_opens_new_terminals_there_and_watches_it() {
     assert!(h.state().agent_sent().contains(&protocol::AgentCmd::Watch { key: "p-api".into(), path: linked.into() }), "the agent watches the folder");
 
     // A terminal created in the group starts in that folder.
-    steps(&mut h, 30); // otherwise the label click and the double-click make a triple-click
-    // In the frame's padding, bottom-left corner (the screen's bottom-right is the minimap's).
-    let inside = screen_of(&h, project_rect(&h, "p-api")).left_bottom() + Vec2::new(10.0, -10.0);
-    h.drag_at(inside);
-    h.step();
-    h.drop_at(inside);
-    h.step();
-    h.drag_at(inside);
-    h.step();
-    h.drop_at(inside);
+    h.get_by_label("Terminal").click();
     steps(&mut h, 3);
     let card = h.state().world.cards.last().unwrap().clone();
     assert_ne!(card.id, a, "terminal created");
@@ -1368,15 +1153,14 @@ fn changes_panel_follows_the_ai_and_shows_diffs() {
     let now = tcanvas::shell::world::unix_now();
     h.state_mut().dispatch(vec![Event::Agent(changes("p-api", &[("src/old.rs", now - 600), ("src/main.rs", now - 1)]))]);
     steps(&mut h, 40);
-    // A view moved by hand: the drawer opening does not move the cards.
-    pan_by_hand(&mut h, Vec2::new(40.0, -30.0));
-    let card_rect = |h: &Harness<'_, App>| screen_of(h, h.state().world.cards[0].rect);
-    let before = card_rect(&h);
+    // The drawer takes its room from the bottom: the tile gets shorter, its top stays.
+    let card = h.state().world.cards[0].id.clone();
+    let before = screen_of(&h, &card);
 
     h.get_by_label("Changements 2").click();
     steps(&mut h, 3);
-    let after = card_rect(&h);
-    assert!((after.min - before.min).length() < 0.5, "opening the panel does not move the cards: {before:?} -> {after:?}");
+    let after = screen_of(&h, &card);
+    assert!(after.min == before.min && after.max.y < before.max.y - 100.0, "the tile makes room for the panel: {before:?} -> {after:?}");
     assert!(h.query_by_label("Fichier modifié src/main.rs").is_some() && h.query_by_label("Fichier modifié src/old.rs").is_some());
     assert!(h.query_by_label("main").is_some());
     // "Follow": the last touched file is shown automatically.
@@ -1394,7 +1178,7 @@ fn changes_panel_follows_the_ai_and_shows_diffs() {
 
     // The panel state is saved; the canvas makes room for it.
     assert!(h.state().world.changes_open);
-    assert!(h.state().viewport().max.y < 900.0 - 44.0 - 300.0, "the canvas makes room for the drawer");
+    assert!(h.state().room().max.y < 900.0 - 44.0 - 300.0, "the canvas makes room for the drawer");
     h.get_by_label("Changements 2").click();
     steps(&mut h, 3);
     assert!(h.query_by_label("Fichier modifié src/main.rs").is_none(), "panel closed");
@@ -1408,7 +1192,7 @@ fn the_interface_follows_the_system_language() {
     h.state_mut().world.projects[0].cwd = Some("~/api".into());
     add_card(&mut h, "a", pos2(40.0, 40.0));
     steps(&mut h, 2);
-    assert!(h.query_by_label("Project").is_some() && h.query_by_label("Fit").is_some());
+    assert!(h.query_by_label("Project").is_some() && h.query_by_label("Settings").is_some());
     h.get_by_label(&project_row("api")).click();
     steps(&mut h, 45);
     let now = tcanvas::shell::world::unix_now();
@@ -1422,34 +1206,9 @@ fn the_interface_follows_the_system_language() {
     h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Diff { key: "p-api".into(), file: "src/main.rs".into(), text: String::new(), truncated: false, problem: Some(protocol::Problem::NoDiff) })]);
     steps(&mut h, 3);
     assert!(h.query_by_label("No difference from HEAD.").is_some());
-    // Framed again in the room the panel leaves.
-    h.get_by_label("Fit").click();
-    steps(&mut h, 45);
     h.get_by_label("Close terminal a").click();
     steps(&mut h, 3);
     assert!(h.query_by_label("Close “a”?").is_some() && h.query_by_label("Cancel").is_some(), "confirmation dialog in English");
-}
-
-#[test]
-fn a_terminal_dropped_onto_another_takes_its_place_and_the_group_rearranges() {
-    let dir = temp_dir("group-settle");
-    let mut h = harness(&dir);
-    add_project(&mut h, "api", Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 500.0)));
-    let big = add_card(&mut h, "big", pos2(40.0, 40.0));
-    h.state_mut().world.card_mut(&big).unwrap().rect = Rect::from_min_size(pos2(40.0, 40.0), Vec2::new(900.0, 500.0));
-    let new = add_card(&mut h, "new", pos2(1200.0, 40.0));
-    h.state_mut().world.camera = tcanvas::shell::world::Camera { center: pos2(800.0, 300.0), zoom: 0.6 };
-    steps(&mut h, 3);
-
-    // As in the screenshot: the new terminal dropped right on top of the other.
-    let target = screen_of(&h, h.state().world.card(&big).unwrap().rect).center();
-    let from = screen_of(&h, h.state().world.card(&new).unwrap().rect).center();
-    drag_card_by(&mut h, &new, target - from);
-    let w = &h.state().world;
-    let (a, b) = (w.card(&big).unwrap().rect, w.card(&new).unwrap().rect);
-    assert!(a.center().distance(b.center()) > 10.0 && !a.intersects(b), "no overlap: {a:?} / {b:?}");
-    assert!((b.center() - w.camera.to_world(target, h.state().viewport())).length() < 40.0, "the dropped terminal stays where it was dropped");
-    assert_eq!(project_rect(&h, "p-api"), members_fit(&h, "p-api"), "the frame refits");
 }
 
 // --- Top bar filter ---------------------------------------------------------------------------
@@ -1491,7 +1250,7 @@ fn click_label_while(h: &mut Harness<'_, App>, label: &str, mut tick: impl FnMut
 }
 
 #[test]
-fn status_filter_frames_its_terminals_and_clearing_it_brings_the_view_back() {
+fn status_filter_dims_the_other_terminals_until_it_is_cleared() {
     let dir = temp_dir("filter-status");
     let mut h = harness(&dir);
     let stuck = add_card(&mut h, "stuck", pos2(6000.0, 4000.0));
@@ -1500,24 +1259,23 @@ fn status_filter_frames_its_terminals_and_clearing_it_brings_the_view_back() {
     set_status(&mut h, &stuck, TermStatus::Running);
     set_status(&mut h, &stuck, TermStatus::WaitingInput);
     set_status(&mut h, &idle, TermStatus::Idle);
-    let before = tcanvas::shell::world::Camera { center: pos2(300.0, 150.0), zoom: 0.8 };
-    h.state_mut().world.camera = before;
     steps(&mut h, 3);
 
     // During the click, "busy" flips between running / idle (Claude at work): the bar does not move.
     let flip = |h: &mut Harness<'_, App>, k: usize| set_status(h, &busy, if k.is_multiple_of(2) { TermStatus::Running } else { TermStatus::Idle });
     click_label_while(&mut h, "1 en attente", flip);
     steps(&mut h, 45);
-    let stuck_rect = h.state().world.card(&stuck).unwrap().rect;
+    let dimmed = |h: &Harness<'_, App>| h.state().world.cards.iter().map(|c| h.state().filters.dims(&h.state().world, c)).collect::<Vec<_>>();
     assert!(h.state().filters.is_active());
-    assert!(sees_whole(&h, stuck_rect), "the view frames the waiting terminal");
+    screen_of(&h, &stuck);
+    assert_eq!(dimmed(&h), [false, true, true], "the others are dimmed");
     assert!(h.query_by_label_contains("Effacer le filtre (1/3)").is_some(), "match count");
 
-    // Clicking the chip again clears the filter: everything reappears and the previous view returns.
+    // Clicking the chip again clears the filter: nothing is dimmed any more.
     click_label_while(&mut h, "1 en attente", flip);
     steps(&mut h, 45);
     assert!(!h.state().filters.is_active(), "filter cleared");
-    assert_eq!(h.state().world.camera, before, "back to the view from before the filter");
+    assert_eq!(dimmed(&h), [false; 3]);
 }
 
 #[test]
@@ -1526,7 +1284,6 @@ fn clear_button_removes_the_text_filter_too() {
     let mut h = harness(&dir);
     add_card(&mut h, "api", pos2(0.0, 0.0));
     add_card(&mut h, "blog", pos2(3000.0, 0.0));
-    let before = h.state().world.camera;
     steps(&mut h, 2);
     ctrl_shift(&h, Key::F);
     steps(&mut h, 2);
@@ -1534,11 +1291,11 @@ fn clear_button_removes_the_text_filter_too() {
     steps(&mut h, 2);
     h.key_press(Key::Enter);
     steps(&mut h, 45);
-    assert!(sees_whole(&h, h.state().world.cards[1].rect), "Enter frames the matches");
+    let blog = h.state().world.cards[1].id.clone();
+    screen_of(&h, &blog);
     h.get_by_label_contains("Effacer le filtre (1/2)").click();
     steps(&mut h, 45);
     assert!(!h.state().filters.is_active() && h.state().filters.text.is_empty());
-    assert_eq!(h.state().world.camera, before);
 }
 
 // --- Opening a terminal in the open group ----------------------------------------------------
@@ -1562,8 +1319,8 @@ fn the_header_is_the_only_row_above_the_canvas_and_keeps_its_height() {
     h.get_by_label(&project_row("api")).click();
     for _ in 0..30 {
         h.step();
-        assert!((h.state().viewport().min.y - 52.0).abs() <= 1.0, "52 points: {:?}", h.state().viewport());
-        assert!((h.state().viewport().max.y - (900.0 - 44.0)).abs() <= 1.0, "then the status bar: {:?}", h.state().viewport());
+        assert!((h.state().room().min.y - 52.0).abs() <= 1.0, "52 points: {:?}", h.state().room());
+        assert!((h.state().room().max.y - (900.0 - 44.0)).abs() <= 1.0, "then the status bar: {:?}", h.state().room());
     }
     assert!(h.query_by_label("Ouvrir le projet site-web, fichiers en cours d'écriture").is_some());
     let button = h.get_by_label("Terminal").rect();
@@ -1590,7 +1347,6 @@ fn button_names_are_words_without_symbols() {
                 "Agrandir le panneau",
                 "Fermer le panneau",
                 "Filtrer les terminaux",
-                "Tout voir",
                 "Afficher les raccourcis clavier",
             ],
         ),
@@ -1608,7 +1364,6 @@ fn button_names_are_words_without_symbols() {
                 "Enlarge the panel",
                 "Close the panel",
                 "Filter the terminals",
-                "Fit",
                 "Show the keyboard shortcuts",
             ],
         ),
@@ -1642,6 +1397,8 @@ fn every_way_to_open_a_terminal_works_inside_an_open_group() {
     let dir = temp_dir("group-new-terminal");
     let mut h = harness(&dir);
     linked_groups(&mut h);
+    // Every new terminal on screen, whatever the window: the grid.
+    h.state_mut().world.settings.placement = tcanvas::features::settings::Placement::Grid;
     let first = add_card(&mut h, "first", pos2(40.0, 40.0));
     steps(&mut h, 2);
     h.get_by_label(&project_row("api")).click();
@@ -1655,8 +1412,8 @@ fn every_way_to_open_a_terminal_works_inside_an_open_group() {
     assert_eq!(count(&h), 2);
     let card = newest(&h);
     assert_eq!(card.cwd.as_deref(), Some("/home/me/api"), "in the linked folder");
-    let first_rect = h.state().world.card(&first).unwrap().rect;
-    assert!(card.rect.min.x > first_rect.max.x && !card.rect.intersects(first_rect), "placed next to it, without overlap");
+    let (first_rect, rect) = (screen_of(&h, &first), screen_of(&h, &card.id));
+    assert!(rect.min.x > first_rect.max.x && !rect.intersects(first_rect), "beside it, without overlap");
 
     // 2. The project's menu, and 3. Ctrl+Shift+N: in the open group.
     h.get_by_label(&project_menu("api")).click();
@@ -1666,7 +1423,7 @@ fn every_way_to_open_a_terminal_works_inside_an_open_group() {
     ctrl_shift(&h, Key::N);
     steps(&mut h, 45);
     assert_eq!(count(&h), 4);
-    let rects: Vec<Rect> = h.state().world.members("p-api").map(|c| c.rect).collect();
+    let rects: Vec<Rect> = h.state().world.members("p-api").map(|c| screen_of(&h, &c.id)).collect();
     for i in 0..rects.len() {
         for j in i + 1..rects.len() {
             assert!(!rects[i].intersects(rects[j]), "overlap {i}/{j}");
@@ -1701,145 +1458,33 @@ fn wheel_at(h: &mut Harness<'_, App>, p: Pos2, dy: f32) {
     steps(h, 40);
 }
 
-#[test]
-fn scrolling_over_a_terminal_or_a_window_never_moves_the_canvas() {
-    let dir = temp_dir("wheel");
-    let mut h = harness(&dir);
-    let focused = add_card(&mut h, "focused", pos2(-600.0, -200.0));
-    let other = add_card(&mut h, "other", pos2(100.0, -200.0));
-    h.state_mut().dispatch(vec![Event::FocusCard(focused.clone())]);
-    h.state_mut().world.camera = tcanvas::shell::world::Camera { center: pos2(0.0, 0.0), zoom: 1.0 };
-    steps(&mut h, 3);
-    let cam = h.state().world.camera;
-    let center_of = |h: &Harness<'_, App>, id: &str| screen_of(h, h.state().world.card(id).unwrap().rect).center();
-
-    for id in [&focused, &other] {
-        let p = center_of(&h, id);
-        wheel_at(&mut h, p, -120.0);
-        assert_eq!(h.state().world.camera, cam, "wheel over terminal {id}: the view does not move");
-    }
-
-    // A window over the canvas ("go to" palette): it keeps the wheel.
-    ctrl_shift(&h, Key::P);
-    steps(&mut h, 2);
-    let p = h.state().viewport().center();
-    wheel_at(&mut h, p, -120.0);
-    assert_eq!(h.state().world.camera, cam, "wheel over the palette");
-    h.key_press(Key::Escape);
-    steps(&mut h, 3);
-
-    // Control: over empty space, the wheel does move the view.
-    let empty = h.state().viewport().center() + Vec2::new(0.0, 330.0);
-    wheel_at(&mut h, empty, -120.0);
-    assert_ne!(h.state().world.camera, cam, "over empty space, the view scrolls");
-}
-
-#[test]
-fn scrolling_the_changes_panel_never_moves_the_canvas() {
-    let dir = temp_dir("wheel-drawer");
-    let mut h = harness(&dir);
-    add_project(&mut h, "api", Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 500.0)));
-    h.state_mut().world.projects[0].cwd = Some("~/api".into());
-    add_card(&mut h, "a", pos2(40.0, 40.0));
-    steps(&mut h, 2);
-    h.get_by_label(&project_row("api")).click();
-    steps(&mut h, 3);
-    let now = tcanvas::shell::world::unix_now();
-    let files: Vec<(String, u64)> = (0..60).map(|i| (format!("src/f{i}.rs"), now - i)).collect();
-    let files: Vec<(&str, u64)> = files.iter().map(|(p, t)| (p.as_str(), *t)).collect();
-    h.state_mut().dispatch(vec![Event::Agent(changes("p-api", &files))]);
-    steps(&mut h, 2);
-    h.get_by_label("Changements 60").click();
-    steps(&mut h, 45);
-    let cam = h.state().world.camera;
-    let p = h.get_by_label("Fichier modifié src/f3.rs").rect().center();
-    wheel_at(&mut h, p, -300.0);
-    assert_eq!(h.state().world.camera, cam);
-}
-
 // --- Nothing ever overlaps -------------------------------------------------------------------
 
 #[test]
 fn terminals_opened_in_a_group_never_overlap_and_leave_the_other_groups_alone() {
     let dir = temp_dir("no-overlap");
     let mut h = harness(&dir);
-    // The two areas overlap: each group is its own canvas, neither moves for the other.
+    // Each group has its own tiles: neither moves for the other.
+    h.state_mut().world.settings.placement = tcanvas::features::settings::Placement::Grid;
     add_project(&mut h, "api", Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 400.0)));
     add_project(&mut h, "web", Rect::from_min_size(pos2(700.0, 0.0), Vec2::new(600.0, 400.0)));
     add_card(&mut h, "a", pos2(40.0, 40.0));
-    let w = add_card(&mut h, "w", pos2(740.0, 40.0));
-    let before = h.state().world.card(&w).unwrap().rect;
+    add_card(&mut h, "w", pos2(740.0, 40.0));
+    let before = h.state().world.project("p-web").unwrap().tiles.clone();
     steps(&mut h, 3);
     for _ in 0..3 {
         h.get_by_label("Terminal").click();
         steps(&mut h, 45);
     }
     let world = &h.state().world;
-    let rects: Vec<Rect> = world.members("p-api").map(|c| c.rect).collect();
+    let rects: Vec<Rect> = world.members("p-api").map(|c| screen_of(&h, &c.id)).collect();
     assert_eq!(rects.len(), 4);
     for i in 0..rects.len() {
         for j in i + 1..rects.len() {
             assert!(!rects[i].intersects(rects[j]), "overlap {i}/{j}");
         }
     }
-    assert_eq!(world.card(&w).unwrap().rect, before);
-}
-
-/// Like the real app: repaint only when something asked for it. A click that starts
-/// a camera flight must be enough, with no further mouse movement.
-#[test]
-fn one_click_on_a_filter_is_enough_to_frame_its_terminals() {
-    let dir = temp_dir("filter-one-click");
-    let mut h = harness(&dir);
-    let stuck = add_card(&mut h, "stuck", pos2(6000.0, 4000.0));
-    add_card(&mut h, "calm", pos2(0.0, 0.0));
-    set_status(&mut h, &stuck, TermStatus::Running);
-    set_status(&mut h, &stuck, TermStatus::WaitingInput);
-    steps(&mut h, 3);
-    let p = h.get_by_label_contains("1 en attente").rect().center();
-    h.event(egui::Event::PointerMoved(p));
-    h.step();
-    for pressed in [true, false] {
-        h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
-        h.step();
-    }
-    // No more events: only the frames the app requested run.
-    let _ = h.try_run();
-    let stuck_rect = h.state().world.card(&stuck).unwrap().rect;
-    assert!(sees_whole(&h, stuck_rect), "a single click frames the waiting terminal");
-}
-
-#[test]
-fn one_click_on_a_filter_frames_its_terminals_inside_an_open_group() {
-    let dir = temp_dir("filter-one-click-space");
-    let mut h = harness(&dir);
-    add_project(&mut h, "api", Rect::from_min_size(Pos2::ZERO, Vec2::new(2400.0, 500.0)));
-    h.state_mut().world.projects[0].cwd = Some("~/api".into());
-    let a = add_card(&mut h, "a", pos2(40.0, 40.0));
-    let b = add_card(&mut h, "b", pos2(700.0, 40.0));
-    let c = add_card(&mut h, "c", pos2(1400.0, 40.0));
-    steps(&mut h, 2);
-    h.get_by_label(&project_row("api")).click();
-    steps(&mut h, 45);
-    for id in [&a, &b] {
-        set_status(&mut h, id, TermStatus::Idle);
-    }
-    set_status(&mut h, &c, TermStatus::Running);
-    h.state_mut().dispatch(vec![Event::FocusCard(a.clone())]);
-    // Looking elsewhere in the group, zoomed in on "a".
-    h.state_mut().world.camera = tcanvas::shell::world::Camera { center: h.state().world.card(&a).unwrap().rect.center(), zoom: 1.0 };
-    let _ = h.try_run();
-    let p = h.get_by_label_contains("1 actif").rect().center();
-    h.event(egui::Event::PointerMoved(p));
-    h.step();
-    for pressed in [true, false] {
-        h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
-        h.step();
-    }
-    let _ = h.try_run();
-    let rect = h.state().world.card(&c).unwrap().rect;
-    let cam = h.state().world.camera;
-    assert!(sees_whole(&h, rect), "a single click frames the running terminal: cam={cam:?} rect={rect:?}");
+    assert_eq!(world.project("p-web").unwrap().tiles, before, "the other project's tiles do not change");
 }
 
 #[test]
@@ -1854,14 +1499,13 @@ fn one_click_on_a_project_opens_it_centered_even_after_wandering_off() {
     h.get_by_label(&project_row("api")).click();
     steps(&mut h, 3);
     // Wander far off in api, switch to web, then a single click to go back to api.
-    h.state_mut().world.camera = tcanvas::shell::world::Camera { center: pos2(-40_000.0, 30_000.0), zoom: 3.0 };
     steps(&mut h, 2);
     h.get_by_label(&project_row("web")).click();
     steps(&mut h, 3);
-    assert!(sees_whole(&h, project_rect(&h, "p-web")));
+    assert!(shows_project(&h, "p-web"));
     h.get_by_label(&project_row("api")).click();
     steps(&mut h, 3);
-    assert!(sees_whole(&h, project_rect(&h, "p-api")), "a single click: api centered and whole");
+    assert!(shows_project(&h, "p-api"), "a single click: api, whole");
 }
 
 // --- Copy / paste and diffs ---------------------------------------------------
@@ -1872,7 +1516,6 @@ fn terminal_clipboard_shortcuts_and_right_click_paste() {
     let mut h = harness(&dir);
     h.state_mut().cards.set_clipboard(Box::new(tcanvas::features::terminal_card::FixedClipboard(Some("echo one\necho two".into()))));
     let id = add_card(&mut h, "api", Pos2::ZERO);
-    h.state_mut().world.camera = tcanvas::shell::world::Camera { center: pos2(250.0, 150.0), zoom: 1.0 };
     h.state_mut().dispatch(vec![Event::FocusCard(id.clone())]);
     steps(&mut h, 2);
 
@@ -1883,7 +1526,7 @@ fn terminal_clipboard_shortcuts_and_right_click_paste() {
     assert_eq!(h.state().cards.written(&id), b"echo one\recho two");
 
     // Right-click in the terminal: pastes too, without a menu.
-    let body = screen_of(&h, h.state().world.card(&id).unwrap().rect).center();
+    let body = screen_of(&h, &id).center();
     h.hover_at(body);
     h.step();
     h.event(egui::Event::PointerButton { pos: body, button: egui::PointerButton::Secondary, pressed: true, modifiers: Modifiers::NONE });
@@ -1902,7 +1545,6 @@ fn pasting_an_image_pastes_the_path_of_a_saved_png() {
     let image = egui::ColorImage::new([2, 2], vec![egui::Color32::RED; 4]);
     h.state_mut().cards.set_clipboard(Box::new(tcanvas::features::terminal_card::FixedImageClipboard(image.clone())));
     let id = add_card(&mut h, "api", Pos2::ZERO);
-    h.state_mut().world.camera = tcanvas::shell::world::Camera { center: pos2(250.0, 150.0), zoom: 1.0 };
     h.state_mut().dispatch(vec![Event::FocusCard(id.clone())]);
     steps(&mut h, 2);
 
@@ -1926,7 +1568,6 @@ fn the_changes_button_opens_the_panel_on_diffs_and_commits() {
     add_project(&mut h, "api", Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 500.0)));
     h.state_mut().world.projects[0].cwd = Some("~/api".into());
     add_card(&mut h, "a", pos2(40.0, 40.0));
-    h.state_mut().world.camera = tcanvas::shell::world::Camera { center: pos2(500.0, 250.0), zoom: 0.8 };
     steps(&mut h, 2);
 
     // Clean repo: the work is in the commits.
@@ -1991,12 +1632,12 @@ fn widget_rect(h: &Harness<'_, App>, label: &str) -> Rect {
 }
 
 #[test]
-fn the_open_group_is_the_whole_canvas() {
+fn the_open_project_fills_the_room() {
     let dir = temp_dir("free-grid");
     let mut h = harness(&dir);
     add_project(&mut h, "api", Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 500.0)));
     add_project(&mut h, "web", Rect::from_min_size(pos2(0.0, 1200.0), Vec2::new(800.0, 500.0)));
-    add_card(&mut h, "a", pos2(40.0, 40.0));
+    let a = add_card(&mut h, "a", pos2(40.0, 40.0));
     let b = add_card(&mut h, "b", pos2(700.0, 40.0));
     steps(&mut h, 2);
 
@@ -2004,19 +1645,11 @@ fn the_open_group_is_the_whole_canvas() {
     steps(&mut h, 45);
     assert!(h.query_by_label("Grille libre").is_none(), "not an option");
 
-    // Its name is in the header, above the canvas, whatever the camera.
-    let pinned = |h: &Harness<'_, App>| header_rect(h).contains_rect(widget_rect(h, &project_title("api")));
-    assert!(pinned(&h));
-    h.state_mut().world.camera.center += Vec2::new(3000.0, 2000.0);
-    steps(&mut h, 2);
-    assert!(pinned(&h), "does not follow the camera");
-    h.state_mut().world.camera.center -= Vec2::new(3000.0, 2000.0);
-    steps(&mut h, 2);
-
-    // Dragged far below, way past the old frame: still in the group, the frame follows.
-    drag_card_by(&mut h, &b, Vec2::new(0.0, 600.0));
-    assert_eq!(group_of(&h, &b).as_deref(), Some("p-api"));
-    assert_eq!(project_rect(&h, "p-api"), members_fit(&h, "p-api"));
+    // Its name is in the header, above the tiles; its terminals share the whole room.
+    assert!(header_rect(&h).contains_rect(widget_rect(&h, &project_title("api"))));
+    let (a, b) = (screen_of(&h, &a), screen_of(&h, &b));
+    let room = h.state().room();
+    assert!(a.union(b).expand(8.0).contains_rect(room) && room.contains_rect(a.union(b)), "the room, all of it: {a:?} {b:?} in {room:?}");
 
     // The header renames the group.
     let title = widget_rect(&h, &project_title("api")).center();
@@ -2290,10 +1923,10 @@ fn long_names_never_overlap_in_a_900_point_window() {
         h.set_size(Vec2::new(900.0, 700.0));
         many_projects(&mut h, 33);
         steps(&mut h, 3);
-        assert_eq!(h.state().viewport().min.x, 56.0, "collapsed in a narrow window");
+        assert_eq!(h.state().room().min.x, 56.0, "collapsed in a narrow window");
         h.get_by_label(if lang == Lang::Fr { "Déplier la colonne" } else { "Expand the rail" }).click();
         steps(&mut h, 3);
-        let canvas = h.state().viewport();
+        let canvas = h.state().room();
         assert_eq!(canvas.min.x, 288.0, "it can still be expanded");
         let rows = rail_rows(&h, 33);
         for (n, row) in rows.iter().enumerate() {
@@ -2308,7 +1941,7 @@ fn a_narrow_window_collapses_the_rail_for_as_long_as_it_is_narrow() {
     let dir = temp_dir("rail-narrow");
     let mut h = harness(&dir);
     three_projects(&mut h);
-    let left = |h: &Harness<'_, App>| h.state().viewport().min.x;
+    let left = |h: &Harness<'_, App>| h.state().room().min.x;
     let resize = |h: &mut Harness<'_, App>, width: f32| {
         h.set_size(Vec2::new(width, 800.0));
         steps(h, 3);
@@ -2349,7 +1982,7 @@ fn the_collapsed_rail_survives_a_restart() {
     }
     let mut h = harness_in(&dir, Lang::En);
     steps(&mut h, 3);
-    assert_eq!(h.state().viewport().min.x, 56.0);
+    assert_eq!(h.state().room().min.x, 56.0);
     assert!(h.query_by_label("Expand the rail").is_some() && h.query_by_label("2 more projects").is_some());
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -2448,39 +2081,30 @@ fn the_collapsed_rail_keeps_the_open_project_and_the_waiting_ones() {
 }
 
 #[test]
-fn toggling_the_rail_frames_the_view_again_unless_the_user_moved_it() {
+fn toggling_the_rail_gives_its_room_to_the_tiles() {
     let dir = temp_dir("rail-framing");
     let mut h = harness(&dir);
     add_project(&mut h, "api", Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0)));
     let card = add_card(&mut h, "server", pos2(0.0, 0.0));
     add_card(&mut h, "logs", pos2(1100.0, 700.0));
     h.state_mut().dispatch(vec![Event::EnterSpace("p-api".into())]);
-    steps(&mut h, 45);
-    let on_screen = |h: &Harness<'_, App>| screen_of(h, h.state().world.card(&card).unwrap().rect);
-    let centered = |h: &Harness<'_, App>| (screen_of(h, project_rect(h, "p-api")).center() - h.state().viewport().center()).length() < 1.0;
-    assert!(centered(&h));
-    let zoom = h.state().world.camera.zoom;
+    steps(&mut h, 3);
+    let left = |h: &Harness<'_, App>| screen_of(h, &card).min.x - h.state().room().min.x;
+    let gap = left(&h);
+    assert!(gap > 0.0 && gap < 12.0, "against the room's left edge: {gap}");
     for label in ["Replier la colonne", "Déplier la colonne"] {
+        let before = h.state().room();
         h.get_by_label(label).click();
         steps(&mut h, 3);
-        assert!(centered(&h) && sees_whole(&h, project_rect(&h, "p-api")), "{label}: framed in the new room");
+        assert_ne!(h.state().room(), before, "{label}: the room changed");
+        assert_eq!(left(&h), gap, "{label}: the tiles follow it");
+        assert!(shows_project(&h, "p-api"));
     }
-    assert!((h.state().world.camera.zoom - zoom).abs() < 1e-4);
-
-    // Panned by hand: the cards stay where they are, whatever the rail does.
-    pan_by_hand(&mut h, Vec2::new(40.0, -30.0));
-    let before = on_screen(&h);
-    let same = |h: &Harness<'_, App>| (on_screen(h).min - before.min).length() < 0.5 && (on_screen(h).size() - before.size()).length() < 0.5;
-    for label in ["Replier la colonne", "Déplier la colonne"] {
-        h.get_by_label(label).click();
-        steps(&mut h, 3);
-        assert!(same(&h), "{label}: {before:?} -> {:?}", on_screen(&h));
-    }
-    // Collapsed by a window getting narrow: both edges of the canvas move at once.
+    // Collapsed by a window getting narrow: the same.
     h.set_size(Vec2::new(950.0, 900.0));
     steps(&mut h, 3);
-    assert_eq!(h.state().viewport().min.x, 56.0);
-    assert!(same(&h), "{before:?} -> {:?}", on_screen(&h));
+    assert_eq!(h.state().room().min.x, 56.0);
+    assert_eq!(left(&h), gap);
 }
 
 #[test]
@@ -2491,7 +2115,7 @@ fn toasts_stay_clear_of_the_rail() {
     let inform = || Event::Inform { title: "Un titre".into(), body: "Un texte".into() };
     h.state_mut().dispatch(vec![inform()]);
     let clear = |h: &Harness<'_, App>| {
-        let (toast, canvas) = (h.get_by_label("Un titre").rect(), h.state().viewport());
+        let (toast, canvas) = (h.get_by_label("Un titre").rect(), h.state().room());
         assert!(canvas.contains_rect(toast) && toast.min.x < canvas.min.x + 60.0 && toast.max.y > canvas.max.y - 80.0, "{toast:?} in {canvas:?}");
     };
     steps(&mut h, 3);
@@ -2648,8 +2272,8 @@ fn the_branch_menu_lists_the_repository_and_its_terminals() {
 
     // The badges in the card headers.
     let badge = h.get_by_label("Branche : feat/invoices · invoices").rect();
-    let card = screen_of(&h, h.state().world.card(&nested).unwrap().rect);
-    assert!(card.contains_rect(badge) && badge.max.y <= card.min.y + 28.0 * h.state().world.camera.zoom + 1.0, "in the title bar: {badge:?} {card:?}");
+    let card = screen_of(&h, &nested);
+    assert!(card.contains_rect(badge) && badge.max.y <= card.min.y + 28.0 + 1.0, "in the title bar: {badge:?} {card:?}");
     assert!(h.query_by_label("Branche : main").is_some());
 
     // Clicking a terminal in the menu flies to it.
@@ -2673,42 +2297,20 @@ fn the_branch_menu_lists_the_repository_and_its_terminals() {
     assert!(h.query_by_label_contains("Branche : feat/invoices").is_none());
 }
 
-/// The user pans the view by dragging empty canvas (near the viewport's bottom left corner).
-fn pan_by_hand(h: &mut Harness<'_, App>, by: Vec2) {
-    let vp = h.state().viewport();
-    let from = pos2(vp.min.x + 15.0, vp.max.y - 15.0);
-    let camera = h.state().world.camera;
-    h.drag_at(from);
-    h.step();
-    for k in 1..=4 {
-        h.hover_at(from + by * (k as f32 / 4.0));
-        h.step();
-    }
-    h.drop_at(from + by);
-    steps(h, 2);
-    assert_ne!(h.state().world.camera, camera, "the view moved");
-}
-
-/// Worktrees listed, gone or linked: the canvas keeps its place, framed or not.
+/// Worktrees listed, gone or linked: the tiles keep their place.
 #[test]
 fn cards_stay_put_when_worktrees_appear() {
     let dir = temp_dir("worktrees-still");
     let mut h = harness(&dir);
     let (main, _) = shop_group(&mut h);
-    let on_screen = |h: &Harness<'_, App>| screen_of(h, h.state().world.card(&main).unwrap().rect);
-    for moved in [false, true] {
-        if moved {
-            pan_by_hand(&mut h, Vec2::new(40.0, -30.0));
-        } else {
-            assert!(sees_whole(&h, project_rect(&h, "p-shop")), "framed under the header");
-        }
-        let (before, viewport) = (on_screen(&h), h.state().viewport());
-        for (list, others) in [(shop_worktrees("p-shop"), true), (only_main("p-shop"), false)] {
-            h.state_mut().dispatch(vec![list]);
-            steps(&mut h, 3);
-            assert_eq!(h.query_by_label("Branche main").is_none(), others, "the button says so");
-            assert_eq!((h.state().viewport(), on_screen(&h)), (viewport, before), "moved by hand: {moved}");
-        }
+    let on_screen = |h: &Harness<'_, App>| screen_of(h, &main);
+    assert!(shows_project(&h, "p-shop"), "under the header");
+    let (before, room) = (on_screen(&h), h.state().room());
+    for (list, others) in [(shop_worktrees("p-shop"), true), (only_main("p-shop"), false)] {
+        h.state_mut().dispatch(vec![list]);
+        steps(&mut h, 3);
+        assert_eq!(h.query_by_label("Branche main").is_none(), others, "the button says so");
+        assert_eq!((h.state().room(), on_screen(&h)), (room, before));
     }
 }
 
@@ -3091,11 +2693,10 @@ fn a_lone_main_checkout_with_merged_branches() {
 fn a_terminal_that_does_not_fit_in_the_branch_menu_goes_to_the_next_line() {
     let dir = temp_dir("branch-menu-wrap");
     let mut h = harness_in(&dir, Lang::En);
-    let (main, _) = shop_group(&mut h);
-    let at = h.state().world.card(&main).unwrap().rect;
+    let _ = shop_group(&mut h);
     let mut names = Vec::new();
     for n in 0..4 {
-        let id = add_card(&mut h, "terminal-of-the-shop", pos2(at.min.x + 30.0 * n as f32, at.max.y + 40.0));
+        let id = add_card(&mut h, "terminal-of-the-shop", Pos2::ZERO);
         let card = h.state_mut().world.card_mut(&id).unwrap();
         (card.cwd, card.project) = (Some("/home/me/shop".into()), Some("p-shop".into()));
         names.push(format!("terminal-of-the-shop ({})", n + 1));
@@ -3421,7 +3022,7 @@ fn group_with_messages(h: &mut Harness<'_, App>, messages: &[(&str, &str, bool)]
 
 /// Right-click on the card's title bar: its menu.
 fn card_menu(h: &mut Harness<'_, App>, id: &str) {
-    let title = screen_of(h, h.state().world.card(id).unwrap().rect).min + Vec2::new(150.0, 8.0);
+    let title = screen_of(h, id).min + Vec2::new(150.0, 8.0);
     right_click_at(h, title);
 }
 
@@ -3529,7 +3130,7 @@ fn a_card_that_cannot_take_a_message_says_so_and_keeps_the_text() {
     assert!(h.query_by_label("Texte tapé dans « srv » mais pas validé : son volet affiche un écran tmux (clock-mode) : fermez-le d'abord.").is_some());
 
     // Still starting (its start command not handed over yet): refused too.
-    h.state_mut().dispatch(vec![Event::NewCard { at: None, project: Some("p-api".into()), command: Some("claude".into()), setup: None, cwd: None }]);
+    h.state_mut().dispatch(vec![Event::NewCard { project: Some("p-api".into()), command: Some("claude".into()), setup: None, cwd: None }]);
     steps(&mut h, 45);
     let starting = h.state().world.members("p-api").last().unwrap().id.clone();
     h.state_mut().dispatch(vec![Event::SendText { card: starting.clone(), text: "go".into(), enter: true, only_if_ready: false, agent: None }]);
@@ -3638,7 +3239,6 @@ fn keys_and_clicks_still_do_what_they_did() {
     let mut h = harness(&dir);
     h.state_mut().cards.set_clipboard(Box::new(tcanvas::features::terminal_card::FixedClipboard(Some("clip".into()))));
     let id = add_card(&mut h, "api", Pos2::ZERO);
-    h.state_mut().world.camera = tcanvas::shell::world::Camera { center: pos2(250.0, 150.0), zoom: 1.0 };
     h.state_mut().dispatch(vec![Event::FocusCard(id.clone())]);
     steps(&mut h, 2);
     h.event(egui::Event::Copy);
@@ -3650,7 +3250,7 @@ fn keys_and_clicks_still_do_what_they_did() {
     ctrl_shift(&h, Key::C);
     steps(&mut h, 2);
     assert_eq!(h.state().cards.written(&id), b"\x03a\rb", "Ctrl+Shift+C: nothing sent");
-    let body = screen_of(&h, h.state().world.card(&id).unwrap().rect).center();
+    let body = screen_of(&h, &id).center();
     h.hover_at(body);
     h.step();
     h.event(egui::Event::ModifiersChanged(Modifiers::ALT));
@@ -3850,8 +3450,7 @@ fn a_worktree_is_created_from_the_group_and_a_card_opens_in_it() {
     assert_eq!(world.cards.len(), cards + 1);
     let card = world.cards.iter().find(|c| c.cwd.as_deref() == Some(path)).expect("a card in the new worktree");
     assert_eq!(card.project.as_deref(), Some("p-shop"));
-    let others = world.members("p-shop").filter(|c| c.id != card.id).map(|c| c.rect).reduce(|a, b| a.union(b)).unwrap();
-    assert!(card.rect.min.x >= others.max.x, "right of the group's other cards: {:?} / {others:?}", card.rect);
+    assert_eq!(world.project("p-shop").unwrap().tiles.cards().last(), Some(&card.id), "a tile of the group");
     assert_eq!(h.state().cards.pending_command(&card.id), None, "a plain shell");
     let card = card.id.clone();
 
@@ -4368,7 +3967,7 @@ fn quick_add_field<'a>(h: &'a Harness<'_, App>) -> egui_kittest::Node<'a> {
 
 /// The widgets of the drawer with that role: between the canvas and the status bar.
 fn in_drawer<'a>(h: &'a Harness<'_, App>, role: egui::accesskit::Role) -> impl Iterator<Item = egui_kittest::Node<'a>> {
-    let (top, bottom) = (h.state().viewport().max.y, h.ctx.content_rect().max.y - 44.0);
+    let (top, bottom) = (h.state().room().max.y, h.ctx.content_rect().max.y - 44.0);
     h.query_all_by_role(role).filter(move |n| n.rect().min.y >= top && n.rect().max.y <= bottom)
 }
 
@@ -5236,7 +4835,7 @@ fn orphaned_sessions_go_to_one_recovered_project_without_leaving_the_open_one() 
     steps(&mut h, 2);
     let w = &h.state().world;
     assert_eq!(w.card("two").unwrap().project.as_ref(), Some(&id), "reused even when renamed");
-    assert!(!w.cards[0].rect.intersects(w.cards[1].rect));
+    assert_eq!(w.project(&id).unwrap().tiles.cards(), ["one", "two"], "each in a tile");
     assert_eq!(w.projects.len(), 4);
 }
 
@@ -5260,7 +4859,8 @@ fn a_layout_saved_on_the_overview_opens_a_project_and_loses_nothing() {
     let mut h = harness(&dir);
     steps(&mut h, 4);
     assert_eq!(h.state().world.space.as_deref(), Some("p-api"));
-    assert!(sees_whole(&h, project_rect(&h, "p-api")), "framed");
+    assert!(shows_project(&h, "p-api"));
+    screen_of(&h, "a");
     assert!(h.query_by_label(&linked_chip("web")).is_some(), "link kept");
     h.get_by_label(&project_row("Terminaux retrouvés")).click();
     steps(&mut h, 3);
@@ -5275,7 +4875,7 @@ fn the_menus_never_take_a_terminal_out_of_every_project() {
     three_projects(&mut h);
     let a = add_card(&mut h, "a", pos2(50.0, 50.0));
     steps(&mut h, 2);
-    let title = screen_of(&h, h.state().world.card(&a).unwrap().rect).min + Vec2::new(150.0, 8.0);
+    let title = screen_of(&h, &a).min + Vec2::new(150.0, 8.0);
     right_click_at(&mut h, title);
     h.get_by_label("Déplacer vers").click();
     steps(&mut h, 2);
@@ -5326,20 +4926,6 @@ fn a_terminal_moved_out_of_sight_loses_the_keyboard() {
     steps(&mut h, 2);
     assert_eq!(h.state().world.focused, None);
     assert!(h.state().cards.written(&a).is_empty());
-}
-
-#[test]
-fn closing_a_project_during_a_camera_flight_still_frames_the_next_one() {
-    let dir = temp_dir("close-flight");
-    let mut h = harness(&dir);
-    three_projects(&mut h);
-    let far = Rect::from_min_size(pos2(-9000.0, -9000.0), Vec2::splat(500.0));
-    h.state_mut().dispatch(vec![Event::FitRect(far)]);
-    steps(&mut h, 3);
-    h.state_mut().dispatch(vec![Event::RemoveProject("p-api".into())]);
-    steps(&mut h, 45);
-    assert_eq!(h.state().world.space.as_deref(), Some("p-web"));
-    assert!(sees_whole(&h, project_rect(&h, "p-web")));
 }
 
 // --- Changes: split and line wrap ------------------------------------------------------
@@ -6812,7 +6398,7 @@ fn ctrl_shift_q_hides_it_and_the_choice_is_kept() {
     steps(&mut h, 3);
     ctrl_shift(&h, Key::Q);
     steps(&mut h, 3);
-    assert_eq!(h.state().viewport().min.x, 288.0);
+    assert_eq!(h.state().room().min.x, 288.0);
     assert!(h.query_by_label(hide).is_some() && !h.state().world.queue_hidden);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -6891,10 +6477,10 @@ fn a_long_queue_scrolls_by_itself_and_leaves_room_for_the_projects() {
     let first = |h: &Harness<'_, App>| queue_row(h, "#r0 Review 0 ").rect();
     let before = first(&h);
     assert!(before.min.x >= 0.0 && before.max.x <= 288.0, "{before:?}");
-    let (camera, projects) = (h.state().world.camera, rail_rows(&h, 33)[0]);
+    let projects = rail_rows(&h, 33)[0];
     wheel_at(&mut h, before.center(), -200.0);
     assert!((first(&h).min.y - (before.min.y - 200.0)).abs() < 1.0, "scrolled: {before:?} {:?}", first(&h));
-    assert_eq!((h.state().world.camera, rail_rows(&h, 33)[0]), (camera, projects), "alone");
+    assert_eq!(rail_rows(&h, 33)[0], projects, "alone");
 }
 
 // --- The agent stops during a worktree's creation -------------------------------------------
@@ -7787,12 +7373,6 @@ fn drawer_tab(h: &Harness<'_, App>) -> Option<tcanvas::features::drawer::Tab> {
     tcanvas::features::drawer::open_tab(&h.state().world)
 }
 
-/// The view is the app's framing of the open project.
-fn framed(h: &Harness<'_, App>) -> bool {
-    let project = project_rect(h, "p-shop");
-    (screen_of(h, project).center() - h.state().viewport().center()).length() < 1.0 && sees_whole(h, project)
-}
-
 fn type_text(h: &mut Harness<'_, App>, text: &str) {
     h.event(egui::Event::Text(text.into()));
     steps(h, 2);
@@ -7806,25 +7386,25 @@ fn the_status_bar_opens_and_closes_each_tab() {
         let mut h = harness(&dir);
         drawer_scene(&mut h);
         assert_eq!(drawer_tab(&h), None, "closed by default");
-        let full = h.state().viewport();
+        let full = h.state().room();
         assert!(h.query_by_label("Fermer le panneau").is_none() && h.query_by_label(EDGE_FR).is_none());
         for (button, tab, shown) in [("Changements 2", Tab::Changes, "Fichier modifié src/main.rs"), ("Tâches 4", Tab::Tasks, "Invoice PDF")] {
             h.get_by_label(button).click();
             steps(&mut h, 3);
             assert_eq!(drawer_tab(&h), Some(tab));
-            assert!(h.get_by_label(shown).rect().min.y > h.state().viewport().max.y, "{shown}: under the canvas");
+            assert!(h.get_by_label(shown).rect().min.y > h.state().room().max.y, "{shown}: under the canvas");
             h.get_by_label(button).click();
             steps(&mut h, 3);
             assert_eq!(drawer_tab(&h), None);
-            assert!(h.query_by_label(shown).is_none() && h.state().viewport() == full, "{button}: closed");
+            assert!(h.query_by_label(shown).is_none() && h.state().room() == full, "{button}: closed");
         }
         // One at a time: the other tab takes its place, at the same height.
         h.get_by_label("Tâches 4").click();
         steps(&mut h, 3);
-        let canvas = h.state().viewport();
+        let canvas = h.state().room();
         h.get_by_label("Changements 2").click();
         steps(&mut h, 3);
-        assert_eq!((drawer_tab(&h), h.state().viewport()), (Some(Tab::Changes), canvas));
+        assert_eq!((drawer_tab(&h), h.state().room()), (Some(Tab::Changes), canvas));
         h.get_by_label("Fermer le panneau").click();
         steps(&mut h, 3);
         assert_eq!(drawer_tab(&h), None);
@@ -7840,7 +7420,7 @@ fn the_status_bar_opens_and_closes_each_tab() {
 fn the_drawer_is_resized_enlarged_and_its_height_kept() {
     let dir = temp_dir("drawer-height");
     let room = 900.0 - 52.0 - 44.0;
-    let height = |h: &Harness<'_, App>| 900.0 - 44.0 - h.state().viewport().max.y;
+    let height = |h: &Harness<'_, App>| 900.0 - 44.0 - h.state().room().max.y;
     {
         let mut h = harness(&dir);
         drawer_scene(&mut h);
@@ -7873,13 +7453,13 @@ fn the_drawer_is_resized_enlarged_and_its_height_kept() {
     // A short window gives way to the canvas without forgetting the height; a shorter one is shared.
     h.set_size(Vec2::new(1400.0, 480.0));
     steps(&mut h, 3);
-    assert_eq!(h.state().viewport().height(), 160.0);
+    assert_eq!(h.state().room().height(), 160.0);
     h.get_by_label("Agrandir le panneau").click();
     steps(&mut h, 3);
-    assert_eq!(h.state().viewport().height(), 160.0, "enlarged too");
+    assert_eq!(h.state().room().height(), 160.0, "enlarged too");
     h.set_size(Vec2::new(1400.0, 400.0));
     steps(&mut h, 3);
-    assert_eq!(h.state().viewport().height(), (400.0 - 96.0) / 2.0);
+    assert_eq!(h.state().room().height(), (400.0 - 96.0) / 2.0);
     h.set_size(Vec2::new(1400.0, 900.0));
     steps(&mut h, 3);
     h.get_by_label("Réduire le panneau").click();
@@ -8012,7 +7592,7 @@ fn one_click_on_a_chip_filters_even_while_counts_change() {
     h.event(egui::Event::PointerMoved(pos2(700.0, 400.0)));
     steps(&mut h, 45);
     assert!(h.query_by_label("0 actif").is_none() && h.query_by_label("1 inactif").is_some() && h.query_by_label("tmux absent").is_some());
-    assert!(sees_whole(&h, h.state().world.card(&stuck).unwrap().rect));
+    screen_of(&h, &stuck);
 }
 
 #[test]
@@ -8124,7 +7704,7 @@ fn undo_and_errors_stay_in_view_when_the_tasks_are_scrolled() {
     let at = widget_rect(&h, "Task number 3").center();
     wheel_at(&mut h, at, -600.0);
     steps(&mut h, 30);
-    let top = h.state().viewport().max.y;
+    let top = h.state().room().max.y;
     let in_view = |h: &Harness<'_, App>, label: &str| h.query_by_label(label).is_some_and(|n| n.rect().min.y > top && n.rect().max.y < h.ctx.content_rect().max.y - 40.0);
     let seen: Vec<String> = (4..40)
         .map(|i| format!("Task number {i}"))
@@ -8224,7 +7804,7 @@ fn problems_stay_within_reach_in_a_narrow_window() {
         ctrl_shift(&h, Key::F);
         steps(&mut h, 2);
         type_text(&mut h, "shop");
-        let bar = Rect::from_min_max(pos2(h.state().viewport().min.x, 700.0 - 44.0), pos2(width, 700.0));
+        let bar = Rect::from_min_max(pos2(h.state().room().min.x, 700.0 - 44.0), pos2(width, 700.0));
         let mut parts: Vec<(String, Rect)> = h
             .query_all_by_role(Role::Button)
             .filter(|n| bar.contains(n.rect().center()))
@@ -8239,12 +7819,10 @@ fn problems_stay_within_reach_in_a_narrow_window() {
         for pair in parts.windows(2) {
             assert!(pair[0].1.max.x <= pair[1].1.min.x, "{width}: {} over {}", pair[0].0, pair[1].0);
         }
-        // The settings' gear never scrolls away; at the narrowest width the bar scrolls and "Fit" is
-        // the first part it hides.
+        // The settings' gear never scrolls away.
         for name in ["Changements 2", "Tâches 4", "Agrandir le panneau", "Fermer le panneau", "Effacer le filtre (6/6)", "Réglages"] {
             assert!(parts.iter().any(|(n, _)| n == name), "{width}: {name} missing: {parts:?}");
         }
-        assert!(width < 1400.0 || parts.iter().any(|(n, _)| n == "Tout voir"), "{width}: Fit missing: {parts:?}");
         assert_eq!(parts.last().map(|(n, _)| n.as_str()), Some("Réglages"), "{width}: the gear at the right end");
         if h.query_by_label("3 problèmes").is_some() {
             assert!(width < 2000.0);
@@ -8278,16 +7856,15 @@ fn the_status_chips_scroll_when_the_bar_is_too_narrow() {
     }
     h.set_size(Vec2::new(640.0, 700.0));
     steps(&mut h, 3);
-    // "Fit" went first to leave them room; the settings' gear stays on their right.
-    assert!(h.query_by_label("Tout voir").is_none());
+    // The settings' gear stays on their right.
     let gear = widget_rect(&h, "Réglages");
     let inside = |h: &Harness<'_, App>| widget_rect(h, "1 arrêté").max.x <= widget_rect(h, "Réglages").min.x;
     assert!(!inside(&h), "the last chip is further right");
     let over = widget_rect(&h, "1 en attente").center();
-    let cam = h.state().world.camera;
+    let cam = screens(&h);
     wheel_at(&mut h, over, -3000.0);
     assert!(inside(&h), "the wheel brings it");
-    assert_eq!((h.state().world.camera, widget_rect(&h, "Réglages")), (cam, gear));
+    assert_eq!((screens(&h), widget_rect(&h, "Réglages")), (cam, gear));
     // The rail expanded in that window leaves even less room: the wheel still brings the last chip,
     // and the gear stays.
     h.get_by_label("Déplier la colonne").click();
@@ -8303,43 +7880,29 @@ fn the_status_chips_scroll_when_the_bar_is_too_narrow() {
 }
 
 #[test]
-fn a_framed_view_is_framed_again_when_the_drawer_opens() {
+fn the_drawer_takes_its_room_from_the_tiles_and_gives_it_back() {
     let dir = temp_dir("drawer-framed");
     let mut h = harness(&dir);
     drawer_scene(&mut h);
-    assert!(framed(&h));
-    let zoom = h.state().world.camera.zoom;
+    // Every tile reaches the bottom of the room, whatever the drawer leaves of it.
+    let fills = |h: &Harness<'_, App>| {
+        let room = h.state().room();
+        let bottom = h.state().world.members("p-shop").filter_map(|c| c.screen).map(|r| r.max.y).fold(0.0, f32::max);
+        shows_project(h, "p-shop") && (room.max.y - bottom - 8.0).abs() < 1.0
+    };
+    assert!(fills(&h));
+    let full = h.state().room();
     for label in ["Changements 2", "Agrandir le panneau", "Tâches 4", "Fermer le panneau"] {
         h.get_by_label(label).click();
         steps(&mut h, 3);
-        assert!(framed(&h), "{label}: {:?} in {:?}", screen_of(&h, project_rect(&h, "p-shop")), h.state().viewport());
+        assert!(fills(&h), "{label}: in {:?}", h.state().room());
     }
-    assert!((h.state().world.camera.zoom - zoom).abs() < 1e-4, "back as it was");
+    assert_eq!(h.state().room(), full, "back as it was");
     h.get_by_label("Changements 2").click();
     steps(&mut h, 3);
     let edge = widget_rect(&h, EDGE_FR).center();
     drag(&mut h, edge, edge - Vec2::new(0.0, 80.0));
-    assert!(framed(&h), "resized by hand");
-    // The window gets smaller: the cards stay where they are, as without a drawer.
-    let before = screen_of(&h, project_rect(&h, "p-shop"));
-    h.set_size(Vec2::new(1300.0, 800.0));
-    steps(&mut h, 3);
-    assert!((screen_of(&h, project_rect(&h, "p-shop")).min - before.min).length() < 0.5);
-}
-
-#[test]
-fn a_moved_view_stays_put_when_the_drawer_opens() {
-    let dir = temp_dir("drawer-moved");
-    let mut h = harness(&dir);
-    drawer_scene(&mut h);
-    pan_by_hand(&mut h, Vec2::new(40.0, -30.0));
-    let before = screen_of(&h, project_rect(&h, "p-shop"));
-    for label in ["Changements 2", "Agrandir le panneau", "Tâches 4", "Fermer le panneau"] {
-        h.get_by_label(label).click();
-        steps(&mut h, 3);
-        let now = screen_of(&h, project_rect(&h, "p-shop"));
-        assert!((now.min - before.min).length() < 0.5 && (now.max - before.max).length() < 0.5, "{label}: {before:?} -> {now:?}");
-    }
+    assert!(fills(&h), "resized by hand");
 }
 
 #[test]
@@ -8352,22 +7915,22 @@ fn scrolling_the_drawer_never_moves_the_canvas() {
     steps(&mut h, 3);
     h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Diff { key: "p-shop".into(), file: "src/main.rs".into(), text: diff_of("src/main.rs", &diff), truncated: false, problem: None })]);
     steps(&mut h, 3);
-    let cam = h.state().world.camera;
+    let cam = screens(&h);
     let over_diff = h.get_by_label("+line 3").rect().left_center() + Vec2::new(5.0, 0.0);
     let over_list = widget_rect(&h, "Fichier modifié src/main.rs").center();
     let over_bar = pos2(900.0, 878.0);
     for p in [over_diff, over_list, over_bar] {
         wheel_at(&mut h, p, -300.0);
-        assert_eq!(h.state().world.camera, cam, "wheel at {p:?}");
+        assert_eq!(screens(&h), cam, "wheel at {p:?}");
         drag(&mut h, p, p - Vec2::new(0.0, 40.0));
-        assert_eq!(h.state().world.camera, cam, "drag at {p:?}");
+        assert_eq!(screens(&h), cam, "drag at {p:?}");
     }
     assert!(h.query_by_label("+line 3").is_none(), "the diff scrolled");
     h.state_mut().dispatch(vec![Event::ToggleTasks]);
     steps(&mut h, 3);
     let p = widget_rect(&h, "Invoice PDF").center();
     wheel_at(&mut h, p, -300.0);
-    assert_eq!(h.state().world.camera, cam);
+    assert_eq!(screens(&h), cam);
 }
 
 #[test]
@@ -8401,7 +7964,7 @@ fn a_worktree_shown_in_the_drawer_is_named_there() {
     shop_group(&mut h);
     h.state_mut().dispatch(vec![shop_worktrees("p-shop"), worktree_changes("p-shop", "/home/me/shop", "main", "own.rs"), Event::ShowChanges]);
     steps(&mut h, 3);
-    let in_list = |h: &Harness<'_, App>, label: &str| h.query_all_by_label(label).any(|n| n.rect().min.y > h.state().viewport().max.y);
+    let in_list = |h: &Harness<'_, App>, label: &str| h.query_all_by_label(label).any(|n| n.rect().min.y > h.state().room().max.y);
     assert!(in_list(&h, "Fichier modifié own.rs") && !in_list(&h, "/home/me/shop") && !in_list(&h, "main"));
     h.state_mut().dispatch(vec![Event::ViewWorktree("p-shop".into(), Some(INVOICES.into()))]);
     steps(&mut h, 3);
@@ -8435,7 +7998,7 @@ fn the_status_bar_and_the_drawer_in_english() {
     set_status(&mut h, &card, TermStatus::WaitingInput);
     h.state_mut().agent_failed("no WSL");
     steps(&mut h, 3);
-    for label in ["Changes 2", "Tasks 4", "Filter the terminals", "1 waiting", "Fit", "agent missing", "Retry"] {
+    for label in ["Changes 2", "Tasks 4", "Filter the terminals", "1 waiting", "agent missing", "Retry"] {
         assert!(h.query_by_label(label).is_some(), "{label} missing");
     }
     h.get_by_label("Changes 2").click();
@@ -8622,8 +8185,8 @@ fn opening_a_reply_shows_the_terminal_without_giving_it_the_keyboard() {
     type_text(&mut h, "c");
     let app = h.state();
     assert_eq!(app.world.space.as_deref(), Some("p-blog"));
-    let rect = screen_of(&h, app.world.card(&blog).unwrap().rect);
-    assert!(app.viewport().contains_rect(rect.shrink(1.0)) && (rect.center() - app.viewport().center()).length() < 2.0, "framed alone: {rect:?}");
+    let rect = screen_of(&h, &blog);
+    assert!(app.room().contains_rect(rect.shrink(1.0)) && (rect.center() - app.room().center()).length() < 2.0, "framed alone: {rect:?}");
     assert_eq!((app.world.focused.as_deref(), app.world.keyboard_owner.as_deref()), (None, Some(shell.as_str())));
     assert_eq!(reply_field(&h).as_deref(), Some("abc"));
     assert!(!h.state().world.card(&blog).unwrap().attention, "looked at");
@@ -8722,12 +8285,12 @@ fn the_keyboard_never_leaves_a_reply_by_itself() {
     steps(&mut h, 3);
     open_reply(&mut h, "shop");
     steps(&mut h, 40);
-    let view = h.state().world.camera;
+    let view = screens(&h);
     // A worktree's terminal opens: in its project, without moving the view.
-    h.state_mut().dispatch(vec![Event::NewCard { at: None, project: Some("p-blog".into()), command: None, setup: None, cwd: None }]);
+    h.state_mut().dispatch(vec![Event::NewCard { project: Some("p-blog".into()), command: None, setup: None, cwd: None }]);
     type_text(&mut h, "a");
     steps(&mut h, 40);
-    assert_eq!((h.state().world.camera, h.state().world.cards.len()), (view, 4));
+    assert_eq!((screens(&h), h.state().world.cards.len()), (view, 4));
     // A flight that lands, and the drawer that closes.
     h.state_mut().dispatch(vec![Event::FocusCard(shell.clone())]);
     type_text(&mut h, "b");
@@ -8821,11 +8384,11 @@ fn what_borrowed_the_keyboard_from_an_open_reply_gives_it_back_to_the_reply() {
         h.get_by_label("Fermer le panneau").click();
     };
     let nobody = |h: &mut Harness<'_, App>| {
-        let corner = h.state().viewport().left_top() + Vec2::new(20.0, 20.0);
+        let corner = h.state().room().left_top() + Vec2::new(3.0, 3.0);
         click_at(h, corner);
         h.key_press(Key::Escape);
     };
-    let leavings: [Leaving; 4] = [("the filter", filter), ("the drawer", drawer), ("the drawer's button", drawer_button), ("a click on the canvas", nobody)];
+    let leavings: [Leaving; 4] = [("the filter", filter), ("the drawer", drawer), ("the drawer's button", drawer_button), ("a click between the tiles", nobody)];
     for (what, leave) in leavings {
         let dir = temp_dir("reply-borrowed");
         let mut h = harness(&dir);
@@ -8852,10 +8415,10 @@ fn a_terminal_that_opens_by_itself_takes_nothing_from_a_reply_left_open() {
     reply_scene(&mut h);
     open_reply(&mut h, "shop");
     steps(&mut h, 40);
-    let corner = h.state().viewport().left_top() + Vec2::new(20.0, 20.0);
+    let corner = h.state().room().left_top() + Vec2::new(3.0, 3.0);
     click_at(&mut h, corner);
     assert!(!h.state().world.reply_typing && h.state().world.replying_to.is_some());
-    h.state_mut().dispatch(vec![Event::NewCard { at: None, project: Some("p-blog".into()), command: None, setup: None, cwd: None }]);
+    h.state_mut().dispatch(vec![Event::NewCard { project: Some("p-blog".into()), command: None, setup: None, cwd: None }]);
     steps(&mut h, 45);
     type_text(&mut h, "x");
     assert_eq!(h.state().world.focused, None);
@@ -9013,7 +8576,7 @@ fn an_interrupted_composition_does_not_block_enter() {
     type_text(&mut h, "go");
     h.event(egui::Event::Ime(egui::ImeEvent::Preedit { text: "^".into(), active_range_chars: None }));
     h.step();
-    let body = screen_of(&h, h.state().world.card(&near).unwrap().rect).center();
+    let body = screen_of(&h, &near).center();
     click_at(&mut h, body);
     h.get_by_label("Votre réponse à writer, shop").click();
     steps(&mut h, 3);
@@ -9151,7 +8714,7 @@ fn a_click_moves_the_keyboard_between_the_reply_and_a_terminal() {
     open_reply(&mut h, "shop");
     steps(&mut h, 40);
     type_text(&mut h, "a");
-    let body = screen_of(&h, h.state().world.card(&near).unwrap().rect).center();
+    let body = screen_of(&h, &near).center();
     click_at(&mut h, body);
     type_text(&mut h, "ls");
     assert_eq!(h.state().cards.written(&near), b"ls");
@@ -9423,8 +8986,10 @@ fn ctrl_shift_j_leaves_a_reply_for_the_next_row() {
     h.event(egui::Event::Text("y".into()));
     steps(&mut h, 45);
     assert_eq!((reply_field(&h), draft(&h, &near).as_deref()), (None, Some("draft")));
-    nothing_typed(&h, "on the way");
     assert_eq!(h.state().world.focused.as_deref(), Some(blog.as_str()), "the keyboard goes where J goes");
+    // No flight on the way: what is typed next goes there at once, and nowhere else.
+    let written = |id: &str| String::from_utf8_lossy(&h.state().cards.written(id)).to_string();
+    assert_eq!((written(&blog), written(&near)), ("xy".to_string(), String::new()));
     // A new terminal asked for from the field gets it too.
     open_reply(&mut h, "blog");
     ctrl_shift(&h, Key::N);
@@ -9676,4 +9241,166 @@ fn the_gear_stays_in_reach_in_a_narrow_window() {
     h.get_by_label("Réglages").click();
     steps(&mut h, 3);
     assert!(h.state().settings_open());
+}
+
+// --- Tiles ----------------------------------------------------------------------------------
+
+/// A project with no terminal yet, open, in a window wide enough for two terminals of 80 columns
+/// side by side (the smallest tile of the default settings).
+fn tiles_scene(h: &mut Harness<'_, App>) -> String {
+    h.set_size(Vec2::new(2200.0, 1000.0));
+    let project = add_project(h, "api", Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0)));
+    h.state_mut().dispatch(vec![Event::EnterSpace(project.clone())]);
+    steps(h, 2);
+    project
+}
+
+/// A new terminal from the header's button: it gets the keyboard.
+fn new_terminal(h: &mut Harness<'_, App>) -> String {
+    h.get_by_label("Terminal").click();
+    steps(h, 3);
+    h.state().world.focused.clone().expect("the new terminal has the keyboard")
+}
+
+fn close_enough(a: f32, b: f32) -> bool {
+    (a - b).abs() < 2.0
+}
+
+#[test]
+fn one_terminal_fills_the_room_and_a_second_one_takes_forty_percent_beside_it() {
+    let dir = temp_dir("tiles-split");
+    let mut h = harness(&dir);
+    tiles_scene(&mut h);
+    let a = new_terminal(&mut h);
+    let room = h.state().room();
+    let alone = screen_of(&h, &a);
+    assert_eq!(alone, room.shrink(8.0), "the whole room, but a margin");
+    assert!(h.query_by_label("Ouvrir un terminal").is_none());
+
+    let b = new_terminal(&mut h);
+    let (ra, rb) = (screen_of(&h, &a), screen_of(&h, &b));
+    assert!(rb.min.x > ra.max.x && close_enough(ra.min.y, rb.min.y) && close_enough(ra.height(), rb.height()), "side by side: {ra:?} {rb:?}");
+    let inner = room.width() - 8.0;
+    assert!(close_enough(ra.width() + 8.0, 0.6 * inner) && close_enough(rb.width() + 8.0, 0.4 * inner), "60/40: {ra:?} {rb:?}");
+    assert_eq!(rb.min.x - ra.max.x, 8.0, "a gap between them");
+}
+
+#[test]
+fn a_third_terminal_splits_the_focused_one_and_closing_gives_the_room_back() {
+    let dir = temp_dir("tiles-third");
+    let mut h = harness(&dir);
+    tiles_scene(&mut h);
+    // High enough for 20 rows in 40 % of it.
+    h.set_size(Vec2::new(2200.0, 1300.0));
+    steps(&mut h, 2);
+    let a = new_terminal(&mut h);
+    let b = new_terminal(&mut h);
+    let whole_b = screen_of(&h, &b);
+    // Back to the first one: the next terminal splits it, not the last one.
+    let at = screen_of(&h, &a).center();
+    click_at(&mut h, at);
+    assert_eq!(h.state().world.focused.as_deref(), Some(a.as_str()));
+    let before = screen_of(&h, &a);
+    let c = new_terminal(&mut h);
+    let (ra, rc) = (screen_of(&h, &a), screen_of(&h, &c));
+    assert!(before.contains_rect(ra) && before.contains_rect(rc), "both in the first one's tile: {before:?} -> {ra:?} {rc:?}");
+    assert_eq!(screen_of(&h, &b), whole_b, "the other one does not move");
+
+    // Closed: its room goes back to the one it was split from.
+    let at = close_button(&h, &c);
+    click_at(&mut h, at);
+    h.get_by_label("Fermer").click();
+    steps(&mut h, 3);
+    assert!(h.state().world.card(&c).is_none());
+    assert_eq!(screen_of(&h, &a), before, "the first one gets its room back");
+    let at = close_button(&h, &b);
+    click_at(&mut h, at);
+    h.get_by_label("Fermer").click();
+    steps(&mut h, 3);
+    assert_eq!(screen_of(&h, &a), h.state().room().shrink(8.0), "alone again: the whole room");
+}
+
+#[test]
+fn dragging_the_line_between_two_terminals_resizes_them_and_a_double_click_evens_them() {
+    let dir = temp_dir("tiles-splitter");
+    let mut h = harness(&dir);
+    let project = tiles_scene(&mut h);
+    let a = new_terminal(&mut h);
+    h.state_mut().dispatch(vec![Event::RenameCard(a.clone(), Some("api".into()))]);
+    let b = new_terminal(&mut h);
+    h.state_mut().dispatch(vec![Event::RenameCard(b.clone(), Some("web".into()))]);
+    steps(&mut h, 2);
+    let line = widget_rect(&h, "Ligne entre api et web");
+    let (ra, rb) = (screen_of(&h, &a), screen_of(&h, &b));
+    assert!(line.min.x <= ra.max.x && line.max.x >= rb.min.x, "over the gap: {line:?}");
+    h.hover_at(line.center());
+    steps(&mut h, 2);
+    assert_eq!(cursor(&h), egui::CursorIcon::ResizeHorizontal);
+
+    let room = h.state().room();
+    let to = pos2(room.min.x + 0.4 * room.width(), line.center().y);
+    drag(&mut h, line.center(), to);
+    let ratio = |h: &Harness<'_, App>| match h.state().world.project(&project).unwrap().tiles.root {
+        Some(tcanvas::features::tiles::Node::Split { ratio, .. }) => ratio,
+        _ => panic!("two tiles"),
+    };
+    assert!((ratio(&h) - 0.4).abs() < 0.02, "{}", ratio(&h));
+    assert!(screen_of(&h, &a).width() < ra.width() - 200.0 && screen_of(&h, &b).width() > rb.width() + 200.0, "resized");
+    assert!(h.state().cards.written(&a).is_empty() && h.state().cards.written(&b).is_empty(), "nothing typed into the terminals");
+
+    // Never below the smallest tile (80 columns) while there is room for it: dragged all the way,
+    // the line stops there.
+    let line = widget_rect(&h, "Ligne entre api et web");
+    drag(&mut h, line.center(), pos2(room.min.x + 2.0, line.center().y));
+    let least = tcanvas::features::tiles::min_tile(Default::default(), h.state().world.cell).x / (room.width() - 8.0);
+    assert!((ratio(&h) - least).abs() < 1e-3, "{} {least}", ratio(&h));
+
+    // A double click: the same room on each side.
+    let p = widget_rect(&h, "Ligne entre api et web").center();
+    for _ in 0..2 {
+        h.drag_at(p);
+        h.step();
+        h.drop_at(p);
+        h.step();
+    }
+    steps(&mut h, 2);
+    assert_eq!(ratio(&h), 0.5);
+    assert!(close_enough(screen_of(&h, &a).width(), screen_of(&h, &b).width()));
+}
+
+#[test]
+fn the_line_between_terminals_is_named_in_english_too() {
+    let dir = temp_dir("tiles-splitter-en");
+    let mut h = harness_in(&dir, Lang::En);
+    tiles_scene(&mut h);
+    let a = new_terminal(&mut h);
+    let b = new_terminal(&mut h);
+    for (id, name) in [(a, "api"), (b, "web")] {
+        h.state_mut().dispatch(vec![Event::RenameCard(id, Some(name.into()))]);
+    }
+    steps(&mut h, 2);
+    assert!(h.query_by_label("Line between api and web").is_some());
+}
+
+#[test]
+fn a_terminal_that_would_make_a_tile_too_small_becomes_a_tab_shown_in_the_header() {
+    let dir = temp_dir("tiles-tab");
+    let mut h = harness(&dir);
+    let project = add_project(&mut h, "api", Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0)));
+    h.state_mut().dispatch(vec![Event::EnterSpace(project.clone())]);
+    // A narrow window: neither 40 % of the width nor of the height holds 80 columns by 20 rows.
+    h.set_size(Vec2::new(1100.0, 700.0));
+    steps(&mut h, 2);
+    let a = new_terminal(&mut h);
+    h.state_mut().dispatch(vec![Event::RenameCard(a.clone(), Some("api".into()))]);
+    let b = new_terminal(&mut h);
+    steps(&mut h, 2);
+    assert_eq!(h.state().world.project(&project).unwrap().tiles.layout(h.state().room()).leaves.len(), 1, "one tile");
+    assert_eq!(screen_of(&h, &b), h.state().room().shrink(8.0), "the new one shows, in the whole room");
+    assert!(h.state().world.card(&a).unwrap().screen.is_none(), "the other one waits behind it");
+    h.get_by_label("Onglet api").click();
+    steps(&mut h, 3);
+    assert_eq!(h.state().world.focused.as_deref(), Some(a.as_str()), "a click on its tab shows it, with the keyboard");
+    screen_of(&h, &a);
+    assert!(h.query_by_label("Onglet api").is_none() && h.state().world.card(&b).unwrap().screen.is_none());
 }

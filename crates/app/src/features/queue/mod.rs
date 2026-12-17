@@ -57,7 +57,7 @@ const DETAIL_CHARS: usize = 120;
 pub fn go_to(entry: &QueueEntry) -> Option<Event> {
     match (&entry.key, &entry.task, &entry.card) {
         (QueueKey::Task { .. }, Some(task), _) => Some(Event::ShowTask { project: task.project.clone(), task: task.id.clone() }),
-        (_, _, Some(card)) => Some(Event::FlyTo(card.clone())),
+        (_, _, Some(card)) => Some(Event::GoToCard(card.clone())),
         _ => None,
     }
 }
@@ -489,7 +489,7 @@ fn entry_row(ui: &mut Ui, world: &World, entry: &QueueEntry, now: u64, replies: 
             if let Some(card) = terminal
                 && ui.button(t().queue_go_to_card).clicked()
             {
-                events.push(Event::FlyTo(card.clone()));
+                events.push(Event::GoToCard(card.clone()));
                 ui.close();
             }
             if let Some(card) = reply
@@ -542,7 +542,7 @@ fn working_row(ui: &mut Ui, world: &World, card: &Card, events: &mut Vec<Event>)
     }
     let resp = resp.on_hover_text(format!("{title} · {project}\n{}", t().go_to_terminal));
     if chosen(ui, &resp) {
-        events.push(Event::FlyTo(card.id.clone()));
+        events.push(Event::GoToCard(card.id.clone()));
     }
 }
 
@@ -550,13 +550,13 @@ fn working_row(ui: &mut Ui, world: &World, card: &Card, events: &mut Vec<Event>)
 mod tests {
     use super::*;
     use crate::shell::world::{Card, QueueTask};
-    use egui::{Rect, pos2, vec2};
+
     use protocol::Priority;
 
     fn world() -> World {
         let mut w = World::default();
         for id in ["a", "b"] {
-            let mut c = Card::with_id(id.into(), Rect::from_min_size(pos2(0.0, 0.0), vec2(10.0, 10.0)), None);
+            let mut c = Card::with_id(id.into(), None);
             c.name = Some(format!("card {id}"));
             w.cards.push(c);
         }
@@ -605,7 +605,7 @@ mod tests {
 
     #[test]
     fn rows_lead_to_their_card_or_their_task() {
-        assert!(matches!(go_to(&card_row("a")), Some(Event::FlyTo(c)) if c == "a"));
+        assert!(matches!(go_to(&card_row("a")), Some(Event::GoToCard(c)) if c == "a"));
         assert!(matches!(go_to(&task_row(QueueKind::Review, Some("a"))), Some(Event::ShowTask { project, task }) if project == "p" && task == "t1"));
         let w = world();
         assert_eq!(label(&w, &task_row(QueueKind::Ready, None)), "#k3f !!! Invoice PDF");
@@ -669,28 +669,28 @@ mod tests {
         let mut q = Queue::default();
         assert!(q.next(&w).is_none(), "nothing to go to");
         w.queue = vec![card_row("a"), card_row("b")];
-        assert!(matches!(q.next(&w), Some(Event::FlyTo(c)) if c == "a"));
+        assert!(matches!(q.next(&w), Some(Event::GoToCard(c)) if c == "a"));
         // Not there yet (the flight has not landed): the first again.
-        assert!(matches!(q.next(&w), Some(Event::FlyTo(c)) if c == "a"));
+        assert!(matches!(q.next(&w), Some(Event::GoToCard(c)) if c == "a"));
         w.focused = Some("a".into());
-        assert!(matches!(q.next(&w), Some(Event::FlyTo(c)) if c == "b"));
+        assert!(matches!(q.next(&w), Some(Event::GoToCard(c)) if c == "b"));
         w.focused = Some("b".into());
-        assert!(matches!(q.next(&w), Some(Event::FlyTo(c)) if c == "a"), "round the list");
+        assert!(matches!(q.next(&w), Some(Event::GoToCard(c)) if c == "a"), "round the list");
         // Answered: gone, the next is the one now at its place.
         w.queue.remove(0);
         w.focused = Some("a".into());
-        assert!(matches!(q.next(&w), Some(Event::FlyTo(c)) if c == "b"));
+        assert!(matches!(q.next(&w), Some(Event::GoToCard(c)) if c == "b"));
         // An older row left unanswered on purpose is not gone back to: a, then b answered, then c.
         let mut q = Queue::default();
-        w.cards.push(Card::with_id("c".into(), Rect::from_min_size(pos2(0.0, 0.0), vec2(10.0, 10.0)), None));
+        w.cards.push(Card::with_id("c".into(), None));
         w.queue = vec![card_row("a"), card_row("b"), card_row("c")];
         w.focused = None;
         q.next(&w);
         w.focused = Some("a".into());
-        assert!(matches!(q.next(&w), Some(Event::FlyTo(c)) if c == "b"));
+        assert!(matches!(q.next(&w), Some(Event::GoToCard(c)) if c == "b"));
         w.focused = Some("b".into());
         w.queue.remove(1);
-        assert!(matches!(q.next(&w), Some(Event::FlyTo(c)) if c == "c"), "on from b's place, not back to a");
+        assert!(matches!(q.next(&w), Some(Event::GoToCard(c)) if c == "c"), "on from b's place, not back to a");
     }
 
     #[test]

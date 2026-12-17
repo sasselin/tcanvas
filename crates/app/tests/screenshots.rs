@@ -15,6 +15,7 @@ use protocol::{
 };
 use tcanvas::features::agent_link::AgentMode;
 use tcanvas::features::terminal_card::Launcher;
+use tcanvas::features::tiles::Tiles;
 use tcanvas::shell::event::Event;
 use tcanvas::shell::fonts;
 use tcanvas::shell::i18n::{self, Lang};
@@ -312,15 +313,14 @@ fn expects_message(h: &mut Harness<'_, App>, id: &str, prompt: &str) {
     steps(h, 2);
 }
 
-/// A group whose area starts at `at` (it then fits its members).
-fn add_project(h: &mut Harness<'_, App>, name: &str, color: [u8; 3], at: Pos2) -> String {
+/// A group, linked to its folder, without terminals yet.
+fn add_project(h: &mut Harness<'_, App>, name: &str, color: [u8; 3]) -> String {
     let id = format!("p-{name}");
-    let rect = Rect::from_min_size(at, Vec2::splat(100.0));
     h.state_mut().world.projects.push(Project {
         id: id.clone(),
         name: name.into(),
         color,
-        rect,
+        tiles: Default::default(),
         cwd: Some(format!("/home/me/code/{name}")),
         templates: Vec::new(),
         messages: Vec::new(),
@@ -331,7 +331,8 @@ fn add_project(h: &mut Harness<'_, App>, name: &str, color: [u8; 3], at: Pos2) -
     id
 }
 
-/// One terminal of the demo: its name, group, place (world units) and what it shows.
+/// One terminal of the demo: its name, group, place and size as the tiles are cut (`Tiles::from_rects`)
+/// and what it shows.
 struct Term<'a> {
     name: &'a str,
     project: Option<&'a str>,
@@ -342,14 +343,30 @@ struct Term<'a> {
     output: String,
 }
 
+thread_local! {
+    /// Where each terminal added so far goes: (project, card, place).
+    static PLACES: std::cell::RefCell<Vec<(String, String, Rect)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 fn add_card(h: &mut Harness<'_, App>, id: &str, t: Term<'_>) {
     let app = h.state_mut();
     let cwd = format!("/home/me/code/{}", t.project.map_or("ops", |p| p.trim_start_matches("p-")));
-    let mut card = Card::with_id(id.into(), Rect::from_min_size(t.at, t.size), Some(cwd));
+    let mut card = Card::with_id(id.into(), Some(cwd));
     card.name = Some(t.name.into());
     card.project = t.project.map(String::from);
     let session = card.session();
     app.world.add_card(card);
+    // The project's tiles, cut from the places of its terminals so far.
+    if let Some(project) = t.project {
+        let members = PLACES.with(|places| {
+            let mut places = places.borrow_mut();
+            places.push((project.to_string(), id.to_string(), Rect::from_min_size(t.at, t.size)));
+            places.iter().filter(|(p, ..)| p == project).map(|(_, id, r)| (id.clone(), *r)).collect::<Vec<_>>()
+        });
+        if let Some(tiles) = app.world.tiles_mut(project) {
+            *tiles = Tiles::from_rects(&members);
+        }
+    }
     app.cards.show_canned(&app.world, id, t.output.as_bytes());
     let info = SessionInfo {
         session,
@@ -399,11 +416,11 @@ fn api_changes() -> ChangeSet {
 /// Claude Code session. The shop's API is wired to its front end and to the infra; a new group
 /// has no folder yet.
 fn demo_canvas(h: &mut Harness<'_, App>) {
-    let api = add_project(h, "shop-api", PROJECT_COLORS[0], pos2(0.0, 0.0));
-    let web = add_project(h, "shop-web", PROJECT_COLORS[1], pos2(1420.0, 0.0));
-    let blog = add_project(h, "blog", PROJECT_COLORS[3], pos2(0.0, 780.0));
-    let ml = add_project(h, "churn-model", PROJECT_COLORS[6], pos2(1420.0, 780.0));
-    let infra = add_project(h, "infra", PROJECT_COLORS[2], pos2(0.0, 1360.0));
+    let api = add_project(h, "shop-api", PROJECT_COLORS[0]);
+    let web = add_project(h, "shop-web", PROJECT_COLORS[1]);
+    let blog = add_project(h, "blog", PROJECT_COLORS[3]);
+    let ml = add_project(h, "churn-model", PROJECT_COLORS[6]);
+    let infra = add_project(h, "infra", PROJECT_COLORS[2]);
     let claude = vec2(640.0, 470.0);
     let terms = [
         Term { name: "claude", project: Some(&api), at: pos2(0.0, 0.0), size: claude, command: Some("claude"), status: TermStatus::WaitingInput, output: claude_api() },
@@ -425,12 +442,11 @@ fn demo_canvas(h: &mut Harness<'_, App>) {
         add_card(h, &format!("t{i}"), t);
     }
     // A group just created: no folder, no terminal yet.
-    let rect = Rect::from_min_size(pos2(1420.0, 1360.0), vec2(560.0, 300.0));
     h.state_mut().world.projects.push(Project {
         id: "p-mobile-app".into(),
         name: "mobile-app".into(),
         color: PROJECT_COLORS[4],
-        rect,
+        tiles: Default::default(),
         cwd: None,
         templates: Vec::new(),
         messages: Vec::new(),
@@ -1440,7 +1456,7 @@ fn mockup_canvas(name: &str) -> Harness<'static, App> {
     let mut h = harness_sized(name, MOCKUP_SIZE, 1.0);
     h.state_mut().version = "0.1.10";
     for (name, color) in MOCKUP_PROJECTS {
-        add_project(&mut h, name, PROJECT_COLORS[color], Pos2::ZERO);
+        add_project(&mut h, name, PROJECT_COLORS[color]);
     }
     let prompt = format!("{BLUE}~/api{RESET} {MAGENTA}main{RESET} {GREEN}${RESET} ");
     let tests = format!(
@@ -1604,8 +1620,6 @@ fn mockup() {
     h.state_mut().world.drawer_height = None;
     h.get_by_label("Tasks 3").click();
     steps(&mut h, 3);
-    let card = h.state_mut().world.card_mut("m4").expect("the mobile app's agent");
-    card.rect = Rect::from_min_size(card.rect.min, vec2(624.0, 432.0));
     let canned = h.state_mut();
     canned.cards.show_canned(&canned.world, "m4", b"Which icon set?");
     h.state_mut().world.projects.iter_mut().find(|p| p.id == "p-mobile-app").expect("the project").cwd = Some("/home/me/mobile-app".into());

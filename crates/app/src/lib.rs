@@ -1,8 +1,7 @@
-//! tcanvas: all your WSL terminals on an infinite canvas.
+//! tcanvas: all your WSL terminals, as tiles, project by project.
 
 pub mod features {
     pub mod agent_link;
-    pub mod canvas;
     pub mod changes;
     pub mod drawer;
     pub mod filters;

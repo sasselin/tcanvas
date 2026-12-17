@@ -321,7 +321,7 @@ fn second_line(ui: &mut Ui, world: &World, wt: &Worktree, folder: &str, base: &s
         let shown = small(&shown, theme::TEXT);
         let button = ui.push_id(&card.id, |ui| widgets::named(ui.add(Button::new((widgets::status_atom(card.status()), shown)).small()), &title)).inner;
         if button.on_hover_text(format!("{title} · {said}\n{}", t().go_to_terminal)).clicked() {
-            events.push(Event::FlyTo(card.id.clone()));
+            events.push(Event::GoToCard(card.id.clone()));
             ui.close();
         }
     }

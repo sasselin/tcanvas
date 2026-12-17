@@ -313,7 +313,7 @@ pub fn open_card(sent: &Sent, path: &str, world: &World) -> Vec<Event> {
         let card = TaskCard { cwd: path.to_string(), setup: sent.setup.clone(), ..task.card.clone() };
         return vec![Event::NewTaskCard(Box::new(card))];
     }
-    vec![Event::NewCard { at: None, project: Some(sent.project.clone()), command: sent.command.clone(), setup: sent.setup.clone(), cwd: Some(path.to_string()) }]
+    vec![Event::NewCard { project: Some(sent.project.clone()), command: sent.command.clone(), setup: sent.setup.clone(), cwd: Some(path.to_string()) }]
 }
 
 /// The form a task's worktree is checked as, like the dialog's.
@@ -877,7 +877,7 @@ mod tests {
     use super::*;
     use crate::shell::i18n::{self, Lang};
     use crate::shell::world::{CommandTemplate, Project};
-    use egui::Rect;
+
     use protocol::{LocalBranch, LocationIssue};
 
     fn plan(folder: &str, location: Option<&str>) -> WorktreePlan {
@@ -916,7 +916,7 @@ mod tests {
             id: "p".into(),
             name: "shop".into(),
             color: [0; 3],
-            rect: Rect::ZERO,
+            tiles: Default::default(),
             cwd: Some("/home/me/shop".into()),
             templates,
             messages: Vec::new(),
@@ -1123,7 +1123,7 @@ mod tests {
         let (events, keep) = on_created(&sent, Some(path), None, false, &world);
         assert!(!keep);
         assert!(
-            matches!(&events[..], [Event::SetProjectWorktreeLocation(p, Some(l)), Event::NewCard { at: None, project: Some(g), command: Some(c), setup: None, cwd: Some(cwd) }] if p == "p" && l == "../{repo}-{name}" && g == "p" && c == "claude" && cwd == path),
+            matches!(&events[..], [Event::SetProjectWorktreeLocation(p, Some(l)), Event::NewCard { project: Some(g), command: Some(c), setup: None, cwd: Some(cwd) }] if p == "p" && l == "../{repo}-{name}" && g == "p" && c == "claude" && cwd == path),
             "{events:?}"
         );
         // Still running: keep waiting for the final answer.

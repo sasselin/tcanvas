@@ -1,4 +1,4 @@
-//! The drawer under the canvas: one panel with two tabs, "Changes" and "Tasks", one open at a time
+//! The drawer under the tiles: one panel with two tabs, "Changes" and "Tasks", one open at a time
 //! or none. This slice owns which one is open, its height, and its part of the status bar
 //! (`status_bar`); what a tab holds is drawn by its slice (`Changes::body_ui`, `Tasks::body_ui`).
 //!
@@ -18,8 +18,8 @@ use crate::shell::world::World;
 const DEFAULT_SHARE: f32 = 0.45;
 const ENLARGED_SHARE: f32 = 0.70;
 const MIN_HEIGHT: f32 = 180.0;
-/// Always left to the canvas.
-const MIN_CANVAS: f32 = 160.0;
+/// Always left to the tiles.
+const MIN_ROOM: f32 = 160.0;
 /// Height of its top edge, where it can be dragged.
 const EDGE_H: f32 = 6.0;
 
@@ -45,16 +45,16 @@ pub fn set_tab(world: &mut World, tab: Option<Tab>) {
 }
 
 /// Height of the drawer in a room of `avail`: as `set` by hand, or a share of it, or more when
-/// `enlarged`. It keeps a usable height and leaves room to the canvas; a room too short for both is
+/// `enlarged`. It keeps a usable height and leaves room to the tiles; a room too short for both is
 /// shared in half.
 pub fn height(avail: f32, set: Option<f32>, enlarged: bool) -> f32 {
     let avail = avail.max(0.0);
-    if avail < MIN_HEIGHT + MIN_CANVAS {
+    if avail < MIN_HEIGHT + MIN_ROOM {
         return avail / 2.0;
     }
     let chosen = set.unwrap_or(avail * DEFAULT_SHARE);
     let wanted = if enlarged { chosen.max(avail * ENLARGED_SHARE) } else { chosen };
-    wanted.round().clamp(MIN_HEIGHT, avail - MIN_CANVAS)
+    wanted.round().clamp(MIN_HEIGHT, avail - MIN_ROOM)
 }
 
 #[derive(Default)]
@@ -65,7 +65,7 @@ pub struct Drawer {
 }
 
 impl Drawer {
-    /// The drawer, if a tab is open. Call after the status bar and before the canvas: it takes its
+    /// The drawer, if a tab is open. Call after the status bar and before the tiles: it takes its
     /// room from it.
     pub fn ui(&self, ui: &mut Ui, world: &World, events: &mut Vec<Event>, body: impl FnOnce(&mut Ui, Tab, &mut Vec<Event>)) {
         let Some(tab) = open_tab(world) else { return };
@@ -117,7 +117,7 @@ fn edge_ui(ui: &Ui, area: Rect, avail: f32, events: &mut Vec<Event>) {
         events.push(Event::SetDrawerHeight(None));
     } else if let Some(pointer) = resp.interact_pointer_pos().filter(|_| resp.dragged() && resp.drag_delta().y != 0.0)
         // Too short to choose anything: the height set in a taller window is kept.
-        && avail >= MIN_HEIGHT + MIN_CANVAS
+        && avail >= MIN_HEIGHT + MIN_ROOM
     {
         events.push(Event::SetDrawerHeight(Some(height(avail, Some(area.max.y - pointer.y + EDGE_H / 2.0), false))));
     }
@@ -127,7 +127,6 @@ fn edge_ui(ui: &Ui, area: Rect, avail: f32, events: &mut Vec<Event>) {
 mod tests {
     use super::*;
     use crate::shell::world::{Card, CardId};
-    use egui::Vec2;
 
     fn world() -> World {
         let mut w = World::default();
@@ -143,7 +142,7 @@ mod tests {
     }
 
     #[test]
-    fn the_drawer_always_leaves_room_for_the_canvas() {
+    fn the_drawer_always_leaves_room_for_the_tiles() {
         assert_eq!(height(800.0, None, false), 360.0, "by default");
         assert_eq!(height(800.0, None, true), 560.0, "enlarged");
         assert_eq!(height(800.0, Some(300.0), false), 300.0, "set by hand");
@@ -152,7 +151,7 @@ mod tests {
             for set in [None, Some(-50.0), Some(0.0), Some(200.0), Some(f32::MAX)] {
                 for enlarged in [false, true] {
                     let h = height(avail, set, enlarged);
-                    assert!((MIN_HEIGHT..=avail - MIN_CANVAS).contains(&h), "{h} of {avail}, set to {set:?}, enlarged: {enlarged}");
+                    assert!((MIN_HEIGHT..=avail - MIN_ROOM).contains(&h), "{h} of {avail}, set to {set:?}, enlarged: {enlarged}");
                 }
             }
         }
@@ -194,7 +193,7 @@ mod tests {
     #[test]
     fn closing_it_gives_the_keyboard_back() {
         let mut w = world();
-        let mut card = Card::new(Rect::from_min_size(egui::Pos2::ZERO, Vec2::splat(100.0)), None);
+        let mut card = Card::new(None);
         card.project = w.space.clone();
         let id: CardId = card.id.clone();
         w.add_card(card);

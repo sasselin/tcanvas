@@ -203,17 +203,13 @@ impl Replies {
     }
 
     /// Opens the field for a terminal, if its agent expects a message: the keyboard leaves the
-    /// terminal that has it, and the view goes to this one, in its project, without giving it the
-    /// keyboard.
+    /// terminal that has it, and this one is shown, in its project, without getting the keyboard.
     pub fn start(&mut self, world: &World, card: &str, events: &mut Vec<Event>) {
         let (Some(row), Some(card)) = (row_of(world, card), world.card(card)) else { return };
         let Some(agent) = agent_of(card) else { return };
         self.open = Some(Open { card: card.id.clone(), agent: agent.into(), row: row.clone(), retake: false, fresh: true, reveal: true, composing: false, later: Vec::new(), button: None });
         events.push(Event::BorrowKeyboard);
-        if !world.shows_card(card) {
-            events.extend(card.project.clone().map(Event::EnterSpace));
-        }
-        events.push(Event::FitRect(card.rect));
+        events.push(Event::ShowCard(card.id.clone()));
     }
 
     /// Closes the field. Its draft is kept, and no terminal gets the keyboard.
@@ -246,7 +242,7 @@ impl Replies {
     pub fn handle(&mut self, ev: &Event, world: &World) {
         match ev {
             // Going to a terminal: the keyboard is for it, once there.
-            Event::FlyTo(_) => self.close(),
+            Event::GoToCard(_) => self.close(),
             Event::ReturnKeyboard if world.focused.is_none() => {
                 if let Some(open) = &mut self.open {
                     open.retake = true;

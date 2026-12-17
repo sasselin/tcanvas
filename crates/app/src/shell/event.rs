@@ -1,9 +1,8 @@
 //! Event bus: the only way for one slice to act on another.
 
-use egui::{Pos2, Rect};
 use protocol::{AgentCmd, AgentEvent, LocalBranch, MergeStrategy, Problem, TaskStatus, TermStatus, WorktreeBranch};
 
-use super::world::{Camera, CardId, CommandTemplate, ProjectId, QuickMessage, TaskSettings};
+use super::world::{CardId, CommandTemplate, ProjectId, QuickMessage, TaskSettings};
 
 /// The task a card is started for, as its staged file hands it to the command: never spliced
 /// into a command line, only written to private files the shell reads into variables.
@@ -172,13 +171,12 @@ pub enum SendOutcome {
 
 #[derive(Clone, Debug)]
 pub enum Event {
-    /// New terminal; `at` in world coordinates (otherwise at the view center). `command`: a
+    /// New terminal, placed in its group's tiles by the placement setting. `command`: a
     /// command line its shell runs once, in its folder, when its session is created (`None`:
     /// just the shell). `setup`: run by its shell first, the command only if it succeeded (a
     /// worktree recipe's, accepted by the user). `cwd`: its folder (`None`: the group's linked
     /// folder).
     NewCard {
-        at: Option<Pos2>,
         project: Option<ProjectId>,
         command: Option<String>,
         setup: Option<String>,
@@ -233,7 +231,7 @@ pub enum Event {
     },
     /// Opens the new-worktree dialog of a group.
     NewWorktree(ProjectId),
-    /// A toast about nothing on the canvas (texts already translated).
+    /// A toast about no terminal (texts already translated).
     Inform {
         title: String,
         body: String,
@@ -275,14 +273,13 @@ pub enum Event {
     /// Gives the keyboard back to the terminal it was borrowed from, unless another one took it or
     /// that one is out of sight. To the field of the open reply, if there is one.
     ReturnKeyboard,
-    /// Smoothly moves the camera to the card, then focuses it.
-    FlyTo(CardId),
+    /// Goes to the card: opens its project, shows it in its tile (full screen moves to it when
+    /// another terminal of its project is), then gives it the keyboard.
+    GoToCard(CardId),
+    /// Like `GoToCard`, without giving it the keyboard.
+    ShowCard(CardId),
     /// Opens a project's space (the only one visible).
     EnterSpace(ProjectId),
-    /// Frames the camera on a world area.
-    FitRect(Rect),
-    /// Flies the camera back to a given view, e.g. the one from before a filter.
-    FlyCamera(Camera),
     RenameCard(CardId, Option<String>),
     /// Asks for confirmation before closing the terminal.
     RequestClose(CardId),
@@ -305,13 +302,11 @@ pub enum Event {
     RemoveProject(ProjectId),
     /// Asks for confirmation before closing the group and all its terminals.
     RequestCloseProject(ProjectId),
-    /// Moves a terminal to another group, next to its members ("Move to" menu).
+    /// Moves a terminal to another group, into its tiles ("Move to" menu).
     AssignCard {
         card: CardId,
         project: ProjectId,
     },
-    /// The terminal was just placed or resized: it keeps its spot, its group neighbors move aside.
-    SettleCard(CardId),
     /// Links two groups (undirected, at most one wire per pair).
     AddWire(ProjectId, ProjectId),
     RemoveWire(ProjectId, ProjectId),

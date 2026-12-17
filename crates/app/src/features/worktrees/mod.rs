@@ -398,7 +398,7 @@ impl Worktrees {
                 None => (None, None),
             };
             if let Some(sent) = held.filter(|s| s.task.is_none() && world.project(&s.project).is_some()) {
-                out.push(Event::NewCard { at: None, project: Some(sent.project.clone()), command: None, setup: None, cwd: Some(path.clone()) });
+                out.push(Event::NewCard { project: Some(sent.project.clone()), command: None, setup: None, cwd: Some(path.clone()) });
             }
             self.report = Some((path.clone(), None));
             self.interrupted = Some(Interrupted { path, setup, command });
@@ -461,7 +461,6 @@ impl Worktrees {
 mod tests {
     use super::*;
     use crate::shell::world::{Card, Project};
-    use egui::{Pos2, Rect, Vec2};
 
     fn wt(path: &str, main: bool, branch: Option<&str>) -> Worktree {
         Worktree {
@@ -529,7 +528,7 @@ mod tests {
             id: "p".into(),
             name: "shop".into(),
             color: [0; 3],
-            rect: Rect::ZERO,
+            tiles: Default::default(),
             cwd: Some("~/shop".into()),
             templates: Vec::new(),
             messages: Vec::new(),
@@ -539,7 +538,7 @@ mod tests {
         });
         let mut ids = vec![];
         for cwd in cwds {
-            let card = Card::new(Rect::from_min_size(Pos2::ZERO, Vec2::splat(10.0)), Some(cwd.to_string()));
+            let card = Card::new(Some(cwd.to_string()));
             ids.push(card.id.clone());
             w.add_card(card);
         }
