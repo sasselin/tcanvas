@@ -4,6 +4,7 @@ pub mod event;
 pub mod fonts;
 pub mod fuzzy;
 pub mod i18n;
+pub mod icons;
 pub mod launch;
 pub mod theme;
 pub mod version;
@@ -13,7 +14,7 @@ pub mod world;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 
-use egui::{Align, CentralPanel, Frame, Id, Layout, Panel, RichText, Ui};
+use egui::{Align, CentralPanel, Frame, Id, Layout, Panel, Ui};
 
 use crate::features::agent_link::{AgentLink, AgentMode};
 use crate::features::canvas::Canvas;
@@ -78,7 +79,7 @@ pub struct App {
 impl App {
     pub fn new(ctx: &egui::Context, config: Config) -> Self {
         fonts::install(ctx);
-        ctx.set_visuals(egui::Visuals::dark());
+        theme::install(ctx);
         // Ctrl+plus/minus must reach the terminal, not zoom the UI.
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
         let mut world = World::default();
@@ -254,7 +255,7 @@ impl App {
                     self.tasks.toolbar_ui(ui, &self.world, &mut events);
                     self.queue.toolbar_ui(ui, &self.world);
                     if let Some(err) = &self.persistence.last_error {
-                        ui.label(RichText::new(t().layout_warning).color(theme::status_color(Some(protocol::TermStatus::Exited(1))))).on_hover_text(err);
+                        widgets::warning(ui, t().layout_warning, theme::FAILED).on_hover_text(err);
                     }
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         Filters::actions_ui(ui, &mut events);

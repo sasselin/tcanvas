@@ -4,17 +4,20 @@
 use egui::{Align, Color32, Id, Key, Layout, Modal, RichText, ScrollArea, TextEdit, Ui};
 use protocol::{AgentCmd, DirEntry, DirListing};
 
+use crate::shell::fonts;
 use crate::shell::i18n::t;
+use crate::shell::icons::{self, Icon};
 use crate::shell::theme;
+use crate::shell::widgets;
 use crate::shell::world::ProjectId;
 
-const GIT: Color32 = Color32::from_rgb(230, 150, 60);
+const GIT: Color32 = theme::TEXT_DIM;
 /// A linked worktree: another checkout of a repository listed elsewhere.
-const WORKTREE: Color32 = Color32::from_rgb(110, 160, 255);
+const WORKTREE: Color32 = theme::FOCUS;
 
 /// Marker of a subfolder holding a repository: a linked worktree reads differently.
 pub fn git_marker(d: &DirEntry) -> (&'static str, Color32) {
-    if d.worktree { (t().worktree_marker, WORKTREE) } else { ("⎇ git", GIT) }
+    if d.worktree { (t().worktree_marker, WORKTREE) } else { ("git", GIT) }
 }
 
 /// What the user decided this frame.
@@ -108,7 +111,7 @@ impl FolderPicker {
         let mut choice = None;
         let modal = Modal::new(Id::unique("folder-picker")).show(ctx, |ui| {
             ui.set_width(560.0);
-            ui.label(RichText::new(&self.title).strong().size(16.0));
+            ui.label(RichText::new(&self.title).family(fonts::strong()).size(16.0));
             ui.add_space(6.0);
             self.path_row(ui, &mut choice);
             self.breadcrumb_row(ui, &mut choice);
@@ -126,11 +129,11 @@ impl FolderPicker {
 
     fn path_row(&mut self, ui: &mut Ui, choice: &mut Option<Choice>) {
         ui.horizontal(|ui| {
-            if ui.button("⌂").on_hover_text(t().home_folder).clicked() {
+            if widgets::icon_button(ui, Icon::Home, t().home_folder, false).on_hover_text(t().home_folder).clicked() {
                 *choice = Some(Choice::Navigate("~".into()));
             }
             let parent = self.listing.as_ref().and_then(|l| l.parent.clone());
-            if ui.add_enabled(parent.is_some(), egui::Button::new("⬆")).on_hover_text(t().parent_folder).clicked()
+            if ui.add_enabled_ui(parent.is_some(), |ui| widgets::icon_button(ui, Icon::Up, t().parent_folder, false)).inner.on_hover_text(t().parent_folder).clicked()
                 && let Some(p) = parent
             {
                 *choice = Some(Choice::Navigate(p));
@@ -152,7 +155,7 @@ impl FolderPicker {
                 if k > 1 {
                     ui.label(RichText::new("›").color(theme::TEXT_DIM));
                 }
-                let text = if k == last { RichText::new(&name).strong() } else { RichText::new(&name) };
+                let text = if k == last { RichText::new(&name).family(fonts::strong()) } else { RichText::new(&name) };
                 if ui.add(egui::Button::new(text).frame(false)).clicked() && k != last {
                     *choice = Some(Choice::Navigate(full));
                 }
@@ -168,7 +171,8 @@ impl FolderPicker {
             ui.label(RichText::new(t().recent_folders).color(theme::TEXT_DIM));
             for s in &self.shortcuts {
                 let name = s.trim_end_matches('/').rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or(s);
-                if ui.small_button(format!("📁 {name}")).on_hover_text(s).clicked() {
+                let folder = ui.small_button((icons::atom(Icon::Folder, widgets::ICON, Some(theme::TEXT_DIM)), name));
+                if widgets::named(folder, &(t().recent_folder_a11y)(s)).on_hover_text(s).clicked() {
                     *choice = Some(Choice::Navigate(s.clone()));
                 }
             }
@@ -193,17 +197,20 @@ impl FolderPicker {
             }
             let Some(listing) = &self.listing else { return };
             if let Some(err) = &listing.error {
-                ui.label(RichText::new(format!("⚠ {}", t().problem(err))).color(Color32::from_rgb(235, 95, 95)));
+                widgets::warning(ui, t().problem(err), theme::FAILED);
                 return;
             }
             if visible.is_empty() {
                 ui.label(RichText::new(if listing.dirs.is_empty() { t().no_subfolders } else { t().no_matching_folder }).color(theme::TEXT_DIM));
             }
             for d in &visible {
-                let resp = ui.add(egui::Button::new(format!("📁 {}", d.name)).frame(false).min_size(egui::vec2(ui.available_width(), 22.0)));
+                let row = egui::Button::new((icons::atom(Icon::Folder, widgets::ICON, Some(theme::TEXT_DIM)), d.name.as_str(), egui::Atom::grow()));
+                let resp = widgets::named(ui.add(row.frame_when_inactive(false).min_size(egui::vec2(ui.available_width(), 24.0))), &(t().open_folder_a11y)(&d.name));
                 if d.git {
                     let (marker, color) = git_marker(d);
-                    ui.painter().text(resp.rect.right_center() - egui::vec2(8.0, 0.0), egui::Align2::RIGHT_CENTER, marker, egui::FontId::proportional(12.0), color);
+                    let text = ui.painter().text(resp.rect.right_center() - egui::vec2(8.0, 0.0), egui::Align2::RIGHT_CENTER, marker, egui::FontId::proportional(12.0), color);
+                    let icon = egui::Rect::from_center_size(text.left_center() - egui::vec2(10.0, 0.0), egui::Vec2::splat(12.0));
+                    icons::paint(ui.painter(), icon, Icon::Branch, color);
                 }
                 if resp.clicked() {
                     *choice = Some(Choice::Navigate(join(&current, &d.name)));
@@ -218,13 +225,13 @@ impl FolderPicker {
         ui.horizontal(|ui| {
             ui.label(RichText::new(target.as_deref().unwrap_or("—")).color(theme::TEXT));
             match git {
-                Some(l) if l.worktree => ui.label(RichText::new(t().git_worktree).color(WORKTREE)),
-                Some(_) => ui.label(RichText::new(t().git_repo).color(GIT)),
+                Some(l) if l.worktree => widgets::icon_label(ui, Icon::Branch, RichText::new(t().git_worktree), WORKTREE),
+                Some(_) => widgets::icon_label(ui, Icon::Branch, RichText::new(t().git_repo), GIT),
                 None => return,
             };
         });
         ui.horizontal(|ui| {
-            let link = egui::Button::new(RichText::new(t().link_folder).color(theme::CARD_BG)).fill(theme::FOCUS);
+            let link = widgets::primary(None, t().link_folder);
             if ui.add_enabled(target.is_some(), link).clicked()
                 && let Some(t) = target
             {
@@ -263,8 +270,8 @@ mod tests {
         crate::shell::i18n::set(crate::shell::i18n::Lang::Fr);
         let repo = DirEntry { name: "shop".into(), git: true, worktree: false };
         let linked = DirEntry { name: "shop-invoices".into(), git: true, worktree: true };
-        assert_eq!(git_marker(&repo), ("⎇ git", GIT));
-        assert_eq!(git_marker(&linked), ("⎇ worktree", WORKTREE));
+        assert_eq!(git_marker(&repo), ("git", GIT));
+        assert_eq!(git_marker(&linked), ("worktree", WORKTREE));
     }
 
     #[test]

@@ -446,7 +446,7 @@ fn project() {
     demo_canvas(&mut h);
     ctrl_shift(&h, Key::Num1);
     steps(&mut h, 3);
-    assert!(h.query_by_label("⇄ shop-web").is_some() && h.query_by_label("⇄ infra").is_some(), "linked groups shown as chips");
+    assert!(h.query_by_label("Linked project shop-web").is_some() && h.query_by_label("Linked project infra").is_some(), "linked groups shown as chips");
     save(&mut h, "project");
 }
 
@@ -457,7 +457,7 @@ fn changes() {
     demo_canvas(&mut h);
     ctrl_shift(&h, Key::Num1);
     steps(&mut h, 45);
-    h.get_by_label("Δ Changes (4)").click();
+    h.get_by_label("Changes (4)").click();
     steps(&mut h, 3);
     h.event(egui::Event::PointerGone);
     let diff = "@@ -12,9 +12,13 @@ use crate::middleware::RateLimit;\n pub fn router(state: AppState) -> Router {\n+    let limit = RateLimit::per_minute(10);\n     Router::new()\n         .route(\"/health\", get(health))\n-        .route(\"/login\", post(login))\n+        .route(\"/login\", post(login).layer(limit))\n         .route(\"/logout\", post(logout))\n-        .with_state(state)\n+        .with_state(state.clone())\n+        .layer(TraceLayer::new_for_http())\n }\n";
@@ -880,7 +880,7 @@ fn folder() {
     let repos = [("blog", true), ("churn-model", true), ("infra", true), ("mobile-app", true), ("notes", false), ("shop-api", true), ("shop-web", true)];
     answer(&mut h, "/home/me/code", "/home/me", false, &repos);
     // Into the repository, ready to link.
-    h.get_by_label("📁 mobile-app").click();
+    h.get_by_label(&(i18n::t().open_folder_a11y)("mobile-app")).click();
     steps(&mut h, 2);
     answer(&mut h, "/home/me/code/mobile-app", "/home/me/code", true, &[("android", false), ("assets", false), ("ios", false), ("src", false)]);
     assert!(h.query_by_label("Link this folder").is_some());
@@ -894,7 +894,7 @@ fn worktrees() {
     let mut h = harness("worktrees");
     worktrees_canvas(&mut h, false);
     // The badge elides a long branch in the middle.
-    assert!(h.query_by_label("⎇ 3 worktrees").is_some() && h.query_by_label("Branch: feat/rate-li…-and-signup · rate-limit").is_some());
+    assert!(h.query_by_label("3 worktrees").is_some() && h.query_by_label("Branch: feat/rate-li…-and-signup · rate-limit").is_some());
     h.event(egui::Event::PointerGone);
     save(&mut h, "worktrees");
 }
@@ -905,7 +905,7 @@ fn new_worktree() {
     let mut h = harness("new-worktree");
     worktrees_canvas(&mut h, false);
     h.state_mut().world.projects[0].templates = vec![tcanvas::shell::world::CommandTemplate { name: "Claude".into(), command: "claude".into(), task: false }];
-    h.get_by_label("+ Worktree").click();
+    h.get_by_label("Worktree").click();
     steps(&mut h, 3);
     assert!(h.state().worktrees.create_open());
     // Typed into the dialog, then the agent's answer for that folder: free, not ignored by git.
@@ -952,7 +952,7 @@ fn new_worktree() {
 fn cleanup() {
     let mut h = harness("cleanup");
     worktrees_canvas(&mut h, true);
-    h.get_by_label("♻ 2 to clean up").click();
+    h.get_by_label("2 to clean up").click();
     steps(&mut h, 3);
     // The agent's answer to the size request sent when the window opened.
     let sizes = [("/home/me/code/shop-api-argon2", 412), ("/home/me/code/shop-api-csv-export", 1_310)]
@@ -1163,7 +1163,7 @@ fn demo() {
     rec.play(&mut h, 1.5);
     ctrl_shift(&h, Key::Num1);
     rec.play(&mut h, 1.2);
-    h.get_by_label("Δ Changes (1)").click();
+    h.get_by_label("Changes (1)").click();
     h.step();
     h.event(egui::Event::PointerGone);
     rec.play(&mut h, 0.8);

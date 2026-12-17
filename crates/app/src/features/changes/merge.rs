@@ -17,9 +17,10 @@ use egui::{Button, Color32, RichText, TextEdit, Ui};
 use protocol::{AgentCmd, BaseKind, CommitInfo, MergeOutcome, MergePhase, MergeRecord, MergeStrategy, ReviewState, ReviewSummary, Task, TaskStatus, Worktree, WorktreeList, path_inside};
 
 use super::review::{Act, same_path};
-use super::{ADD, DEL, MODIFIED};
 use crate::shell::event::Event;
+use crate::shell::fonts;
 use crate::shell::i18n::t;
+use crate::shell::icons::Icon;
 use crate::shell::world::{ProjectId, World};
 use crate::shell::{theme, widgets};
 
@@ -346,7 +347,7 @@ pub fn interrupted_lines(record: &MergeRecord, previous_alive: bool, applied: bo
 
 /// The notice of an interrupted merge in the panel, until closed.
 pub(super) fn interrupted_ui(ui: &mut Ui, lines: &[String]) -> bool {
-    ui.label(RichText::new(t().merge_interrupted_title).strong().color(MODIFIED));
+    ui.label(RichText::new(t().merge_interrupted_title).family(fonts::strong()).color(theme::WARNING));
     for text in lines {
         line(ui, text, Tone::Warn);
     }
@@ -357,14 +358,23 @@ fn color(tone: Tone) -> Color32 {
     match tone {
         Tone::Plain => theme::TEXT,
         Tone::Dim => theme::TEXT_DIM,
-        Tone::Warn => MODIFIED,
-        Tone::Error => DEL,
-        Tone::Done => ADD,
+        Tone::Warn => theme::WARNING,
+        Tone::Error => theme::FAILED,
+        Tone::Done => theme::RUNNING,
     }
 }
 
+/// A line, with a sign when its tone calls for attention or says it is done.
 fn line(ui: &mut Ui, text: &str, tone: Tone) {
-    ui.add(egui::Label::new(RichText::new(text).color(color(tone))).wrap());
+    let icon = match tone {
+        Tone::Plain | Tone::Dim => {
+            ui.add(egui::Label::new(RichText::new(text).color(color(tone))).wrap());
+            return;
+        }
+        Tone::Warn | Tone::Error => Icon::Warning,
+        Tone::Done => Icon::Check,
+    };
+    widgets::icon_label(ui, icon, RichText::new(text), color(tone));
 }
 
 /// The merge's part of the review: the outcome and its follow-ups, or the running notice.
@@ -479,7 +489,7 @@ pub fn dialog(ctx: &egui::Context, draft: &mut Draft) -> Option<bool> {
             line(ui, &text, Tone::Plain);
         }
         ui.add_space(6.0);
-        ui.label(RichText::new(t().merge_how).strong().color(theme::TEXT));
+        ui.label(RichText::new(t().merge_how).family(fonts::strong()).color(theme::TEXT));
         let base = draft.base().to_string();
         for strategy in MergeStrategy::ALL {
             let (name, hint) = t().merge_strategy(strategy, &base);
@@ -714,10 +724,10 @@ mod tests {
         i18n::set(Lang::Fr);
         let d = draft(&summary(), &list(), None, None).unwrap();
         let text = |o: &MergeOutcome| outcome_lines(&d, o).into_iter().map(|(t, _)| t).collect::<Vec<_>>().join("\n");
-        assert_eq!(text(&MergeOutcome::Merged { base_head: "abcdef123".into(), branch_head: "h".into(), fast_forward: false }), "✔ feat/invoices fusionnée dans main (maintenant à abcdef1).");
+        assert_eq!(text(&MergeOutcome::Merged { base_head: "abcdef123".into(), branch_head: "h".into(), fast_forward: false }), "feat/invoices fusionnée dans main (maintenant à abcdef1).");
         let conflict = text(&MergeOutcome::Conflicted { files: vec!["src/pdf.rs".into()], more: 2 });
         assert!(
-            conflict.starts_with("⚠ Conflit pendant la préparation du résultat à part : rien n'a été appliqué") && conflict.contains("  • src/pdf.rs\n… et 2 de plus\nLà, fusionnez main"),
+            conflict.starts_with("Conflit pendant la préparation du résultat à part : rien n'a été appliqué") && conflict.contains("  • src/pdf.rs\n… et 2 de plus\nLà, fusionnez main"),
             "{conflict}"
         );
         let failed = text(&MergeOutcome::Failed { problem: Problem::MergeStepFailed { step: protocol::MergeStep::Commit, detail: "commit-msg: no".into() } });
@@ -740,7 +750,7 @@ mod tests {
         let partly = text(&MergeOutcome::PartlyWritten { base: "main".into(), base_head: "b".repeat(40), result: "r".repeat(40), detail: "cannot lock ref".into() });
         assert!(
             partly.starts_with(
-                "⚠ L'avance rapide a échoué à mi-chemin (cannot lock ref) : dans le worktree de main, l'index et les fichiers sont au résultat rrrrrrr, mais la branche main est encore à bbbbbbb."
+                "L'avance rapide a échoué à mi-chemin (cannot lock ref) : dans le worktree de main, l'index et les fichiers sont au résultat rrrrrrr, mais la branche main est encore à bbbbbbb."
             ),
             "{partly}"
         );

@@ -3,12 +3,14 @@
 //! or sorted by name from their right-click menu (the order is saved).
 
 use egui::scroll_area::{ScrollBarVisibility, ScrollSource};
-use egui::{Align, Button, Color32, CursorIcon, Layout, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, Ui, Vec2};
+use egui::{Align, Atoms, Button, Color32, CursorIcon, Layout, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, Ui, Vec2};
 
 use crate::features::canvas::{FIT_MARGIN, FIT_MAX_ZOOM};
 use crate::shell::event::Event;
 use crate::shell::i18n::t;
+use crate::shell::icons::{self, Icon};
 use crate::shell::theme;
+use crate::shell::widgets;
 use crate::shell::world::{Camera, Project, ProjectId, World};
 
 /// Files modified more recently than this: the group is "writing".
@@ -23,7 +25,7 @@ pub struct Spaces {
     revealed: Option<ProjectId>,
     /// Spaces left so far, the last one at the end (each one once).
     visited: Vec<ProjectId>,
-    /// Group chips out of view at the last frame (they fill the "▾ N" menu).
+    /// Group chips out of view at the last frame (they fill the menu after them).
     hidden: usize,
 }
 
@@ -109,9 +111,23 @@ struct Marks {
     calling: bool,
 }
 
-/// A group's name with its marks: ✎ files just modified, 🔔 a terminal asking for attention.
-fn chip_label(name: &str, marks: Marks) -> String {
-    format!("{name}{}{}", if marks.writing { " ✎" } else { "" }, if marks.calling { " 🔔" } else { "" })
+/// What a group's chip shows: its color, its name, then its marks (a pencil: files just modified,
+/// a bell: a terminal asking for attention).
+fn chip_content(p: &Project, marks: Marks) -> Atoms<'static> {
+    let mut atoms = Atoms::new((widgets::project_atom(p.color), RichText::new(&p.name).color(theme::TEXT)));
+    if marks.writing {
+        atoms.push_right(icons::atom(Icon::Edit, widgets::ICON, Some(theme::TEXT_DIM)));
+    }
+    if marks.calling {
+        atoms.push_right(icons::atom(Icon::Bell, widgets::ICON, Some(theme::WARNING)));
+    }
+    atoms
+}
+
+/// The accessibility name of a group's chip: what it opens, then what its marks say.
+fn chip_name(name: &str, marks: Marks) -> String {
+    let marks = [marks.writing.then_some(t().project_writing), marks.calling.then_some(t().project_calling)];
+    std::iter::once((t().open_project_a11y)(name)).chain(marks.into_iter().flatten().map(String::from)).collect::<Vec<_>>().join(", ")
 }
 
 /// While a chip is dragged: highlights it and shows where it would land; on release, moves it.
@@ -164,7 +180,7 @@ impl Spaces {
 
     /// Top bar: one chip per project. Only one is active. The chips
     /// take the width left over: they scroll sideways (mouse wheel) when they do not fit, the
-    /// active one is scrolled into view when the space changes, and a "▾ N" menu lists them all.
+    /// active one is scrolled into view when the space changes, and a menu after them lists them all.
     pub fn ui(&mut self, ui: &mut Ui, world: &World, vp: Rect, events: &mut Vec<Event>) {
         self.viewport = Some(vp);
         if world.projects.is_empty() {
@@ -208,12 +224,10 @@ impl Spaces {
             let mut dragged = None;
             for (n, p) in world.projects.iter().enumerate() {
                 let on = world.space.as_ref() == Some(&p.id);
-                let label = format!("● {}", chip_label(&p.name, marks[n]));
-                let text = RichText::new(label).color(if on { theme::CARD_BG } else { theme::rgb(p.color) });
-                let chip = Button::selectable(on, text).fill(if on { theme::rgb(p.color) } else { Color32::TRANSPARENT }).sense(Sense::click_and_drag());
+                let chip = Button::selectable(on, chip_content(p, marks[n])).fill(if on { theme::SURFACE_HI } else { Color32::TRANSPARENT }).sense(Sense::click_and_drag());
                 let hint = if n < 9 { (t().open_project_shortcut)(n + 1) } else { t().open_project.into() };
-                // Id from the project, not the label: the drag survives the ✎ / 🔔 marks changing.
-                let resp = ui.push_id(("space-chip", &p.id), |ui| ui.add(chip)).inner;
+                // Id from the project, not the label: the drag survives the marks changing.
+                let resp = widgets::named(ui.push_id(("space-chip", &p.id), |ui| ui.add(chip)).inner, &chip_name(&p.name, marks[n]));
                 if on && reveal {
                     resp.scroll_to_me(None);
                 }
@@ -245,19 +259,18 @@ impl Spaces {
         }
     }
 
-    /// "▾ N" (N chips out of view): a menu listing every group, the current one checked.
+    /// How many chips are out of view: a menu listing every group, the current one checked.
     fn menu_ui(&mut self, ui: &mut Ui, world: &World, marks: &[Marks], events: &mut Vec<Event>) {
-        let resp = ui.menu_button(format!("▾ {}", self.hidden), |ui| {
+        let resp = ui.menu_button((icons::atom(Icon::Down, widgets::ICON, None), self.hidden.to_string()), |ui| {
             for (n, p) in world.projects.iter().enumerate() {
                 let on = world.space.as_ref() == Some(&p.id);
-                let text = RichText::new(chip_label(&p.name, marks[n])).color(theme::rgb(p.color));
-                if ui.add(Button::selectable(on, text)).clicked() {
+                if ui.add(Button::selectable(on, chip_content(p, marks[n]))).clicked() {
                     events.push(Event::EnterSpace(p.id.clone()));
                     ui.close();
                 }
             }
         });
-        resp.response.on_hover_text(t().all_groups_menu_hint);
+        widgets::named(resp.response, &(t().hidden_projects_a11y)(self.hidden)).on_hover_text(t().all_groups_menu_hint);
     }
 
     pub fn handle(&mut self, ev: &Event, world: &mut World, out: &mut Vec<Event>) {
@@ -315,6 +328,7 @@ impl Spaces {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shell::i18n;
     use crate::shell::world::{Card, Project};
     use egui::pos2;
 
@@ -405,10 +419,14 @@ mod tests {
     }
 
     #[test]
-    fn chip_label_shows_the_activity_marks() {
-        assert_eq!(chip_label("api", Marks::default()), "api");
-        assert_eq!(chip_label("api", Marks { writing: true, calling: true }), "api ✎ 🔔");
-        assert_eq!(chip_label("api", Marks { writing: false, calling: true }), "api 🔔");
+    fn a_chip_says_and_shows_the_activity_marks() {
+        i18n::set(i18n::Lang::Fr);
+        assert_eq!(chip_name("api", Marks::default()), "Ouvrir le projet api");
+        assert_eq!(chip_name("api", Marks { writing: true, calling: true }), "Ouvrir le projet api, fichiers en cours d'écriture, demande l'attention");
+        i18n::set(i18n::Lang::En);
+        assert_eq!(chip_name("api", Marks { writing: false, calling: true }), "Open project api, needs attention");
+        let shown = |marks| chip_content(&world().projects[0], marks).iter_kinds().count();
+        assert_eq!([shown(Marks::default()), shown(Marks { writing: true, calling: false }), shown(Marks { writing: true, calling: true })], [2, 3, 4]);
     }
 
     #[test]

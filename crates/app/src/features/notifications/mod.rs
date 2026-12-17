@@ -11,8 +11,11 @@ use egui::{Align2, Id, RichText, Sense};
 use protocol::{AgentEvent, SessionInfo, TermStatus};
 
 use crate::shell::event::{Event, Notice, alert};
-use crate::shell::i18n::t;
+use crate::shell::fonts;
+use crate::shell::i18n::{self, t};
+use crate::shell::icons::{self, Icon};
 use crate::shell::theme;
+use crate::shell::widgets;
 use crate::shell::world::{Card, CardId, ProjectId, World};
 
 /// A successful command is only reported if it lasted at least this long.
@@ -213,9 +216,17 @@ impl Notifications {
                     .show(ui, |ui| {
                         ui.set_width(300.0);
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(&t.title).strong().color(color));
+                            let mark = match &t.notice {
+                                Some(Notice::WaitingInput) => widgets::status_atom(Some(TermStatus::WaitingInput)),
+                                Some(Notice::Failed(code)) => widgets::status_atom(Some(TermStatus::Exited(*code))),
+                                Some(Notice::Stopped) => widgets::status_atom(Some(TermStatus::Dead)),
+                                Some(Notice::Finished { .. }) => icons::atom(Icon::Check, widgets::ICON, Some(color)),
+                                _ if t.target == ToastTarget::Update => icons::atom(Icon::Update, widgets::ICON, Some(color)),
+                                _ => icons::atom(Icon::Bell, widgets::ICON, Some(color)),
+                            };
+                            widgets::atom_label(ui, mark, RichText::new(&t.title).family(fonts::strong()).color(color));
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.small_button("×").clicked() {
+                                if widgets::icon_button(ui, Icon::Close, &(i18n::t().dismiss_notice_a11y)(&t.title), false).clicked() {
                                     dismiss = Some(k);
                                 }
                             });

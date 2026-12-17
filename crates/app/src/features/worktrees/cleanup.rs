@@ -17,12 +17,14 @@ use protocol::{AgentCmd, AgentEvent, Cleanup, Ignored, KeepReason, Problem, Usag
 
 use super::{contains, folder_name};
 use crate::shell::event::Event;
+use crate::shell::fonts;
 use crate::shell::i18n::t;
+use crate::shell::icons::Icon;
 use crate::shell::world::{ProjectId, World};
 use crate::shell::{theme, widgets};
 
-const DONE: Color32 = Color32::from_rgb(90, 200, 120);
-const REFUSED: Color32 = Color32::from_rgb(230, 180, 80);
+const DONE: Color32 = theme::RUNNING;
+const REFUSED: Color32 = theme::WARNING;
 /// Results kept in the window, newest last.
 const MAX_RESULTS: usize = 8;
 /// An action the agent has not answered by then is given up (an older agent ignores the
@@ -221,8 +223,7 @@ impl Unattended {
 }
 
 fn notice(project: ProjectId, group: &str, outcome: &Outcome) -> Event {
-    let mark = if outcome.ok() { "✔" } else { "⚠" };
-    Event::GroupNotice { project, title: (t().cleanup_title)(group), body: format!("{mark} {}", outcome.text()) }
+    Event::GroupNotice { project, title: (t().cleanup_title)(group), body: outcome.text() }
 }
 
 /// The open cleanup window of one group.
@@ -401,7 +402,7 @@ impl CleanupWindow {
 
         if !offered.is_empty() {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(t().cleanup_removable).strong().color(theme::TEXT));
+                ui.label(RichText::new(t().cleanup_removable).family(fonts::strong()).color(theme::TEXT));
                 ui.label(RichText::new((t().cleanup_total)(&self.total_text(offered))).color(theme::TEXT_DIM));
             });
             // Above the list: a long list does not push them out of view.
@@ -415,11 +416,11 @@ impl CleanupWindow {
             Grid::new("cleanup-removable").num_columns(4).spacing([12.0, 4.0]).show(ui, |ui| {
                 for wt in offered {
                     ui.label(RichText::new(folder_name(wt)).color(theme::TEXT)).on_hover_text(&wt.path);
-                    let branch = RichText::new(format!("⎇ {}", wt.branch.as_deref().unwrap_or(t().detached_head)));
+                    let branch = |ui: &mut Ui, color| widgets::icon_label(ui, Icon::Branch, RichText::new(wt.branch.as_deref().unwrap_or(t().detached_head)), color);
                     if self.delete_branch && !wt.branch_deletable {
-                        ui.label(branch.color(REFUSED)).on_hover_text(t().cleanup_branch_stays);
+                        branch(ui, REFUSED).on_hover_text(t().cleanup_branch_stays);
                     } else {
-                        ui.label(branch.color(theme::TEXT_DIM));
+                        branch(ui, theme::TEXT_DIM);
                     }
                     ui.label(RichText::new(self.size_text(&wt.path)).color(theme::TEXT_DIM));
                     let action = self.remove_action(wt);
@@ -431,7 +432,7 @@ impl CleanupWindow {
         }
 
         if !kept.is_empty() {
-            ui.label(RichText::new(t().cleanup_kept).strong().color(theme::TEXT));
+            ui.label(RichText::new(t().cleanup_kept).family(fonts::strong()).color(theme::TEXT));
             Grid::new("cleanup-kept").num_columns(3).spacing([12.0, 4.0]).show(ui, |ui| {
                 for (wt, reason) in &kept {
                     if wt.prunable && !prune_offered {
@@ -439,7 +440,7 @@ impl CleanupWindow {
                     }
                     let name = if wt.main { t().main_checkout } else { folder_name(wt) };
                     ui.label(RichText::new(name).color(theme::TEXT)).on_hover_text(&wt.path);
-                    ui.label(RichText::new(format!("⎇ {}", wt.branch.as_deref().unwrap_or(t().detached_head))).color(theme::TEXT_DIM));
+                    widgets::icon_label(ui, Icon::Branch, RichText::new(wt.branch.as_deref().unwrap_or(t().detached_head)), theme::TEXT_DIM);
                     ui.label(RichText::new(t().keep_reason(*reason, base)).color(theme::TEXT_DIM));
                     ui.end_row();
                 }
@@ -454,10 +455,10 @@ impl CleanupWindow {
         }
 
         if !branches.is_empty() {
-            ui.label(RichText::new(t().cleanup_branches).strong().color(theme::TEXT));
+            ui.label(RichText::new(t().cleanup_branches).family(fonts::strong()).color(theme::TEXT));
             Grid::new("cleanup-branches").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
                 for branch in branches {
-                    ui.label(RichText::new(format!("⎇ {}", branch.name)).color(theme::TEXT));
+                    widgets::icon_label(ui, Icon::Branch, RichText::new(&branch.name), theme::TEXT);
                     self.action_button(ui, Cleanup::DeleteBranch { branch: branch.name.clone() });
                     ui.end_row();
                 }
@@ -467,8 +468,8 @@ impl CleanupWindow {
         if !self.results.is_empty() {
             ui.separator();
             for outcome in &self.results {
-                let (mark, color) = if outcome.ok() { ("✔", DONE) } else { ("⚠", REFUSED) };
-                ui.label(RichText::new(format!("{mark} {}", outcome.text())).color(color));
+                let (icon, color) = if outcome.ok() { (Icon::Check, DONE) } else { (Icon::Warning, REFUSED) };
+                widgets::icon_label(ui, icon, RichText::new(outcome.text()), color);
             }
         }
     }
@@ -607,13 +608,13 @@ mod tests {
         let Some(Event::GroupNotice { project, title, body }) = u.answer(&AgentEvent::Cleaned { key: "p".into(), action: removal.clone(), deleted_branch: Some("taxes".into()), problem: None }) else {
             panic!("a toast")
         };
-        assert_eq!((project.as_str(), title.as_str(), body.as_str()), ("p", "Nettoyer les worktrees - shop", "✔ Supprimés : /home/me/shop-taxes et la branche taxes"));
+        assert_eq!((project.as_str(), title.as_str(), body.as_str()), ("p", "Nettoyer les worktrees - shop", "Supprimés : /home/me/shop-taxes et la branche taxes"));
         assert!(u.answer(&AgentEvent::Cleaned { key: "p".into(), action: removal, deleted_branch: None, problem: None }).is_none(), "answered once");
         // The one left: given back when the window opens again, or given up on with a toast.
         assert_eq!(u.take("q"), vec![]);
         assert_eq!(u.expire(start + PENDING_TIMEOUT / 2).len(), 0);
         let late = u.expire(start + PENDING_TIMEOUT);
-        assert!(matches!(late.as_slice(), [Event::GroupNotice { body, .. }] if body == "⚠ Pas de réponse de l'agent : réessayer"));
+        assert!(matches!(late.as_slice(), [Event::GroupNotice { body, .. }] if body == "Pas de réponse de l'agent : réessayer"));
         assert!(u.is_empty());
         let mut window = CleanupWindow::new("p".into());
         window.pending = vec![(branch.clone(), start)];

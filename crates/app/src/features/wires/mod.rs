@@ -4,16 +4,20 @@
 //! group, picked in a searchable list.
 
 use egui::emath::GuiRounding as _;
-use egui::{Align2, Color32, CornerRadius, FontId, Id, Modal, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, Vec2, pos2, vec2};
+use egui::{Align2, Color32, FontId, Id, Modal, Pos2, Rect, RichText, ScrollArea, Sense, TextEdit, Ui, Vec2, pos2, vec2};
 
 use crate::shell::event::Event;
 use crate::shell::fuzzy;
 use crate::shell::i18n::t;
+use crate::shell::icons::{self, Icon};
 use crate::shell::theme::{self, HEADER_H, LINKED_ROW_GAP, LINKED_ROW_H, PINNED_MARGIN};
-use crate::shell::widgets::list_keys;
+use crate::shell::widgets::{ICON, chip_frame, list_keys, named, project_atom, project_mark};
 use crate::shell::world::{Project, ProjectId, Wire, World};
 
 const CHIP_GAP: f32 = 8.0;
+const CHIP_PAD: f32 = 8.0;
+/// Where the name starts in a chip: after the link icon and the project's mark.
+const NAME_X: f32 = CHIP_PAD + ICON + 22.0;
 
 /// Screen rects of the linked-group chips from `origin`, left to right, wrapping to a new line
 /// when a chip would pass `max_x`.
@@ -70,27 +74,36 @@ impl Wires {
         let linked = world.linked_groups(&open.id);
         let origin = vp.min + vec2(PINNED_MARGIN, PINNED_MARGIN + HEADER_H + LINKED_ROW_GAP);
         let font = FontId::proportional(13.0);
-        let texts: Vec<String> = linked.iter().map(|p| format!("⇄ {}", p.name)).chain(["⇄ +".to_string()]).collect();
-        let sizes: Vec<Vec2> = texts.iter().map(|text| vec2(ui.ctx().fonts_mut(|f| f.layout_no_wrap(text.clone(), font.clone(), theme::TEXT).size().x) + 18.0, LINKED_ROW_H)).collect();
+        // A chip: the link icon, the project's color, its name. The button: the link and plus icons.
+        let name_w = |name: &str| ui.ctx().fonts_mut(|f| f.layout_no_wrap(name.to_string(), font.clone(), theme::TEXT).size().x);
+        let sizes: Vec<Vec2> = linked.iter().map(|p| vec2(NAME_X + name_w(&p.name) + CHIP_PAD, LINKED_ROW_H)).chain([vec2(2.0 * (CHIP_PAD + ICON) + 4.0, LINKED_ROW_H)]).collect();
         // Rounded to the UI grid, like egui's own widgets.
         let rects: Vec<Rect> = row_rects(origin, &sizes, vp.max.x - CHIP_GAP).into_iter().map(|r| r.round_ui()).collect();
         // Above the cards (canvas layer), like the pinned bar, below menus and the palette. It
         // starts at the row: over the bar, it would take its clicks.
         egui::Area::new(Id::unique(("linked-row", &open.id))).order(egui::Order::Middle).fixed_pos(origin).show(ui.ctx(), |ui| {
             ui.set_clip_rect(vp);
-            let chip = |ui: &mut Ui, n: usize, id: Id, color: Color32, label: &str, hint: &str| {
+            let chip = |ui: &mut Ui, n: usize, id: Id, project: Option<&Project>, label: &str, hint: &str| {
                 let resp = ui.interact(rects[n], id, Sense::click()).on_hover_text(hint).on_hover_cursor(egui::CursorIcon::PointingHand);
                 resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
                 let painter = ui.painter_at(vp);
-                painter.rect_filled(rects[n], CornerRadius::same(6), color.gamma_multiply(if resp.hovered() { 0.6 } else { 0.3 }));
-                painter.rect_stroke(rects[n], CornerRadius::same(6), Stroke::new(1.0, color), StrokeKind::Inside);
-                painter.text(rects[n].left_center() + vec2(9.0, 0.0), Align2::LEFT_CENTER, &texts[n], font.clone(), theme::TEXT);
+                chip_frame(&painter, rects[n], resp.hovered());
+                let at = |x: f32| rects[n].left_center() + vec2(x, 0.0);
+                let icon = |x: f32, icon: Icon| icons::paint(&painter, Rect::from_center_size(at(x + ICON / 2.0), Vec2::splat(ICON)), icon, theme::TEXT_DIM);
+                icon(CHIP_PAD, Icon::Link);
+                match project {
+                    Some(p) => {
+                        project_mark(&painter, at(NAME_X - 11.0), theme::rgb(p.color));
+                        painter.text(at(NAME_X), Align2::LEFT_CENTER, &p.name, font.clone(), theme::TEXT);
+                    }
+                    None => icon(CHIP_PAD + ICON + 4.0, Icon::Plus),
+                }
                 // The area must cover the chips for the pointer to reach them.
                 ui.expand_to_include_rect(rects[n]);
                 resp
             };
             for (n, other) in linked.iter().enumerate() {
-                let resp = chip(ui, n, Id::unique(("wire-chip", &open.id, &other.id)), theme::rgb(other.color), &texts[n], &(t().linked_group_hint)(&other.name));
+                let resp = chip(ui, n, Id::unique(("wire-chip", &open.id, &other.id)), Some(other), &(t().linked_project_a11y)(&other.name), &(t().linked_group_hint)(&other.name));
                 if resp.clicked() {
                     events.push(Event::EnterSpace(other.id.clone()));
                 }
@@ -107,7 +120,7 @@ impl Wires {
                 });
             }
             let n = linked.len();
-            if chip(ui, n, Id::unique(("link-button", &open.id)), theme::TEXT_DIM, t().link_project, t().link_project_hint).clicked() {
+            if chip(ui, n, Id::unique(("link-button", &open.id)), None, t().link_project, t().link_project_hint).clicked() {
                 self.list = Some(LinkList { project: open.id.clone(), at: rects[n].left_bottom() + vec2(0.0, 4.0), query: String::new(), selected: 0 });
             }
         });
@@ -139,7 +152,7 @@ impl Wires {
             }
             ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
                 for (k, p) in results.iter().enumerate() {
-                    let row = ui.selectable_label(k == list.selected, RichText::new(format!("■ {}", p.name)).color(theme::rgb(p.color)));
+                    let row = named(ui.selectable_label(k == list.selected, (project_atom(p.color), p.name.as_str())), &(t().link_to_a11y)(&p.name));
                     if k == list.selected && (moved || typed) {
                         row.scroll_to_me(None);
                     }

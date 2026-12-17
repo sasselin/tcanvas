@@ -15,6 +15,7 @@ use crate::shell::event::Event;
 use crate::shell::i18n::t;
 use crate::shell::launch;
 use crate::shell::theme;
+use crate::shell::widgets;
 use crate::shell::world::World;
 
 const RETRY_AFTER: Duration = Duration::from_secs(10);
@@ -196,7 +197,7 @@ impl AgentLink {
     pub fn status_ui(&mut self, ui: &mut Ui) {
         if let Some((detail, at)) = &self.tmux_missing {
             if at.elapsed() < TMUX_WARNING_FOR {
-                ui.label(RichText::new(t().tmux_missing_label).color(theme::status_color(Some(protocol::TermStatus::Exited(1))))).on_hover_text((t().tmux_missing_hint)(detail));
+                widgets::warning(ui, t().tmux_missing_label, theme::FAILED).on_hover_text((t().tmux_missing_hint)(detail));
                 ui.ctx().request_repaint_after(TMUX_WARNING_FOR);
             } else {
                 self.tmux_missing = None;
@@ -205,16 +206,16 @@ impl AgentLink {
         match self.state.clone() {
             LinkState::Off => {}
             LinkState::Starting => {
-                ui.label(RichText::new(t().agent_starting).color(theme::TEXT_DIM));
+                widgets::atom_label(ui, widgets::status_atom(None), RichText::new(t().agent_starting).color(theme::TEXT_DIM));
             }
             LinkState::Connected { hooks } => {
-                ui.label(RichText::new(t().agent_connected).color(theme::status_color(Some(protocol::TermStatus::Running)))).on_hover_text(t().agent_connected_hint);
+                widgets::atom_label(ui, widgets::status_atom(Some(protocol::TermStatus::Running)), RichText::new(t().agent_connected).color(theme::TEXT_DIM)).on_hover_text(t().agent_connected_hint);
                 if hooks == Hooks::Missing {
                     let hint = match &self.hooks_error {
                         Some(e) => format!("{}\n\n{}", t().hooks_missing_hint, (t().hooks_failed)(e)),
                         None => t().hooks_missing_hint.to_string(),
                     };
-                    ui.label(RichText::new(t().hooks_missing).color(theme::WARNING)).on_hover_text(&hint);
+                    widgets::warning(ui, t().hooks_missing, theme::WARNING).on_hover_text(&hint);
                     if ui.add_enabled(!self.hooks_pending, egui::Button::new(t().install_hooks).small()).on_hover_text(&hint).clicked() {
                         self.hooks_pending = true;
                         self.hooks_error = None;
@@ -223,7 +224,7 @@ impl AgentLink {
                 }
             }
             LinkState::Failed(why) => {
-                let label = ui.label(RichText::new(t().agent_missing).color(theme::status_color(Some(protocol::TermStatus::Exited(1)))));
+                let label = widgets::warning(ui, t().agent_missing, theme::FAILED);
                 label.on_hover_text(t().agent_missing_help(&why));
                 if ui.small_button(t().retry).clicked() {
                     self.start();

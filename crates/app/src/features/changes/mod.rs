@@ -10,21 +10,22 @@ pub mod review;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use egui::{Align, Align2, Button, Color32, CornerRadius, FontId, Layout, Panel, RichText, ScrollArea, Sense, Ui, vec2};
+use egui::{Align, Align2, Color32, CornerRadius, FontId, Layout, Panel, RichText, ScrollArea, Sense, Ui, vec2};
 use protocol::{AgentCmd, AgentEvent, ChangeKind, ChangeSet, CommitInfo, FileChange, Problem, WorktreeList};
 
 use crate::shell::event::Event;
+use crate::shell::fonts;
 use crate::shell::i18n::t;
+use crate::shell::icons::Icon;
 use crate::shell::theme;
-use crate::shell::widgets::age_label;
+use crate::shell::widgets::{self, age_label};
 use crate::shell::world::{Project, ProjectId, World, unix_now};
 
 /// A file touched more recently than this is highlighted: you see the AI at work.
 const RECENT_SECS: u64 = 10;
-const ADD: Color32 = Color32::from_rgb(90, 200, 120);
-const DEL: Color32 = Color32::from_rgb(235, 95, 95);
-const HUNK: Color32 = Color32::from_rgb(110, 160, 255);
-const MODIFIED: Color32 = Color32::from_rgb(230, 180, 80);
+const ADD: Color32 = theme::ADDED;
+const DEL: Color32 = theme::REMOVED;
+const HUNK: Color32 = theme::FOCUS;
 
 /// Share of the panel's height the list takes at most, until the split is set by hand.
 const DEFAULT_SPLIT: f32 = 0.42;
@@ -495,9 +496,7 @@ impl Changes {
         let Some(key) = self.panel_key(world) else { return };
         let n = self.sets.get(&key).map(|s| s.files.len()).unwrap_or(0);
         let on = world.changes_open;
-        let text = RichText::new((t().changes_button)(n)).color(if on { theme::CARD_BG } else { theme::TEXT });
-        let button = Button::selectable(on, text).fill(if on { theme::TEXT } else { Color32::TRANSPARENT });
-        if ui.add(button).on_hover_text(t().changes_button_hint).clicked() {
+        if widgets::toggle(ui, on, Icon::Changes, RichText::new((t().changes_button)(n))).on_hover_text(t().changes_button_hint).clicked() {
             events.push(Event::ToggleChanges);
         }
     }
@@ -513,9 +512,9 @@ impl Changes {
         Panel::right("changes").resizable(true).default_size(440.0).min_size(260.0).show(ui, |ui| {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("Δ {}", project.name)).strong().color(theme::rgb(project.color)));
+                widgets::atom_label(ui, widgets::project_atom(project.color), widgets::strong(&project.name, 15.0).color(theme::TEXT));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.small_button("×").on_hover_text(t().close_panel).clicked() {
+                    if widgets::icon_button(ui, Icon::Close, t().close_changes, false).on_hover_text(t().close_changes).clicked() {
                         events.push(Event::ToggleChanges);
                     }
                     if self.reviewing(&project.id) {
@@ -541,7 +540,7 @@ impl Changes {
                 return;
             }
             let Some(set) = self.sets.get(&key).cloned() else {
-                ui.label(RichText::new(format!("📁 {folder}")).color(theme::TEXT_DIM));
+                widgets::icon_label(ui, Icon::Folder, RichText::new(&folder), theme::TEXT_DIM);
                 ui.label(RichText::new(t().waiting_for_agent).color(theme::TEXT_DIM));
                 return;
             };
@@ -554,7 +553,7 @@ impl Changes {
             let shrink = world.changes_split.is_none();
             ScrollArea::vertical().id_salt("changes-list").max_height(list_h).min_scrolled_height(0.0).auto_shrink([false, shrink]).show(ui, |ui| {
                 if set.git {
-                    ui.label(RichText::new((t().uncommitted)(set.files.len())).small().strong().color(theme::TEXT_DIM));
+                    ui.label(RichText::new((t().uncommitted)(set.files.len())).small().family(fonts::strong()).color(theme::TEXT_DIM));
                 }
                 if set.files.is_empty() && set.error.is_none() {
                     ui.label(RichText::new(if set.git { t().all_committed } else { t().nothing_modified }).color(theme::TEXT_DIM));
@@ -571,7 +570,7 @@ impl Changes {
                 }
                 if !set.commits.is_empty() {
                     ui.add_space(6.0);
-                    ui.label(RichText::new(t().recent_commits).small().strong().color(theme::TEXT_DIM));
+                    ui.label(RichText::new(t().recent_commits).small().family(fonts::strong()).color(theme::TEXT_DIM));
                     for c in &set.commits {
                         let on = self.selected_target(&key) == Some(&Target::Commit(c.sha.clone()));
                         if self.commit_row(ui, c, now, on) {
@@ -595,14 +594,14 @@ impl Changes {
 
     fn header(&self, ui: &mut Ui, folder: &str, set: &ChangeSet) {
         let root = set.root.as_deref().unwrap_or(folder);
-        ui.label(RichText::new(format!("📁 {root}")).color(theme::TEXT_DIM)).on_hover_text(root);
+        widgets::icon_label(ui, Icon::Folder, RichText::new(root), theme::TEXT_DIM).on_hover_text(root);
         if let Some(err) = &set.error {
-            ui.label(RichText::new(format!("⚠ {}", t().problem(err))).color(DEL));
+            widgets::warning(ui, t().problem(err), theme::FAILED);
             return;
         }
         ui.horizontal(|ui| {
             if let Some(b) = set.branch.as_deref().or(set.detached.then_some(t().detached_head)) {
-                ui.label(RichText::new(format!("⎇ {b}")).color(theme::TEXT));
+                widgets::icon_label(ui, Icon::Branch, RichText::new(b), theme::TEXT);
             }
             let (a, r) = set.files.iter().fold((0, 0), |(a, r), f| (a + f.added.unwrap_or(0), r + f.removed.unwrap_or(0)));
             let n = set.files.len();
@@ -628,19 +627,20 @@ impl Changes {
         let painter = ui.painter_at(rect);
         let age = now.saturating_sub(f.mtime);
         if selected {
-            painter.rect_filled(rect, CornerRadius::same(4), theme::FOCUS.gamma_multiply(0.25));
+            painter.rect_filled(rect, CornerRadius::same(theme::RADIUS), theme::SURFACE_HI);
         } else if f.mtime > 0 && age < RECENT_SECS {
             // Highlight that fades out within a few seconds.
             let fade = 1.0 - age as f32 / RECENT_SECS as f32;
-            painter.rect_filled(rect, CornerRadius::same(4), ADD.gamma_multiply(0.25 * fade));
+            painter.rect_filled(rect, CornerRadius::same(theme::RADIUS), ADD.gamma_multiply(0.25 * fade));
         } else if resp.hovered() {
-            painter.rect_filled(rect, CornerRadius::same(4), theme::TITLE_BG);
+            painter.rect_filled(rect, CornerRadius::same(theme::RADIUS), theme::TITLE_BG);
         }
         let color = match f.kind {
             ChangeKind::Added | ChangeKind::Untracked => ADD,
             ChangeKind::Deleted => DEL,
-            ChangeKind::Renamed(_) => HUNK,
-            ChangeKind::Modified => MODIFIED,
+            ChangeKind::Renamed(_) => theme::TEXT_DIM,
+            // Not amber, which only says that someone waits.
+            ChangeKind::Modified => theme::FOCUS,
         };
         let mono = FontId::monospace(12.0);
         let y = rect.center().y;
@@ -680,11 +680,11 @@ impl Changes {
         let painter = ui.painter_at(rect);
         let age = now.saturating_sub(c.time);
         if selected {
-            painter.rect_filled(rect, CornerRadius::same(4), theme::FOCUS.gamma_multiply(0.25));
+            painter.rect_filled(rect, CornerRadius::same(theme::RADIUS), theme::SURFACE_HI);
         } else if age < RECENT_SECS {
-            painter.rect_filled(rect, CornerRadius::same(4), HUNK.gamma_multiply(0.25 * (1.0 - age as f32 / RECENT_SECS as f32)));
+            painter.rect_filled(rect, CornerRadius::same(theme::RADIUS), HUNK.gamma_multiply(0.25 * (1.0 - age as f32 / RECENT_SECS as f32)));
         } else if resp.hovered() {
-            painter.rect_filled(rect, CornerRadius::same(4), theme::TITLE_BG);
+            painter.rect_filled(rect, CornerRadius::same(theme::RADIUS), theme::TITLE_BG);
         }
         let y = rect.center().y;
         let mono = FontId::monospace(12.0);
@@ -712,7 +712,7 @@ impl Changes {
                 if ui.checkbox(&mut on, t().wrap).on_hover_text(t().wrap_hint).changed() {
                     events.push(Event::WrapDiff(on));
                 }
-                ui.with_layout(Layout::top_down(Align::Min), |ui| ui.add(egui::Label::new(RichText::new(title).strong().color(theme::TEXT)).wrap()));
+                ui.with_layout(Layout::top_down(Align::Min), |ui| ui.add(egui::Label::new(RichText::new(title).family(fonts::strong()).color(theme::TEXT)).wrap()));
             });
         });
         let Some(lines) = &d.lines else {
@@ -773,8 +773,8 @@ const DIFF_FONT: f32 = 12.0;
 
 fn diff_text(kind: LineKind, text: &str) -> RichText {
     let (color, bg) = match kind {
-        LineKind::Add => (ADD, ADD.gamma_multiply(0.10)),
-        LineKind::Del => (DEL, DEL.gamma_multiply(0.10)),
+        LineKind::Add => (ADD, theme::ADDED_BG),
+        LineKind::Del => (DEL, theme::REMOVED_BG),
         LineKind::Hunk => (HUNK, Color32::TRANSPARENT),
         LineKind::Meta => (theme::TEXT_DIM, Color32::TRANSPARENT),
         LineKind::Context => (theme::TEXT, Color32::TRANSPARENT),

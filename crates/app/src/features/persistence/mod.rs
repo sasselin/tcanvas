@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::shell::i18n::t;
-use crate::shell::world::{Camera, Card, Project, ProjectId, Wire, World, project_at};
+use crate::shell::world::{Camera, Card, PROJECT_COLORS, Project, ProjectId, RETIRED_ORANGE, Wire, World, project_at};
 
 /// 2: explicit card membership in groups (`Card::project`), "Changes" panel.
 const FORMAT_VERSION: u32 = 2;
@@ -75,6 +75,10 @@ impl Persistence {
             Ok(file) => {
                 world.camera = file.camera;
                 world.projects = file.projects;
+                // The old orange looked like "waiting": a group that had it gets the brown.
+                for p in world.projects.iter_mut().filter(|p| p.color == RETIRED_ORANGE) {
+                    p.color = PROJECT_COLORS[2];
+                }
                 // Wires link groups; older layouts linked terminals: those are dropped.
                 world.wires = file.wires.into_iter().filter(|w| w.from != w.to && world.project(&w.from).is_some() && world.project(&w.to).is_some()).collect();
                 world.space = file.space.filter(|id| world.project(id).is_some());
@@ -265,6 +269,36 @@ mod tests {
         Persistence::new(&dir).load(&mut loaded);
         assert_eq!(loaded.wires, vec![Wire { from: "p1".into(), to: "p2".into() }]);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Saves a group of each color, loads the layout again and returns the groups' colors.
+    fn colors_after_a_restart(name: &str, colors: &[[u8; 3]]) -> Vec<[u8; 3]> {
+        let dir = temp_dir(name);
+        let mut w = World::default();
+        for (k, color) in colors.iter().enumerate() {
+            w.new_project(format!("p{k}"));
+            w.projects[k].color = *color;
+        }
+        Persistence::new(&dir).save_now(&w);
+        let mut loaded = World::default();
+        Persistence::new(&dir).load(&mut loaded);
+        fs::remove_dir_all(dir).unwrap();
+        loaded.projects.iter().map(|p| p.color).collect()
+    }
+
+    #[test]
+    fn a_saved_orange_group_turns_brown() {
+        assert_eq!(colors_after_a_restart("orange", &[[230, 150, 60]]), [[173, 124, 92]]);
+        assert_eq!(PROJECT_COLORS[2], [173, 124, 92]);
+        assert!(!PROJECT_COLORS.contains(&RETIRED_ORANGE));
+    }
+
+    #[test]
+    fn another_saved_color_is_kept() {
+        // One step away from the old orange is another color.
+        let mut colors = PROJECT_COLORS.to_vec();
+        colors.extend([[231, 150, 60], [230, 151, 60], [1, 2, 3]]);
+        assert_eq!(colors_after_a_restart("colors", &colors), colors);
     }
 
     /// A version 1 layout: no `project` on cards, membership was geometric.
