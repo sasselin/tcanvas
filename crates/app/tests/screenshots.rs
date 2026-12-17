@@ -469,7 +469,7 @@ fn changes() {
     demo_canvas(&mut h);
     ctrl_shift(&h, Key::Num1);
     steps(&mut h, 45);
-    h.get_by_label("Changes (4)").click();
+    h.get_by_label("Changes 4").click();
     steps(&mut h, 3);
     // The whole project, in the room the panel leaves.
     ctrl_shift(&h, Key::Num0);
@@ -583,6 +583,9 @@ fn review() {
     let id = asked(&h, true);
     let bases = vec!["main".to_string(), "task/refresh-tokens-h4c".into()];
     h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Review { id, key: "p-shop-api".into(), summary: Some(Box::new(api_review())), bases, problem: None })]);
+    steps(&mut h, 3);
+    // The commits and the files, in view at once.
+    h.get_by_label("Enlarge the panel").click();
     steps(&mut h, 3);
     h.get_by_label("Modified file src/routes/auth.rs").click();
     steps(&mut h, 3);
@@ -1189,7 +1192,7 @@ fn demo() {
     rec.play(&mut h, 1.5);
     ctrl_shift(&h, Key::Num1);
     rec.play(&mut h, 1.2);
-    h.get_by_label("Changes (1)").click();
+    h.get_by_label("Changes 1").click();
     h.step();
     h.event(egui::Event::PointerGone);
     rec.play(&mut h, 0.8);
@@ -1423,7 +1426,9 @@ fn mockup() {
     h.key_press(Key::Escape);
     steps(&mut h, 4);
 
-    h.get_by_label("Changes (4)").click();
+    // As high as in the mockups.
+    h.state_mut().world.drawer_height = Some(390.0);
+    h.get_by_label("Changes 4").click();
     steps(&mut h, 4);
     let asked = h.state().agent_sent().iter().rev().find_map(|c| match c {
         AgentCmd::Diff { key, file } => Some((key.clone(), file.clone())),
@@ -1436,9 +1441,10 @@ fn mockup() {
     h.event(egui::Event::PointerGone);
     save(&mut h, "mockup-changes");
 
-    h.get_by_label("Changes (4)").click();
-    h.step();
-    h.get_by_label("Tasks (3)").click();
+    h.get_by_label("Tasks 3").click();
+    steps(&mut h, 3);
+    // The quick add got the keyboard: back to the terminal, as in the mockup.
+    h.key_press(Key::Escape);
     steps(&mut h, 45);
     h.event(egui::Event::PointerGone);
     save(&mut h, "mockup-tasks");

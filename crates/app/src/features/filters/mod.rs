@@ -1,20 +1,18 @@
-//! Search and status filters (within the open space), in the row under the header.
+//! Search and status filters (within the open space), in the status bar.
 //! Non-matching cards are dimmed, never hidden: you keep your bearings.
 //! Enabling a filter frames the view on the matches; removing it restores the previous view.
-//! Status chips are always all there (disabled at 0): the bar never shifts under
-//! the mouse, even when statuses keep changing.
+//! A status no terminal has shows no chip, unless it is filtered on. Statuses keep changing: while
+//! the pointer is over the chips, none appears, goes or changes width.
 
 use std::collections::BTreeSet;
 
-use egui::scroll_area::{ScrollBarVisibility, ScrollSource};
-use egui::{Id, Rect, RichText, ScrollArea, TextEdit, Ui};
+use egui::{Id, Key, Margin, Rect, TextEdit, Ui, UiBuilder, pos2, vec2};
 use protocol::TermStatus;
 
 use crate::shell::event::Event;
 use crate::shell::i18n::t;
-use crate::shell::icons::{self, Icon};
-use crate::shell::theme;
-use crate::shell::widgets;
+use crate::shell::icons::Icon;
+use crate::shell::widgets::{self, BAR_H, BarButton, Mark};
 use crate::shell::world::{Camera, Card, ProjectId, World};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -50,7 +48,12 @@ impl StatusKind {
     }
 }
 
-pub const SEARCH_ID: &str = "filters-search";
+const SEARCH_ID: &str = "filters-search";
+/// Width of the search field, and when the bar is short of room.
+const FIELD_W: f32 = 200.0;
+const FIELD_SHORT_W: f32 = 130.0;
+/// Between two chips.
+const CHIP_GAP: f32 = 2.0;
 
 #[derive(Default)]
 pub struct Filters {
@@ -58,6 +61,55 @@ pub struct Filters {
     pub statuses: BTreeSet<StatusKind>,
     /// View (and space) before the filter was enabled, restored when it is removed.
     saved: Option<(Option<ProjectId>, Camera)>,
+    /// The search field is open: it has the keyboard, or it holds text. Otherwise, a magnifier.
+    searching: bool,
+    chips: Chips,
+}
+
+/// The status chips as last drawn.
+#[derive(Clone, Copy, Debug)]
+struct Chips {
+    area: Rect,
+    shown: [bool; 5],
+    widths: [f32; 5],
+}
+
+impl Default for Chips {
+    fn default() -> Self {
+        Self { area: Rect::NOTHING, shown: [false; 5], widths: [0.0; 5] }
+    }
+}
+
+impl Chips {
+    /// The width of those shown.
+    fn width(&self) -> f32 {
+        let shown = (0..5).filter(|&k| self.shown[k]).map(|k| self.widths[k] + CHIP_GAP).sum::<f32>();
+        (shown - CHIP_GAP).max(0.0)
+    }
+}
+
+/// Which chips show (order of `StatusKind::ALL`): the statuses some terminal has and those filtered
+/// on. `frozen`: the ones shown before, which neither go nor are joined by others while the pointer
+/// is over them.
+pub fn shown_chips(counts: [usize; 5], active: &BTreeSet<StatusKind>, frozen: Option<[bool; 5]>) -> [bool; 5] {
+    std::array::from_fn(|k| active.contains(&StatusKind::ALL[k]) || frozen.map_or(counts[k] > 0, |shown| shown[k]))
+}
+
+fn chip_text(kind: StatusKind, n: usize) -> String {
+    let word = if kind == StatusKind::WaitingInput { t().chip_waiting } else { t().status(kind.sample()) };
+    format!("{n} {word}")
+}
+
+fn chip(kind: StatusKind, text: &str, on: bool) -> BarButton<'_> {
+    BarButton { mark: Some(Mark::Status(kind.sample())), text, strong: false, on, dim: false }
+}
+
+fn clear_button(text: &str) -> BarButton<'_> {
+    BarButton { mark: Some(Mark::Icon(Icon::Close)), text, strong: false, on: false, dim: true }
+}
+
+fn fit_button(full: bool) -> BarButton<'static> {
+    BarButton { mark: Some(Mark::Icon(Icon::Fit)), text: if full { t().fit_all } else { "" }, strong: false, on: false, dim: true }
 }
 
 /// Number of terminals of the open space in each status (order of `StatusKind::ALL`).
@@ -142,68 +194,141 @@ impl Filters {
         }
     }
 
-    /// Search, status filters, "Show all". When they do not fit, the row scrolls (`scrolling_row`).
-    pub fn ui(&mut self, ui: &mut Ui, world: &World, events: &mut Vec<Event>) {
-        scrolling_row(ui, |ui| self.row_ui(ui, world, events));
+    /// Opens the search field, with the keyboard.
+    pub fn open_search(&mut self, ctx: &egui::Context, events: &mut Vec<Event>) {
+        self.searching = true;
+        events.push(Event::BorrowKeyboard);
+        ctx.memory_mut(|m| m.request_focus(Id::unique(SEARCH_ID)));
     }
 
-    /// The same, in a row that already scrolls.
-    pub fn row_ui(&mut self, ui: &mut Ui, world: &World, events: &mut Vec<Event>) {
-        let was_active = self.is_active();
-        {
-            // Shorter when the whole row would not show.
-            let width = if ui.clip_rect().width() < 840.0 { 130.0 } else { 200.0 };
-            let search = ui.add(TextEdit::singleline(&mut self.text).id(Id::unique(SEARCH_ID)).hint_text(t().filter_hint).desired_width(width));
-            // While typing we only dim; Enter frames the matches.
-            let mut fit = search.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            let mut changed = search.changed() || fit;
+    /// The pointer is over the chips: the bar holds still.
+    pub fn chips_hovered(&self, ctx: &egui::Context) -> bool {
+        ctx.input(|i| i.pointer.hover_pos()).is_some_and(|p| self.chips.area.contains(p))
+    }
 
-            let n = counts(world);
-            for (k, kind) in StatusKind::ALL.into_iter().enumerate() {
-                let on = self.statuses.contains(&kind);
-                let status = kind.sample();
-                let text = RichText::new(format!("{} {}", t().status(status), n[k])).color(theme::TEXT);
-                let chip = egui::Button::selectable(on, (widgets::status_atom(Some(status)), text)).fill(if on { theme::SURFACE_HI } else { egui::Color32::TRANSPARENT });
-                let chip = if on { chip.stroke(egui::Stroke::new(1.0, theme::status_color(Some(status)))) } else { chip };
-                let resp = ui.push_id(("status-chip", k), |ui| ui.add_enabled(on || n[k] > 0, chip)).inner;
-                let resp = resp.on_hover_text(t().status_chip_hint);
-                if resp.clicked() {
-                    self.click_status(kind, ui.input(|i| i.modifiers.command));
-                    changed = true;
-                    fit = true;
-                }
-            }
+    /// Terminals that match, and all those of the open space.
+    fn matching(&self, world: &World) -> (usize, usize) {
+        let shown = world.cards.iter().filter(|c| world.shows_card(c));
+        shown.fold((0, 0), |(m, n), c| (m + usize::from(self.matches(world, c)), n + 1))
+    }
 
-            // Always present (disabled without a filter): nothing shifts when filtering.
-            let shown = world.cards.iter().filter(|c| world.shows_card(c)).count();
-            let matching = world.cards.iter().filter(|c| world.shows_card(c) && self.matches(world, c)).count();
-            let clear_label = if self.is_active() { (t().clear_filter_count)(matching, shown) } else { t().clear_filter.into() };
-            if ui.add_enabled(self.is_active(), egui::Button::new((icons::atom(Icon::Close, widgets::ICON, None), clear_label))).on_hover_text(t().clear_filter_hint).clicked() {
-                self.clear();
-                changed = true;
-            }
-            if changed {
-                self.after_change(was_active, fit, world, events);
-            }
-            ui.separator();
+    /// Text of the clear button, which says how many terminals match.
+    fn clear_text(&self, world: &World, full: bool) -> String {
+        let (m, n) = self.matching(world);
+        if full { (t().clear_filter_count)(m, n) } else { format!("{m}/{n}") }
+    }
 
-            if widgets::icon_button(ui, Icon::Fit, t().fit_all, true).on_hover_text(t().fit_all_hint).clicked()
-                && let Some(r) = self.fit_target(world)
-            {
-                events.push(Event::FitRect(r));
+    /// Width of the magnifier or of the field, with all its room and without.
+    pub fn search_widths(&self) -> (f32, f32) {
+        if self.searching || !self.text.is_empty() { (FIELD_W, FIELD_SHORT_W) } else { (widgets::CONTROL_H, widgets::CONTROL_H) }
+    }
+
+    /// Nothing while no filter is on.
+    pub fn clear_widths(&self, ui: &Ui, world: &World) -> (f32, f32) {
+        if !self.is_active() {
+            return (0.0, 0.0);
+        }
+        let width = |full| clear_button(&self.clear_text(world, full)).width(ui);
+        (width(true), width(false))
+    }
+
+    pub fn fit_widths(&self, ui: &Ui) -> (f32, f32) {
+        (fit_button(true).width(ui), fit_button(false).width(ui))
+    }
+
+    /// Chooses the chips to show (the same as before when `frozen`); the room they want.
+    pub fn chips_width(&mut self, ui: &Ui, world: &World, frozen: bool) -> f32 {
+        let n = counts(world);
+        let before = self.chips.shown;
+        self.chips.shown = shown_chips(n, &self.statuses, frozen.then_some(before));
+        for (k, kind) in StatusKind::ALL.into_iter().enumerate() {
+            if !frozen || !before[k] {
+                self.chips.widths[k] = chip(kind, &chip_text(kind, n[k]), false).width(ui);
             }
         }
+        self.chips.width()
     }
-}
 
-/// A row of widgets that scrolls sideways with the mouse wheel when it does not fit.
-pub fn scrolling_row(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
-    // The vertical wheel scrolls the row: no Shift needed.
-    let row = ScrollArea::horizontal().id_salt("filters").scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden).scroll_source(ScrollSource::MOUSE_WHEEL);
-    ui.scope(|ui| {
-        ui.style_mut().always_scroll_the_only_direction = true;
-        row.show(ui, |ui| ui.horizontal(add));
-    });
+    /// The magnifier, or the field it becomes.
+    pub fn search_ui(&mut self, ui: &mut Ui, world: &World, rect: Rect, events: &mut Vec<Event>) {
+        if !self.searching && self.text.is_empty() {
+            let magnifier = BarButton { mark: Some(Mark::Icon(Icon::Search)), text: "", strong: false, on: false, dim: true };
+            if magnifier.show(ui, Id::unique("filters-magnifier"), rect, t().filter_button).on_hover_text(t().filter_hint).clicked() {
+                self.open_search(ui.ctx(), events);
+            }
+            return;
+        }
+        let was_active = self.is_active();
+        let field = TextEdit::singleline(&mut self.text).id(Id::unique(SEARCH_ID)).hint_text(t().filter_hint).margin(Margin::symmetric(10, 5)).desired_width(f32::INFINITY).min_size(rect.size());
+        let field = ui.put(rect, field);
+        widgets::field_border(ui, &field);
+        widgets::borrow_keyboard(ui, &field, events);
+        // While typing we only dim; Enter frames the matches.
+        let entered = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+        if entered {
+            // Looking at the matches now: the keyboard goes to the terminal clicked, no other.
+            events.push(Event::Unfocus);
+        }
+        self.searching = field.has_focus();
+        if field.changed() || entered {
+            self.after_change(was_active, entered, world, events);
+        }
+    }
+
+    /// Removes the filter; there only while one is on.
+    pub fn clear_ui(&mut self, ui: &Ui, world: &World, rect: Rect, full: bool, events: &mut Vec<Event>) {
+        if !self.is_active() {
+            return;
+        }
+        let name = self.clear_text(world, true);
+        if clear_button(&self.clear_text(world, full)).show(ui, Id::unique("filters-clear"), rect, &name).on_hover_text(t().clear_filter_hint).clicked() {
+            self.clear();
+            self.after_change(true, false, world, events);
+        }
+    }
+
+    /// The status chips, in `area`: they scroll when it is too narrow for them.
+    pub fn chips_ui(&mut self, ui: &mut Ui, world: &World, area: Rect, events: &mut Vec<Event>) {
+        self.chips.area = area;
+        let width = self.chips.width();
+        let mut clicked = None;
+        if width <= area.width() + 0.5 {
+            clicked = self.chips_row(ui, world, area.min.x, area.center().y);
+        } else {
+            let mut part = ui.new_child(UiBuilder::new().id_salt("filters-chips").max_rect(area));
+            widgets::scrolling_row(&mut part, "filters-chips", |ui| {
+                let (rect, _) = ui.allocate_exact_size(vec2(width, BAR_H), egui::Sense::hover());
+                clicked = self.chips_row(ui, world, rect.min.x, rect.center().y);
+            });
+        }
+        if let Some(kind) = clicked {
+            let was_active = self.is_active();
+            self.click_status(kind, ui.input(|i| i.modifiers.command));
+            self.after_change(was_active, true, world, events);
+        }
+    }
+
+    fn chips_row(&self, ui: &Ui, world: &World, mut x: f32, y: f32) -> Option<StatusKind> {
+        let n = counts(world);
+        let mut clicked = None;
+        for (k, kind) in StatusKind::ALL.into_iter().enumerate().filter(|(k, _)| self.chips.shown[*k]) {
+            let rect = Rect::from_min_size(pos2(x, y - BAR_H / 2.0), vec2(self.chips.widths[k], BAR_H));
+            let text = chip_text(kind, n[k]);
+            if chip(kind, &text, self.statuses.contains(&kind)).show(ui, Id::unique(("status-chip", k)), rect, &text).on_hover_text(t().status_chip_hint).clicked() {
+                clicked = Some(kind);
+            }
+            x += self.chips.widths[k] + CHIP_GAP;
+        }
+        clicked
+    }
+
+    pub fn fit_ui(&self, ui: &Ui, world: &World, rect: Rect, full: bool, events: &mut Vec<Event>) {
+        if fit_button(full).show(ui, Id::unique("filters-fit"), rect, t().fit_all).on_hover_text(t().fit_all_hint).clicked()
+            && let Some(r) = self.fit_target(world)
+        {
+            events.push(Event::FitRect(r));
+        }
+    }
 }
 
 fn toggle<T: Ord>(set: &mut BTreeSet<T>, v: T) {
@@ -343,6 +468,25 @@ mod tests {
         f.click_status(StatusKind::Idle, false);
         f.click_status(StatusKind::Running, false);
         assert!(f.statuses.is_empty(), "clicking again removes");
+    }
+
+    #[test]
+    fn chips_at_zero_hide_unless_active() {
+        let none = BTreeSet::new();
+        assert_eq!(shown_chips([1, 0, 2, 0, 0], &none, None), [true, false, true, false, false]);
+        assert_eq!(shown_chips([0; 5], &none, None), [false; 5]);
+        // Filtering on a status whose last terminal just left it: its chip stays, to turn it off.
+        let idle = BTreeSet::from([StatusKind::Idle]);
+        assert_eq!(shown_chips([1, 0, 0, 0, 0], &idle, None), [true, false, false, true, false]);
+    }
+
+    #[test]
+    fn chips_do_not_move_under_the_pointer() {
+        let none = BTreeSet::new();
+        let before = shown_chips([1, 0, 2, 0, 0], &none, None);
+        // A status comes, another one goes: not while the pointer is over them.
+        assert_eq!(shown_chips([0, 3, 2, 0, 0], &none, Some(before)), before);
+        assert_eq!(shown_chips([0, 3, 2, 0, 0], &none, None), [false, true, true, false, false], "once it left");
     }
 
     #[test]

@@ -196,7 +196,7 @@ impl Notifications {
         }
     }
 
-    /// The toasts, at the bottom left of the canvas `vp` (clear of the rail and the side panels).
+    /// The toasts, at the bottom left of the canvas `vp` (clear of the rail and the drawer).
     pub fn ui(&mut self, ctx: &egui::Context, world: &World, vp: Rect, events: &mut Vec<Event>) {
         let now = ctx.input(|i| i.time);
         self.toasts.retain(|t| t.created.is_none_or(|c| now - c < if t.notice == Some(Notice::Copied) { COPIED_SECS } else { TOAST_SECS }));

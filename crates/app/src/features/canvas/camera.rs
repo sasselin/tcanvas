@@ -9,10 +9,14 @@ pub const MAX_ZOOM: f32 = 3.0;
 /// Screen margin and largest zoom of the app's framings (a space, a card, a group...).
 pub const FIT_MARGIN: f32 = 60.0;
 pub const FIT_MAX_ZOOM: f32 = 1.0;
+/// Most of the canvas' shorter side that margin takes: above the drawer, the terminals need the room.
+const MARGIN_SHARE: f32 = 0.08;
 
-/// The viewport's top or left edge moved.
-pub fn leading_edge_moved(old_vp: Rect, new_vp: Rect) -> bool {
-    (old_vp.min.x - new_vp.min.x).abs() > 0.01 || (old_vp.min.y - new_vp.min.y).abs() > 0.01
+/// A bar or a panel moved an edge of the viewport: the top or the left one, or the bottom one (the
+/// drawer) unless the window was resized, which moves it too and is no reason to frame again.
+pub fn edge_moved(old_vp: Rect, new_vp: Rect, window_resized: bool) -> bool {
+    let moved = |old: f32, new: f32| (old - new).abs() > 0.01;
+    moved(old_vp.min.x, new_vp.min.x) || moved(old_vp.min.y, new_vp.min.y) || (!window_resized && moved(old_vp.max.y, new_vp.max.y))
 }
 
 impl Camera {
@@ -45,7 +49,7 @@ impl Camera {
         self.center -= delta / self.zoom;
     }
 
-    /// Follows a viewport resize (side panel, window, a bar appearing above) so that content
+    /// Follows a viewport resize (the rail, the drawer, the window) so that content
     /// does not drift with the viewport's center: it stays where it is on screen, and the bar or
     /// the panel simply covers or uncovers a part of it. That holds when both edges of an axis
     /// move at once (the rail collapses as the window gets narrow); only a viewport moved as a
@@ -58,12 +62,12 @@ impl Camera {
     }
 
     /// Follows a viewport change. `framed`: the view is still the app's framing of that world
-    /// area (a space just opened, a "show all"...), untouched by the user since. When the top or
-    /// left edge moved (a bar above, a panel on the left), a framed view is framed again for the
-    /// new viewport, at once (nothing would be hidden under the bar or the panel); any other
-    /// view keeps its screen positions (`keep_anchor`).
-    pub fn follow_viewport(&mut self, old_vp: Rect, new_vp: Rect, framed: Option<Rect>) {
-        match framed.filter(|_| leading_edge_moved(old_vp, new_vp)) {
+    /// area (a space just opened, a "show all"...), untouched by the user since. When a bar or
+    /// a panel took or left room (`edge_moved`: the rail, the drawer), a framed view is framed again
+    /// for the new viewport, at once (nothing would be hidden under it); any other view keeps its
+    /// screen positions (`keep_anchor`).
+    pub fn follow_viewport(&mut self, old_vp: Rect, new_vp: Rect, framed: Option<Rect>, window_resized: bool) {
+        match framed.filter(|_| edge_moved(old_vp, new_vp, window_resized)) {
             Some(target) => *self = Camera::fitting(target, new_vp, FIT_MARGIN, FIT_MAX_ZOOM),
             None => self.keep_anchor(old_vp, new_vp),
         }
@@ -74,8 +78,9 @@ impl Camera {
         (self.center - other.center).length() * self.zoom < 0.5 && (self.zoom / other.zoom - 1.0).abs() < 1e-4
     }
 
-    /// Camera that shows all of `target` with a margin (screen pixels).
+    /// Camera that shows all of `target` with a margin (screen pixels), thinner in a small viewport.
     pub fn fitting(target: Rect, vp: Rect, margin: f32, max_zoom: f32) -> Camera {
+        let margin = margin.min(vp.size().min_elem() * MARGIN_SHARE);
         let avail = (vp.size() - Vec2::splat(2.0 * margin)).max(Vec2::splat(1.0));
         let size = target.size().max(Vec2::splat(1.0));
         let zoom = (avail.x / size.x).min(avail.y / size.y).clamp(MIN_ZOOM, max_zoom);
@@ -153,7 +158,7 @@ mod tests {
         let mut cam = Camera { center: pos2(300.0, -80.0), zoom: 0.6 };
         let p = pos2(512.0, 77.0);
         let before = cam.to_screen(p, vp());
-        // A side panel widens on the right: the canvas loses 300 px.
+        // The window gets narrower: the canvas loses 300 px.
         let narrower = Rect::from_min_max(vp().min, vp().max - Vec2::new(300.0, 0.0));
         cam.keep_anchor(vp(), narrower);
         assert!(close(cam.to_screen(p, narrower), before));
@@ -193,19 +198,21 @@ mod tests {
     }
 
     #[test]
-    fn a_framed_view_is_framed_again_when_the_top_or_left_edge_moves() {
+    fn a_framed_view_is_framed_again_when_a_bar_or_a_panel_moves_an_edge() {
         let target = Rect::from_min_size(pos2(0.0, 0.0), Vec2::new(1000.0, 500.0));
         for new_vp in [
             // A bar above the canvas.
             Rect::from_min_max(vp().min + Vec2::new(0.0, 50.0), vp().max),
             // A panel on the left.
             Rect::from_min_max(vp().min + Vec2::new(300.0, 0.0), vp().max),
+            // The drawer, below.
+            Rect::from_min_max(vp().min, vp().max - Vec2::new(0.0, 250.0)),
         ] {
             let mut cam = Camera::fitting(target, vp(), FIT_MARGIN, FIT_MAX_ZOOM);
-            cam.follow_viewport(vp(), new_vp, Some(target));
+            cam.follow_viewport(vp(), new_vp, Some(target), false);
             assert_eq!(cam, Camera::fitting(target, new_vp, FIT_MARGIN, FIT_MAX_ZOOM));
             let on_screen = cam.rect_to_screen(target, new_vp);
-            assert!(new_vp.shrink(FIT_MARGIN - 1.0).contains_rect(on_screen), "{on_screen:?} in {new_vp:?}");
+            assert!(new_vp.shrink(new_vp.size().min_elem() * MARGIN_SHARE - 1.0).contains_rect(on_screen), "{on_screen:?} in {new_vp:?}");
         }
     }
 
@@ -217,13 +224,18 @@ mod tests {
         let p = pos2(10.0, 20.0);
         let before = cam.to_screen(p, vp());
         let shorter = Rect::from_min_max(vp().min + Vec2::new(0.0, 50.0), vp().max);
-        cam.follow_viewport(vp(), shorter, None);
+        cam.follow_viewport(vp(), shorter, None, false);
         assert!(close(cam.to_screen(p, shorter), before));
-        // A framed view whose right edge moves (the Changes panel) keeps its positions too.
+        // The drawer opens: the same.
+        let before = cam.to_screen(p, shorter);
+        let above = Rect::from_min_max(shorter.min, shorter.max - Vec2::new(0.0, 250.0));
+        cam.follow_viewport(shorter, above, None, false);
+        assert!(close(cam.to_screen(p, above), before));
+        // A framed view in a window made smaller keeps its positions too.
         let mut framed = Camera::fitting(target, vp(), FIT_MARGIN, FIT_MAX_ZOOM);
         let before = framed.to_screen(p, vp());
-        let narrower = Rect::from_min_max(vp().min, vp().max - Vec2::new(300.0, 0.0));
-        framed.follow_viewport(vp(), narrower, Some(target));
+        let narrower = Rect::from_min_max(vp().min, vp().max - Vec2::new(300.0, 120.0));
+        framed.follow_viewport(vp(), narrower, Some(target), true);
         assert!(close(framed.to_screen(p, narrower), before));
     }
 
@@ -233,6 +245,10 @@ mod tests {
         let cam = Camera::fitting(target, vp(), 40.0, 1.0);
         let on_screen = cam.rect_to_screen(target, vp());
         assert!(vp().shrink(39.0).contains_rect(on_screen), "{on_screen:?}");
+        // A short viewport keeps a thinner margin, and shows the target larger.
+        let short = Rect::from_min_size(vp().min, Vec2::new(800.0, 200.0));
+        let on_screen = Camera::fitting(target, short, FIT_MARGIN, 1.0).rect_to_screen(target, short);
+        assert!(short.shrink(15.0).contains_rect(on_screen) && on_screen.height() > 200.0 - 2.0 * FIT_MARGIN, "{on_screen:?}");
         // A small target does not exceed the requested max zoom.
         let small = Rect::from_min_size(Pos2::ZERO, Vec2::splat(10.0));
         assert_eq!(Camera::fitting(small, vp(), 40.0, 1.0).zoom, 1.0);

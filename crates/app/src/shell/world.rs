@@ -312,27 +312,30 @@ pub struct World {
     pub space: Option<ProjectId>,
     /// Card that receives keyboard input.
     pub focused: Option<CardId>,
+    /// The card that had the keyboard before something borrowed it (`Event::BorrowKeyboard`).
+    pub keyboard_owner: Option<CardId>,
     /// The rail is collapsed (saved). A narrow window shows it collapsed too, without changing this.
     pub rail_collapsed: bool,
     /// The list of the "Your turn" queue is hidden in the rail (saved).
     pub queue_hidden: bool,
-    /// "Changes" panel open (saved).
+    /// The drawer's open tab (saved), at most one of the two: only the `drawer` slice sets them
+    /// (`drawer::open_tab` reads them).
     pub changes_open: bool,
-    /// Share of the "Changes" panel's height its list takes, once set by hand (saved). `None`: what
-    /// the list needs, up to a default share.
-    pub changes_split: Option<f32>,
-    /// Long diff lines wrap inside the panel (saved).
-    pub changes_wrap: bool,
-    /// "Tasks" panel open (saved).
     pub tasks_open: bool,
+    /// Height of the drawer once set by hand (saved). `None`: a share of the room.
+    pub drawer_height: Option<f32>,
+    /// Width of the list next to the diff once set by hand (saved). `None`: the default one.
+    pub changes_list_width: Option<f32>,
+    /// Long diff lines wrap inside the drawer (saved).
+    pub changes_wrap: bool,
     /// Last file modification seen in each project's linked folder (Unix seconds).
     pub file_activity: BTreeMap<ProjectId, u64>,
     /// Number of uncommitted files in each project's linked folder.
     pub change_counts: BTreeMap<ProjectId, usize>,
-    /// Worktree folder the "Changes" panel shows instead of the group's folder (kept by the
+    /// Worktree folder the "Changes" tab shows instead of the group's folder (kept by the
     /// `changes` slice, picked in the branch menu).
     pub viewed_worktrees: BTreeMap<ProjectId, String>,
-    /// Worktree folder whose branch that panel reviews, for the groups in review mode (kept by the
+    /// Worktree folder whose branch that tab reviews, for the groups in review mode (kept by the
     /// `changes` slice).
     pub reviewed_worktrees: BTreeMap<ProjectId, String>,
     /// The git worktree each card's folder is in (kept by the `worktrees` slice).

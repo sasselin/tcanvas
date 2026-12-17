@@ -9,9 +9,11 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::shell::i18n::t;
+use crate::shell::theme;
+use crate::shell::widgets::Notice;
 use crate::shell::world::{Camera, Card, PROJECT_COLORS, Project, ProjectId, RETIRED_ORANGE, Wire, World, project_at};
 
-/// 2: explicit card membership in groups (`Card::project`), "Changes" panel.
+/// 2: explicit card membership in groups (`Card::project`), changes.
 const FORMAT_VERSION: u32 = 2;
 const SAVE_DELAY: Duration = Duration::from_millis(800);
 
@@ -29,14 +31,18 @@ pub struct LayoutFile {
     pub rail_collapsed: bool,
     #[serde(default)]
     pub queue_hidden: bool,
+    /// The drawer's open tab: one of the two at most. Versions with two side panels saved both at
+    /// once; "Changes" wins.
     #[serde(default)]
     pub changes_open: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub changes_split: Option<f32>,
-    #[serde(default)]
-    pub changes_wrap: bool,
     #[serde(default)]
     pub tasks_open: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drawer_height: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changes_list_width: Option<f32>,
+    #[serde(default)]
+    pub changes_wrap: bool,
 }
 
 /// `%APPDATA%\tcanvas\config` on Windows, `~/.config/tcanvas` on Linux.
@@ -53,11 +59,13 @@ pub struct Persistence {
     saved_revision: u64,
     dirty_since: Option<Instant>,
     pub last_error: Option<String>,
+    /// That error is about saving, not about what was saved before.
+    save_failed: bool,
 }
 
 impl Persistence {
     pub fn new(dir: &Path) -> Self {
-        Self { path: dir.join("layout.json"), saved_revision: 0, dirty_since: None, last_error: None }
+        Self { path: dir.join("layout.json"), saved_revision: 0, dirty_since: None, last_error: None, save_failed: false }
     }
 
     pub fn path(&self) -> &Path {
@@ -89,9 +97,10 @@ impl Persistence {
                 world.rail_collapsed = file.rail_collapsed;
                 world.queue_hidden = file.queue_hidden;
                 world.changes_open = file.changes_open;
-                world.changes_split = file.changes_split;
+                world.tasks_open = file.tasks_open && !file.changes_open;
+                world.drawer_height = file.drawer_height;
+                world.changes_list_width = file.changes_list_width;
                 world.changes_wrap = file.changes_wrap;
-                world.tasks_open = file.tasks_open;
                 for mut card in file.cards {
                     // Version 1: a card belonged to the frame containing its center.
                     if file.version < 2 {
@@ -137,18 +146,25 @@ impl Persistence {
             rail_collapsed: world.rail_collapsed,
             queue_hidden: world.queue_hidden,
             changes_open: world.changes_open,
-            changes_split: world.changes_split,
-            changes_wrap: world.changes_wrap,
             tasks_open: world.tasks_open,
+            drawer_height: world.drawer_height,
+            changes_list_width: world.changes_list_width,
+            changes_wrap: world.changes_wrap,
         };
         match write_atomic(&self.path, &serde_json::to_vec_pretty(&file).expect("layout serializes")) {
             Ok(()) => {
                 self.saved_revision = world.revision;
                 self.dirty_since = None;
-                self.last_error = None;
+                (self.last_error, self.save_failed) = (None, false);
             }
-            Err(e) => self.last_error = Some((t().layout_save_failed)(&e.to_string())),
+            Err(e) => (self.last_error, self.save_failed) = (Some((t().layout_save_failed)(&e.to_string())), true),
         }
+    }
+
+    /// What the status bar says when the layout could not be read or saved.
+    pub fn notice(&self) -> Option<Notice> {
+        let text = if self.save_failed { t().layout_not_saved } else { t().layout_not_loaded };
+        self.last_error.as_ref().map(|e| Notice { text: text.into(), hint: e.clone(), color: theme::FAILED, action: None })
     }
 
     pub fn wants_repaint(&self) -> bool {
@@ -229,10 +245,10 @@ mod tests {
         w.add_card(a);
         w.add_card(b);
         w.refit_projects();
-        w.changes_open = true;
-        w.changes_split = Some(0.625);
-        w.changes_wrap = true;
         w.tasks_open = true;
+        w.drawer_height = Some(412.5);
+        w.changes_list_width = Some(260.0);
+        w.changes_wrap = true;
         w
     }
 
@@ -258,8 +274,8 @@ mod tests {
         assert_eq!(a.rect, w.cards[0].rect);
         assert!(!a.attention, "runtime state is not saved");
         assert_eq!((a.project.as_deref(), loaded.cards[1].project.as_deref()), (Some("p1"), Some("p2")));
-        assert!(loaded.changes_open && loaded.tasks_open);
-        assert_eq!((loaded.changes_split, loaded.changes_wrap), (Some(0.625), true));
+        assert!(loaded.tasks_open && !loaded.changes_open);
+        assert_eq!((loaded.drawer_height, loaded.changes_list_width, loaded.changes_wrap), (Some(412.5), Some(260.0), true));
         assert!(!dir.join("layout.json.tmp").exists());
         fs::remove_dir_all(dir).unwrap();
     }
@@ -374,7 +390,7 @@ mod tests {
         assert!(w.projects[0].templates.is_empty());
         assert!(w.projects[0].messages.is_empty());
         assert_eq!(w.projects[0].worktree_location, None, "worktrees go to the default location");
-        assert_eq!((w.changes_split, w.changes_wrap), (None, false), "the Changes panel looks as before");
+        assert_eq!((w.drawer_height, w.changes_list_width, w.changes_wrap), (None, None, false), "the drawer has its default sizes");
         p.save_now(&w);
         let saved = fs::read_to_string(dir.join("layout.json")).unwrap();
         assert!(!saved.contains("templates") && !saved.contains("messages") && !saved.contains("worktree_location"), "{saved}");
@@ -455,6 +471,72 @@ mod tests {
         w = World::default();
         p.load(&mut w);
         assert!(!w.rail_collapsed && !w.queue_hidden && w.projects.len() == sample_world().projects.len() && p.last_error.is_none());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The sample layout as the version with two side panels wrote it, with these fields.
+    fn saved_by_the_side_panels(name: &str, fields: &str) -> (PathBuf, World) {
+        let dir = temp_dir(name);
+        let mut p = Persistence::new(&dir);
+        p.save_now(&sample_world());
+        let mut json: serde_json::Value = serde_json::from_slice(&fs::read(p.path()).unwrap()).unwrap();
+        let file = json.as_object_mut().unwrap();
+        for new in ["drawer_height", "changes_list_width", "changes_open", "tasks_open"] {
+            file.remove(new);
+        }
+        let old: serde_json::Value = serde_json::from_str(fields).unwrap();
+        file.extend(old.as_object().unwrap().clone());
+        fs::write(p.path(), json.to_string()).unwrap();
+        let mut w = World::default();
+        p.load(&mut w);
+        assert_eq!(p.last_error, None);
+        (dir, w)
+    }
+
+    #[test]
+    fn a_layout_with_both_panels_open_keeps_changes() {
+        let (dir, w) = saved_by_the_side_panels("both-panels", r#"{"changes_open":true,"tasks_open":true}"#);
+        assert!(w.changes_open && !w.tasks_open);
+        // Saved again: the fields the previous version reads are still there.
+        Persistence::new(&dir).save_now(&w);
+        let saved: serde_json::Value = serde_json::from_slice(&fs::read(dir.join("layout.json")).unwrap()).unwrap();
+        assert_eq!((saved["version"].as_u64(), &saved["changes_open"], &saved["tasks_open"]), (Some(2), &true.into(), &false.into()));
+        fs::remove_dir_all(dir).unwrap();
+        for (fields, open) in [(r#"{"tasks_open":true}"#, (false, true)), (r#"{"changes_open":true,"tasks_open":false}"#, (true, false)), ("{}", (false, false))] {
+            let (dir, w) = saved_by_the_side_panels("one-panel", fields);
+            assert_eq!((w.changes_open, w.tasks_open), open, "{fields}");
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn an_old_split_is_ignored_and_the_layout_still_loads() {
+        let (dir, w) = saved_by_the_side_panels("old-split", r#"{"changes_open":true,"tasks_open":true,"changes_split":0.625,"changes_wrap":true}"#);
+        let before = sample_world();
+        assert_eq!((w.drawer_height, w.changes_list_width, w.changes_wrap), (None, None, true));
+        assert_eq!((&w.projects, &w.wires, w.camera), (&before.projects, &before.wires, before.camera));
+        assert_eq!(w.cards.iter().map(|c| (c.name.clone(), c.rect, c.cwd.clone())).collect::<Vec<_>>(), before.cards.iter().map(|c| (c.name.clone(), c.rect, c.cwd.clone())).collect::<Vec<_>>());
+        Persistence::new(&dir).save_now(&w);
+        assert!(!fs::read_to_string(dir.join("layout.json")).unwrap().contains("changes_split"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_layout_that_cannot_be_saved_is_said_until_it_is() {
+        crate::shell::i18n::set(crate::shell::i18n::Lang::En);
+        let dir = temp_dir("unsaved");
+        // A folder where the temporary file goes: the write fails.
+        fs::create_dir_all(dir.join("layout.json.tmp")).unwrap();
+        let mut p = Persistence::new(&dir);
+        assert!(p.notice().is_none());
+        p.save_now(&sample_world());
+        assert_eq!(p.notice().map(|n| n.text), Some("layout not saved".into()));
+        fs::remove_dir(dir.join("layout.json.tmp")).unwrap();
+        p.save_now(&sample_world());
+        assert!(p.notice().is_none());
+        fs::write(p.path(), "not json").unwrap();
+        p.load(&mut World::default());
+        assert_eq!(p.notice().map(|n| n.text), Some("layout not loaded".into()), "what was saved could not be read");
         fs::remove_dir_all(dir).unwrap();
     }
 

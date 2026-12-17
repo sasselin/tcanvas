@@ -8,20 +8,21 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use egui::{RichText, Ui};
 use protocol::{AgentCmd, AgentEvent, Hooks, Problem};
 
 use crate::shell::event::Event;
 use crate::shell::i18n::t;
 use crate::shell::launch;
 use crate::shell::theme;
-use crate::shell::widgets;
+use crate::shell::widgets::{Notice, NoticeAction, NoticeKind};
 use crate::shell::world::World;
 
 const RETRY_AFTER: Duration = Duration::from_secs(10);
 /// The agent repeats `TmuxMissing` every second while tmux is absent: the warning goes away
 /// this long after the last one.
 const TMUX_WARNING_FOR: Duration = Duration::from_secs(5);
+/// A start longer than this is said in the status bar (the first one may boot WSL).
+const SLOW_START: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum AgentMode {
@@ -57,6 +58,8 @@ pub struct AgentLink {
     mode: AgentMode,
     ctx: egui::Context,
     state: LinkState,
+    /// When the start in progress began.
+    started: Instant,
     child: Option<Child>,
     stdin: Option<ChildStdin>,
     tx: Sender<Msg>,
@@ -76,8 +79,22 @@ impl AgentLink {
     pub fn new(ctx: egui::Context, mode: AgentMode) -> Self {
         let (tx, rx) = mpsc::channel();
         let install = if install::embedded().is_some() && std::env::var_os("TCANVAS_AGENT").is_none() { Install::Needed } else { Install::Ready };
-        let mut link =
-            Self { mode, ctx, state: LinkState::Off, child: None, stdin: None, tx, rx, retry_at: None, sent: Vec::new(), install, tmux_missing: None, hooks_pending: false, hooks_error: None };
+        let mut link = Self {
+            mode,
+            ctx,
+            state: LinkState::Off,
+            started: Instant::now(),
+            child: None,
+            stdin: None,
+            tx,
+            rx,
+            retry_at: None,
+            sent: Vec::new(),
+            install,
+            tmux_missing: None,
+            hooks_pending: false,
+            hooks_error: None,
+        };
         link.start();
         link
     }
@@ -88,6 +105,7 @@ impl AgentLink {
 
     fn start(&mut self) {
         if self.mode == AgentMode::Disabled {
+            self.state = LinkState::Off;
             return;
         }
         match self.install {
@@ -122,6 +140,7 @@ impl AgentLink {
         self.stdin = child.stdin.take();
         self.child = Some(child);
         self.state = LinkState::Starting;
+        self.started = Instant::now();
         self.retry_at = None;
     }
 
@@ -131,6 +150,7 @@ impl AgentLink {
         let Some(agent) = install::embedded() else { return };
         self.install = Install::Running;
         self.state = LinkState::Starting;
+        self.started = Instant::now();
         self.retry_at = None;
         let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
         thread::spawn(move || {
@@ -194,43 +214,51 @@ impl AgentLink {
         }
     }
 
-    pub fn status_ui(&mut self, ui: &mut Ui) {
-        if let Some((detail, at)) = &self.tmux_missing {
-            if at.elapsed() < TMUX_WARNING_FOR {
-                widgets::warning(ui, t().tmux_missing_label, theme::FAILED).on_hover_text((t().tmux_missing_hint)(detail));
-                ui.ctx().request_repaint_after(TMUX_WARNING_FOR);
-            } else {
-                self.tmux_missing = None;
-            }
+    /// What is wrong, for the status bar: nothing while the agent works with all its hooks.
+    pub fn notices(&mut self) -> Vec<Notice> {
+        let mut out = Vec::new();
+        self.tmux_missing.take_if(|(_, at)| at.elapsed() >= TMUX_WARNING_FOR);
+        if let Some((detail, _)) = &self.tmux_missing {
+            out.push(Notice { text: t().tmux_missing_label.into(), hint: (t().tmux_missing_hint)(detail), color: theme::FAILED, action: None });
+            self.ctx.request_repaint_after(TMUX_WARNING_FOR);
         }
-        match self.state.clone() {
-            LinkState::Off => {}
-            LinkState::Starting => {
-                widgets::atom_label(ui, widgets::status_atom(None), RichText::new(t().agent_starting).color(theme::TEXT_DIM));
-            }
-            LinkState::Connected { hooks } => {
-                widgets::atom_label(ui, widgets::status_atom(Some(protocol::TermStatus::Running)), RichText::new(t().agent_connected).color(theme::TEXT_DIM)).on_hover_text(t().agent_connected_hint);
-                if hooks == Hooks::Missing {
-                    let hint = match &self.hooks_error {
-                        Some(e) => format!("{}\n\n{}", t().hooks_missing_hint, (t().hooks_failed)(e)),
-                        None => t().hooks_missing_hint.to_string(),
-                    };
-                    widgets::warning(ui, t().hooks_missing, theme::WARNING).on_hover_text(&hint);
-                    if ui.add_enabled(!self.hooks_pending, egui::Button::new(t().install_hooks).small()).on_hover_text(&hint).clicked() {
-                        self.hooks_pending = true;
-                        self.hooks_error = None;
-                        self.send(&AgentCmd::InstallHooks);
-                    }
-                }
+        match &self.state {
+            LinkState::Off | LinkState::Connected { hooks: Hooks::Installed | Hooks::Unsupported } => {}
+            LinkState::Starting => match SLOW_START.checked_sub(self.started.elapsed()) {
+                Some(left) if !left.is_zero() => self.ctx.request_repaint_after(left),
+                _ => out.push(Notice { text: t().agent_starting.into(), hint: t().agent_starting_hint.into(), color: theme::TEXT_DIM, action: None }),
+            },
+            LinkState::Connected { hooks: Hooks::Missing } => {
+                let hint = match &self.hooks_error {
+                    Some(e) => format!("{}\n\n{}", t().hooks_missing_hint, (t().hooks_failed)(e)),
+                    None => t().hooks_missing_hint.to_string(),
+                };
+                let action = NoticeAction { label: t().install_hooks, enabled: !self.hooks_pending, kind: NoticeKind::InstallHooks };
+                out.push(Notice { text: t().hooks_missing.into(), hint, color: theme::WARNING, action: Some(action) });
             }
             LinkState::Failed(why) => {
-                let label = widgets::warning(ui, t().agent_missing, theme::FAILED);
-                label.on_hover_text(t().agent_missing_help(&why));
-                if ui.small_button(t().retry).clicked() {
-                    self.start();
-                }
+                let action = NoticeAction { label: t().retry, enabled: true, kind: NoticeKind::RetryAgent };
+                out.push(Notice { text: t().agent_missing.into(), hint: t().agent_missing_help(why), color: theme::FAILED, action: Some(action) });
             }
         }
+        out
+    }
+
+    /// The button of a notice was clicked.
+    pub fn act(&mut self, kind: NoticeKind) {
+        match kind {
+            NoticeKind::InstallHooks => {
+                self.hooks_pending = true;
+                self.hooks_error = None;
+                self.send(&AgentCmd::InstallHooks);
+            }
+            NoticeKind::RetryAgent => self.start(),
+        }
+    }
+
+    /// The agent could not start, for `why` (tests: there is none to fail).
+    pub fn failed(&mut self, why: &str) {
+        self.state = LinkState::Failed(why.into());
     }
 
     pub fn handle(&mut self, ev: &Event, _world: &mut World, _out: &mut Vec<Event>) {
@@ -259,5 +287,53 @@ impl AgentLink {
 impl Drop for AgentLink {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shell::i18n::{self, Lang};
+
+    fn texts(link: &mut AgentLink) -> Vec<String> {
+        link.notices().into_iter().map(|n| n.text).collect()
+    }
+
+    #[test]
+    fn only_problems_are_said() {
+        i18n::set(Lang::En);
+        let mut link = AgentLink::new(egui::Context::default(), AgentMode::Disabled);
+        for hooks in [Hooks::Installed, Hooks::Unsupported] {
+            link.state = LinkState::Connected { hooks };
+            assert!(link.notices().is_empty(), "all is well: {hooks:?}");
+        }
+        link.state = LinkState::Starting;
+        link.started = Instant::now();
+        assert!(link.notices().is_empty(), "a start takes a moment");
+        link.started = Instant::now().checked_sub(SLOW_START).expect("up for longer than that");
+        assert_eq!(texts(&mut link), [t().agent_starting]);
+
+        link.state = LinkState::Failed("no WSL".into());
+        link.tmux_missing = Some(("not found".into(), Instant::now()));
+        assert_eq!(texts(&mut link), ["tmux missing", "agent missing"]);
+        let retry = link.notices().pop().and_then(|n| n.action).expect("a button");
+        assert_eq!((retry.label, retry.kind), ("Retry", NoticeKind::RetryAgent));
+        link.tmux_missing = Some(("not found".into(), Instant::now().checked_sub(TMUX_WARNING_FOR).expect("up for longer than that")));
+        assert_eq!(texts(&mut link), ["agent missing"], "tmux came back");
+    }
+
+    #[test]
+    fn hooks_are_installed_once_per_click_and_a_failure_is_explained() {
+        i18n::set(Lang::En);
+        let mut link = AgentLink::new(egui::Context::default(), AgentMode::Disabled);
+        link.state = LinkState::Connected { hooks: Hooks::Missing };
+        let enabled = |link: &mut AgentLink| link.notices()[0].action.as_ref().is_some_and(|a| a.enabled);
+        assert!(enabled(&mut link));
+        link.act(NoticeKind::InstallHooks);
+        assert_eq!(link.sent(), [AgentCmd::InstallHooks]);
+        assert!(!enabled(&mut link), "being installed");
+        let failed = Event::Agent(AgentEvent::Error { problem: Problem::HooksFailed { detail: "read-only".into() } });
+        link.handle(&failed, &mut World::default(), &mut vec![]);
+        assert!(enabled(&mut link) && link.notices()[0].hint.contains("read-only"));
     }
 }

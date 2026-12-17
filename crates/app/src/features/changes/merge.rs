@@ -71,7 +71,7 @@ impl Block {
         }
     }
 
-    /// Said in the panel under the header (the others are already said there, or are passing).
+    /// Said under the review's header (the others are already said there, or are passing).
     pub fn shown(&self) -> bool {
         !matches!(self, Block::Loading | Block::NothingToMerge | Block::Unrelated | Block::Running)
     }
@@ -274,6 +274,11 @@ pub enum State {
 }
 
 impl State {
+    /// Something to say above the diff (`state_ui`).
+    pub fn has_news(&self) -> bool {
+        !matches!(self, State::Idle | State::Confirm(_))
+    }
+
     pub fn running(&self) -> bool {
         matches!(self, State::Running { .. })
     }
@@ -345,7 +350,7 @@ pub fn interrupted_lines(record: &MergeRecord, previous_alive: bool, applied: bo
     vec![text]
 }
 
-/// The notice of an interrupted merge in the panel, until closed.
+/// The notice of an interrupted merge, above the diff, until closed.
 pub(super) fn interrupted_ui(ui: &mut Ui, lines: &[String]) -> bool {
     ui.label(RichText::new(t().merge_interrupted_title).family(fonts::strong()).color(theme::WARNING));
     for text in lines {
@@ -377,7 +382,7 @@ fn line(ui: &mut Ui, text: &str, tone: Tone) {
     widgets::icon_label(ui, icon, RichText::new(text), color(tone));
 }
 
-/// The merge's part of the review: the outcome and its follow-ups, or the running notice.
+/// What there is to say about the review's merge, above the diff: the outcome and its follow-ups, or the running notice.
 /// `list`: the group's worktree list; `task`: the linked task as it is now.
 pub(super) fn state_ui(ui: &mut Ui, state: &State, project: &str, list: Option<&WorktreeList>, task: Option<&LinkedTask>, acts: &mut Vec<Act>) {
     match state {
@@ -398,7 +403,6 @@ pub(super) fn state_ui(ui: &mut Ui, state: &State, project: &str, list: Option<&
             }
         }
         State::Done { draft, outcome } => {
-            ui.separator();
             for (text, tone) in outcome_lines(draft, outcome) {
                 line(ui, &text, tone);
             }

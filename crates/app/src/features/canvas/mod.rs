@@ -10,7 +10,7 @@ use egui::{CornerRadius, CursorIcon, Id, PointerButton, Pos2, Rect, Sense, Strok
 use crate::shell::event::Event;
 use crate::shell::theme;
 use crate::shell::world::{Camera, CardId, World};
-use camera::{ease_in_out, leading_edge_moved};
+use camera::{ease_in_out, edge_moved};
 use minimap::MiniMap;
 
 const FLIGHT_SECS: f64 = 0.45;
@@ -39,6 +39,8 @@ struct Framed {
 
 pub struct Canvas {
     viewport: Rect,
+    /// Size of the window at the last frame.
+    window: Vec2,
     flight: Option<Flight>,
     /// Empty space is being dragged (left or middle button).
     bg_panning: bool,
@@ -53,7 +55,7 @@ pub struct Canvas {
 
 impl Default for Canvas {
     fn default() -> Self {
-        Self { viewport: Rect::NOTHING, flight: None, bg_panning: false, hand_dragging: false, framed: None, space: None }
+        Self { viewport: Rect::NOTHING, window: Vec2::ZERO, flight: None, bg_panning: false, hand_dragging: false, framed: None, space: None }
     }
 }
 
@@ -65,7 +67,9 @@ impl Canvas {
     /// Background and interactions on empty space. Call before any other canvas element.
     pub fn background(&mut self, ui: &mut Ui, world: &mut World, events: &mut Vec<Event>) {
         let vp = ui.max_rect();
-        self.viewport_changed(world, vp);
+        let window = ui.ctx().content_rect().size();
+        let resized = std::mem::replace(&mut self.window, window) != window;
+        self.viewport_changed(world, vp, resized);
         let painter = ui.painter_at(vp);
         painter.rect_filled(vp, CornerRadius::ZERO, theme::BG);
         paint_grid(&painter, &world.camera, vp);
@@ -222,12 +226,12 @@ impl Canvas {
         self.framed = None;
     }
 
-    /// The canvas got another viewport (a panel shown or hidden, the window resized).
+    /// The canvas got another viewport (the rail or the drawer moved, the window was `resized`).
     /// The view follows it (`Camera::follow_viewport`): a view still framed by the app is framed
-    /// again when the top or left edge moved, any other view keeps the cards where they are on
-    /// screen. A flight in progress keeps going: its start follows like the view, and a flight
+    /// again when a bar or a panel took or left room, any other view keeps the cards where they are
+    /// on screen. A flight in progress keeps going: its start follows like the view, and a flight
     /// that frames an area lands on that area framed in the new viewport.
-    fn viewport_changed(&mut self, world: &mut World, vp: Rect) {
+    fn viewport_changed(&mut self, world: &mut World, vp: Rect, resized: bool) {
         let old = self.viewport;
         self.viewport = vp;
         if !old.is_positive() || old == vp {
@@ -235,11 +239,11 @@ impl Canvas {
         }
         // Still framed only if nothing else moved the camera since.
         let framed = self.framed.filter(|f| world.camera.same_view(&f.camera));
-        world.camera.follow_viewport(old, vp, framed.map(|f| f.target));
+        world.camera.follow_viewport(old, vp, framed.map(|f| f.target), resized);
         self.framed = framed.map(|f| Framed { camera: world.camera, ..f });
         if let Some(f) = &mut self.flight {
             f.from.keep_anchor(old, vp);
-            match f.frames.filter(|_| leading_edge_moved(old, vp)) {
+            match f.frames.filter(|_| edge_moved(old, vp, resized)) {
                 Some(target) => f.to = Camera::fitting(target, vp, FIT_MARGIN, FIT_MAX_ZOOM),
                 None => f.to.keep_anchor(old, vp),
             }
@@ -319,13 +323,31 @@ mod tests {
     #[test]
     fn an_opened_space_is_framed_again_below_a_bar_or_beside_a_left_panel() {
         let (mut c, mut w) = opened();
-        c.viewport_changed(&mut w, below_bar());
+        c.viewport_changed(&mut w, below_bar(), false);
         assert_eq!(w.camera, Camera::fitting(group(), below_bar(), FIT_MARGIN, FIT_MAX_ZOOM));
         assert!(below_bar().contains_rect(w.camera.rect_to_screen(group(), below_bar())));
         // Still the framing: a panel on the left frames it again too.
         let beside = Rect::from_min_max(below_bar().min + Vec2::new(350.0, 0.0), below_bar().max);
-        c.viewport_changed(&mut w, beside);
+        c.viewport_changed(&mut w, beside, false);
         assert_eq!(w.camera, Camera::fitting(group(), beside, FIT_MARGIN, FIT_MAX_ZOOM));
+    }
+
+    /// The drawer takes its room from the bottom.
+    fn above_drawer() -> Rect {
+        Rect::from_min_max(vp().min, vp().max - Vec2::new(0.0, 300.0))
+    }
+
+    #[test]
+    fn the_drawer_frames_an_opened_space_again_but_a_resized_window_does_not() {
+        let (mut c, mut w) = opened();
+        for area in [above_drawer(), vp()] {
+            c.viewport_changed(&mut w, area, false);
+            assert_eq!(w.camera, Camera::fitting(group(), area, FIT_MARGIN, FIT_MAX_ZOOM));
+        }
+        let p = pos2(100.0, 100.0);
+        let before = w.camera.to_screen(p, vp());
+        c.viewport_changed(&mut w, above_drawer(), true);
+        assert!((w.camera.to_screen(p, above_drawer()) - before).length() < 1e-3, "the cards stay where they are");
     }
 
     #[test]
@@ -335,13 +357,13 @@ mod tests {
         c.user_moved();
         let p = pos2(100.0, 100.0);
         let before = w.camera.to_screen(p, vp());
-        c.viewport_changed(&mut w, below_bar());
+        c.viewport_changed(&mut w, below_bar(), false);
         assert!((w.camera.to_screen(p, below_bar()) - before).length() < 1e-3);
         // Moved by something other than the canvas: not framed either.
         let (mut c, mut w) = opened();
         w.camera.center += Vec2::new(300.0, 0.0);
         let before = w.camera.to_screen(p, vp());
-        c.viewport_changed(&mut w, below_bar());
+        c.viewport_changed(&mut w, below_bar(), false);
         assert!((w.camera.to_screen(p, below_bar()) - before).length() < 1e-3);
     }
 
@@ -351,14 +373,14 @@ mod tests {
         let target = Rect::from_min_size(pos2(5000.0, 0.0), Vec2::new(800.0, 400.0));
         c.handle(&Event::FitRect(target), &mut w, &mut vec![]);
         assert!(c.framed.is_none(), "not framed while flying");
-        c.viewport_changed(&mut w, below_bar());
+        c.viewport_changed(&mut w, below_bar(), false);
         let f = c.flight.as_ref().expect("still flying");
         assert_eq!(f.to, Camera::fitting(target, below_bar(), FIT_MARGIN, FIT_MAX_ZOOM), "it lands framed in the new viewport");
         // A flight to a view (no area to frame) keeps its destination's screen positions.
         let (mut c, mut w) = opened();
         let to = Camera { center: pos2(-3000.0, 50.0), zoom: 0.5 };
         c.handle(&Event::FlyCamera(to), &mut w, &mut vec![]);
-        c.viewport_changed(&mut w, below_bar());
+        c.viewport_changed(&mut w, below_bar(), false);
         let mut expected = to;
         expected.keep_anchor(vp(), below_bar());
         assert_eq!(c.flight.as_ref().expect("still flying").to, expected);

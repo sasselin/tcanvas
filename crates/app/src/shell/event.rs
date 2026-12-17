@@ -257,6 +257,11 @@ pub enum Event {
     },
     FocusCard(CardId),
     Unfocus,
+    /// Takes the keyboard away from the terminal that has it, until `ReturnKeyboard`.
+    BorrowKeyboard,
+    /// Gives the keyboard back to the terminal it was borrowed from, unless another one took it or
+    /// that one is out of sight.
+    ReturnKeyboard,
     /// Smoothly moves the camera to the card, then focuses it.
     FlyTo(CardId),
     /// Opens a project's space (the only one visible).
@@ -302,25 +307,27 @@ pub enum Event {
     ToggleRail,
     /// Shows or hides the list of the "Your turn" queue, in the rail (expanded if it was not).
     ToggleQueue,
-    /// Opens or closes the "Changes" panel.
+    /// Opens the drawer on its "Changes" tab, or closes it if that tab is the open one.
     ToggleChanges,
-    /// Sets the share of the "Changes" panel's height its list takes (`None`: the default).
-    SetChangesSplit(Option<f32>),
+    /// Sets the height of the drawer (`None`: the default).
+    SetDrawerHeight(Option<f32>),
+    /// Sets the width of the list next to the diff (`None`: the default).
+    SetChangesListWidth(Option<f32>),
     /// Wraps the long diff lines, or not.
     WrapDiff(bool),
-    /// Opens or closes the "Tasks" panel.
+    /// Opens the drawer on its "Tasks" tab, or closes it if that tab is the open one.
     ToggleTasks,
-    /// Opens the "Changes" panel if it is closed.
+    /// Opens the drawer on its "Changes" tab, whatever it shows.
     ShowChanges,
-    /// The "Changes" panel shows this worktree folder of the group's repository instead of the
+    /// The "Changes" tab shows this worktree folder of the group's repository instead of the
     /// group's folder (`None`: the group's folder again).
     ViewWorktree(ProjectId, Option<String>),
-    /// Opens the group's space and its "Tasks" panel, on this task (its id).
+    /// Opens the group's space and the drawer's "Tasks" tab, on this task (its id).
     ShowTask {
         project: ProjectId,
         task: String,
     },
-    /// Opens the "Changes" panel of a group in review mode on one of its repository's worktrees
+    /// Opens the "Changes" tab of a group in review mode on one of its repository's worktrees
     /// (`path`: its folder, which may differ from the group's), against the default branch
     /// (`changes` slice).
     ReviewWorktree {
