@@ -37,7 +37,8 @@ pub fn handle(ev: &Event, world: &mut World, out: &mut Vec<Event>) {
         Event::SwapNeighbor(side) => {
             let (Some(id), Some(next)) = (world.focused.clone(), neighbor(world, *side)) else { return };
             let Some(project) = world.space.clone() else { return };
-            if world.tiles_mut(&project).is_some_and(|t| t.swap(&id, &next)) {
+            // Full screen hides the layout: nothing to rearrange in sight.
+            if world.tiles_mut(&project).is_some_and(|t| t.full_screen.is_none() && t.swap(&id, &next)) {
                 world.touch();
             }
         }
@@ -49,9 +50,10 @@ pub fn handle(ev: &Event, world: &mut World, out: &mut Vec<Event>) {
 /// keyboard: it is the terminal the user wants to work in.
 fn toggle_full_screen(world: &mut World, id: &str, out: &mut Vec<Event>) {
     let Some(project) = world.card(id).and_then(|c| c.project.clone()) else { return };
-    let (room, larger) = (world.tiles_room(), world.settings.larger_text_in_full_screen);
+    let room = world.tiles_room();
     let Some(tiles) = world.tiles_mut(&project) else { return };
-    if !tiles.toggle_full_screen(id, room, larger) {
+    // The factor is always measured; the setting applies when drawing (`text_scale`), at once.
+    if !tiles.toggle_full_screen(id, room, true) {
         return;
     }
     let entered = tiles.full_screen.as_deref() == Some(id);
@@ -131,7 +133,21 @@ mod tests {
         assert!(run(&mut w, Event::FocusNeighbor(Side::Left)).is_empty(), "nothing on the left");
         assert!(matches!(run(&mut w, Event::FocusNeighbor(Side::Right)).as_slice(), [Event::GoToCard(id)] if *id == b));
         run(&mut w, Event::SwapNeighbor(Side::Right));
-        assert_eq!(w.open_group().unwrap().tiles.cards(), [b, a.clone()]);
-        assert_eq!(w.focused, Some(a), "the keyboard moves with the terminal");
+        assert_eq!(w.open_group().unwrap().tiles.cards(), [b.clone(), a.clone()]);
+        // Full screen: the hidden layout stays as it is.
+        run(&mut w, Event::ToggleFullScreen(a.clone()));
+        run(&mut w, Event::SwapNeighbor(Side::Left));
+        assert_eq!(w.open_group().unwrap().tiles.cards(), [b, a]);
+    }
+
+    #[test]
+    fn the_full_screen_factor_is_measured_whatever_the_setting() {
+        let (mut w, a, _) = world();
+        w.settings.larger_text_in_full_screen = false;
+        run(&mut w, Event::ToggleFullScreen(a.clone()));
+        let tiles = &w.open_group().unwrap().tiles;
+        assert!(tiles.full_screen_factor > 1.0, "kept for when the setting is ticked: {}", tiles.full_screen_factor);
+        assert_eq!(crate::features::terminal_card::text_scale(tiles, &a, false), 1.0);
+        assert_eq!(crate::features::terminal_card::text_scale(tiles, &a, true), tiles.full_screen_factor);
     }
 }

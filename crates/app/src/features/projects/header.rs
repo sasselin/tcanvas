@@ -171,8 +171,10 @@ pub fn fit(room: f32, w: &Wanted, split: impl Fn(f32) -> usize, links: impl Fn(u
     }
     if w.typing && over(&f) > 0.0 {
         f.alone = true;
-        f.name = w.name.min(room - GAP - terminal_width(w.terminal, f.terminal_text, true));
-        f.full_screen = None;
+        // "Back to layout" stays, without its shortcut nor the label.
+        f.full_screen = w.full_screen.map(|_| FullScreenFit { label: None, hint: false });
+        let full_screen = w.full_screen.zip(f.full_screen).map_or(0.0, |(w, f)| w.width(&f));
+        f.name = w.name.min(room - GAP - terminal_width(w.terminal, f.terminal_text, true) - full_screen);
     }
     f
 }
@@ -488,5 +490,10 @@ mod tests {
         }
         assert_eq!(gone, ["hint", "folder", "label", "branch", "name", "label gone"]);
         assert!(fit(5000.0, &wanted(), split, links).full_screen.is_none(), "no part without a terminal full screen");
+        // The name typed in a narrow header: the button stays, next to the field.
+        let typing = Wanted { name: FIELD_W, typing: true, ..w };
+        let f = fit(500.0, &typing, split, links);
+        assert!(f.alone && f.full_screen == Some(FullScreenFit { label: None, hint: false }), "{f:?}");
+        assert!(f.name + GAP + fs.button + GAP + terminal_width(typing.terminal, f.terminal_text, true) <= 500.0 + 0.01, "{f:?}");
     }
 }

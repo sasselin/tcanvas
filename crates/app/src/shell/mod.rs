@@ -199,8 +199,12 @@ impl App {
         self.held_key.drop_repeats(events, to, Instant::now());
         events.retain(|ev| match shortcut_of(ev) {
             Some(Shortcut::FullScreen | Shortcut::Neighbor(_) | Shortcut::Swap(_)) if text_field => true,
+            // A key held down: the shortcut again only when it moves on (never to the terminal).
             Some(s) => {
-                self.shortcuts.push(s);
+                let repeat = matches!(ev, egui::Event::Key { repeat: true, .. });
+                if !repeat || s.repeats() {
+                    self.shortcuts.push(s);
+                }
                 false
             }
             None => true,

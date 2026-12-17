@@ -192,8 +192,10 @@ pub struct TerminalCards {
     written: Vec<(CardId, Vec<u8>)>,
     /// Where pasted images are saved (their path is pasted into the terminal).
     paste_dir: std::path::PathBuf,
-    /// Ctrl+wheel not yet worth a text size step (a touchpad's points).
-    zoom_acc: f32,
+    /// Ctrl+wheel not yet worth a text size step (a touchpad's points), and the terminal it was over.
+    zoom_acc: (Option<CardId>, f32),
+    /// The last click on a title bar: whose, when. egui's double click counts any two clicks.
+    last_title_click: Option<(CardId, f64)>,
 }
 
 impl TerminalCards {
@@ -227,7 +229,8 @@ impl TerminalCards {
             },
             written: Vec::new(),
             paste_dir: paste_image::default_dir(),
-            zoom_acc: 0.0,
+            zoom_acc: (None, 0.0),
+            last_title_click: None,
         }
     }
 
@@ -257,12 +260,17 @@ impl TerminalCards {
     /// Shows fixed terminal output in a card, without a PTY (screenshots, UI tests).
     pub fn show_canned(&mut self, world: &World, id: &str, bytes: &[u8]) {
         let Some(card) = world.card(id) else { return };
-        let cell = scaled_cell(&self.ctx, world.tiles_of(id).map_or(1.0, |t| text_scale(t, id)));
+        let cell = scaled_cell(&self.ctx, world.tiles_of(id).map_or(1.0, |t| text_scale(t, id, world.settings.larger_text_in_full_screen)));
         let rt = TermRuntime::canned(&card.id, grid_for(world.tile_rect(id).unwrap_or(world.tiles_room()), cell), cell_px(cell), bytes, self.tx.clone(), self.ctx.clone());
         self.runtimes.insert(card.id.clone(), rt);
     }
 
     /// Bytes sent to a card without a real terminal (tests, `Launcher::Disabled`).
+    /// Columns and rows of the card's terminal, once it has one.
+    pub fn grid_of(&self, id: &str) -> Option<(u16, u16)> {
+        self.runtimes.get(id).map(|rt| (rt.size().cols, rt.size().rows))
+    }
+
     pub fn written(&self, id: &str) -> Vec<u8> {
         self.written.iter().filter(|(c, _)| c == id).flat_map(|(_, b)| b.clone()).collect()
     }
@@ -703,7 +711,7 @@ impl TerminalCards {
                 continue;
             }
             // The size of its tile, at its text size.
-            let scale = world.tiles_of(&card.id).map_or(1.0, |t| text_scale(t, &card.id));
+            let scale = world.tiles_of(&card.id).map_or(1.0, |t| text_scale(t, &card.id, world.settings.larger_text_in_full_screen));
             let size = grid_for(world.tile_rect(&card.id).unwrap_or(world.tiles_room()), if scale == 1.0 { cell } else { scaled_cell(&self.ctx, scale) });
             // A card with a command attaches once it is staged on the Linux side.
             let staged = match self.commands.remove(&card.id) {
@@ -787,7 +795,7 @@ impl TerminalCards {
             let Some(i) = world.cards.iter().position(|c| c.id == tile.card) else { continue };
             world.cards[i].screen = Some(tile.rect);
             let dim = dimmed(world, &world.cards[i]);
-            let scale = text_scale(&tiles, &tile.card);
+            let scale = text_scale(&tiles, &tile.card, world.settings.larger_text_in_full_screen);
             self.card_ui(ui, world, i, &tile, scale, dim, events);
         }
     }
@@ -822,9 +830,9 @@ impl TerminalCards {
         let full_rect = close_rect.translate(vec2(-close_rect.width(), 0.0));
         let full_combo = combo_of(Shortcut::FullScreen).format();
         let (full_a11y, full_hint) = if full {
-            ((t().back_to_layout_a11y)(&world.cards[i].title()), format!("{}  ({full_combo})", t().back_to_layout))
+            ((t().back_to_layout_a11y)(&world.told_apart(&world.cards[i])), format!("{}  ({full_combo})", t().back_to_layout))
         } else {
-            ((t().full_screen_a11y)(&world.cards[i].title()), format!("{}  ({full_combo})", t().full_screen_menu))
+            ((t().full_screen_a11y)(&world.told_apart(&world.cards[i])), format!("{}  ({full_combo})", t().full_screen_menu))
         };
         let full_r = ui.interact(full_rect, eid.with("full-screen"), Sense::click()).on_hover_text(full_hint);
         full_r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &full_a11y));
@@ -836,13 +844,18 @@ impl TerminalCards {
         // --- Interactions -------------------------------------------------------------
         if title_r.clicked() {
             events.push(Event::FocusCard(id.clone()));
-        }
-        if title_r.double_clicked() {
-            events.push(Event::ToggleFullScreen(id.clone()));
+            // A double click only when both clicks were on this title bar.
+            let now = ui.input(|i| i.time);
+            let delay = ui.ctx().options(|o| o.input_options.max_double_click_delay);
+            let previous = self.last_title_click.replace((id.clone(), now));
+            if title_r.double_clicked() && previous.is_some_and(|(card, at)| card == id && now - at <= delay) {
+                events.push(Event::ToggleFullScreen(id.clone()));
+                self.last_title_click = None;
+            }
         }
         // Ctrl+wheel over the terminal: its text size, step by step.
         if title_r.hovered() || body_r.hovered() {
-            for change in self.zoom_steps(ui) {
+            for change in self.zoom_steps(ui, &id) {
                 events.push(Event::TextSize(id.clone(), change));
             }
         }
@@ -1137,7 +1150,11 @@ impl TerminalCards {
 
     /// The text size steps the frame's Ctrl+wheel asks for: one per notch of a mouse wheel, one per
     /// `ZOOM_POINTS` of a touchpad. Wheel up: larger.
-    fn zoom_steps(&mut self, ui: &Ui) -> Vec<TextChange> {
+    fn zoom_steps(&mut self, ui: &Ui, id: &str) -> Vec<TextChange> {
+        // What was left over another terminal does not count here.
+        if self.zoom_acc.0.as_deref() != Some(id) {
+            self.zoom_acc = (Some(id.to_string()), 0.0);
+        }
         let mut steps = Vec::new();
         for ev in ui.input(|i| i.events.clone()) {
             let egui::Event::MouseWheel { unit, delta, modifiers, .. } = ev else { continue };
@@ -1145,12 +1162,13 @@ impl TerminalCards {
                 continue;
             }
             let amount = delta.y + delta.x;
-            self.zoom_acc += match unit {
+            let acc = &mut self.zoom_acc.1;
+            *acc += match unit {
                 MouseWheelUnit::Line | MouseWheelUnit::Page => amount,
                 MouseWheelUnit::Point => amount / ZOOM_POINTS,
             };
-            let n = self.zoom_acc.trunc() as i32;
-            self.zoom_acc -= n as f32;
+            let n = acc.trunc() as i32;
+            *acc -= n as f32;
             let change = if n > 0 { TextChange::Larger } else { TextChange::Smaller };
             steps.extend(std::iter::repeat_n(change, n.unsigned_abs() as usize));
         }
@@ -1304,6 +1322,12 @@ impl TerminalCards {
             // A plain terminal, in the project of the one split, then moved beside it.
             Event::SplitCard { card, side } => {
                 let Some(project) = world.card(card).and_then(|c| c.project.clone()) else { return };
+                // The split is to be seen: out of full screen first.
+                if let Some(t) = world.tiles_mut(&project)
+                    && t.full_screen.is_some()
+                {
+                    t.leave_full_screen();
+                }
                 let id = self.new_card(world, None, Some(&project), None, None, out);
                 world.place_beside(&id, card, *side);
             }
@@ -1648,9 +1672,9 @@ fn quantize(px: f32) -> f32 {
 }
 
 /// How large a terminal's text is drawn, 1 being the normal size: its text size, times the full
-/// screen factor while it is full screen.
-pub fn text_scale(tiles: &crate::features::tiles::Tiles, id: &str) -> f32 {
-    let full = if tiles.full_screen.as_deref() == Some(id) { tiles.full_screen_factor } else { 1.0 };
+/// screen factor while it is full screen and `larger_in_full_screen` (the setting) says so.
+pub fn text_scale(tiles: &crate::features::tiles::Tiles, id: &str, larger_in_full_screen: bool) -> f32 {
+    let full = if larger_in_full_screen && tiles.full_screen.as_deref() == Some(id) { tiles.full_screen_factor } else { 1.0 };
     tiles.text_size(id) as f32 / 100.0 * full
 }
 

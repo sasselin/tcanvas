@@ -43,6 +43,17 @@ pub fn place(tiles: &mut Tiles, id: &str, target: Option<&str>, room: Rect, rule
     }
 }
 
+/// Whether a terminal put on `side` of `target`'s tile would leave both halves at least
+/// `rule.min` (the split keeps `rule.keep`).
+pub fn fits_beside(tiles: &Tiles, target: &str, side: Side, room: Rect, rule: SplitRule) -> bool {
+    let Some(rect) = tiles.layout(inner(room)).leaf_of(target).map(|l| l.rect) else { return false };
+    let small = rule.keep.min(1.0 - rule.keep);
+    match side.dir() {
+        Dir::Row => rect.width() * small >= rule.min.x && rect.height() >= rule.min.y,
+        Dir::Column => rect.height() * small >= rule.min.y && rect.width() >= rule.min.x,
+    }
+}
+
 /// The room without its margin: where the tree is laid out.
 fn inner(room: Rect) -> Rect {
     room.shrink(ROOM_PAD)

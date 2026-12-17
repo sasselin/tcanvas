@@ -9560,18 +9560,21 @@ fn full_screen_text_grows_only_with_its_setting() {
     let tiles = b2b_tiles(&h, &project);
     let expected = ((h.state().room().width() - 8.0) / (tile + 8.0)).clamp(1.0, 1.8);
     assert!((tiles.full_screen_factor - expected).abs() < 0.02 && tiles.full_screen_factor > 1.0, "{} {expected}", tiles.full_screen_factor);
-    assert!(tcanvas::features::terminal_card::text_scale(&tiles, &b) > 1.0);
-    ctrl_shift(&h, Key::Z);
-    steps(&mut h, 2);
-    assert_eq!(b2b_tiles(&h, &project).full_screen_factor, 1.0, "back to its size in its tile");
+    let scale = |h: &Harness<'_, App>| tcanvas::features::terminal_card::text_scale(&b2b_tiles(h, &project), &b, h.state().world.settings.larger_text_in_full_screen);
+    assert!(scale(&h) > 1.0);
 
+    // The setting unticked while full screen: as in its tile, at once; ticked again, larger again.
     let mut settings = h.state().world.settings;
     settings.larger_text_in_full_screen = false;
     h.state_mut().dispatch(vec![Event::SetSettings(settings)]);
+    steps(&mut h, 2);
+    assert_eq!((b2b_tiles(&h, &project).full_screen.as_deref(), scale(&h)), (Some(b.as_str()), 1.0));
+    settings.larger_text_in_full_screen = true;
+    h.state_mut().dispatch(vec![Event::SetSettings(settings)]);
+    assert!(scale(&h) > 1.0);
     ctrl_shift(&h, Key::Z);
-    steps(&mut h, 3);
-    let tiles = b2b_tiles(&h, &project);
-    assert_eq!((tiles.full_screen.as_deref(), tiles.full_screen_factor), (Some(b.as_str()), 1.0), "as in its tile");
+    steps(&mut h, 2);
+    assert_eq!(scale(&h), 1.0, "back to its size in its tile");
 }
 
 #[test]
@@ -9582,6 +9585,11 @@ fn ctrl_wheel_sizes_the_text_of_the_terminal_under_the_pointer_and_it_is_kept() 
         let mut h = harness(&dir);
         let (project, ids) = b2b_scene(&mut h, &["api", "web"]);
         (a, b) = (ids[0].clone(), ids[1].clone());
+        // A terminal with a grid (canned output): it follows the text size.
+        let app = h.state_mut();
+        app.cards.show_canned(&app.world, &a, b"$ ");
+        steps(&mut h, 2);
+        let (cols, rows) = h.state().cards.grid_of(&a).expect("a grid");
         let at = screen_of(&h, &a).center();
         b2b_ctrl_wheel(&mut h, at, 1.0, Modifiers::CTRL);
         assert_eq!(b2b_tiles(&h, &project).text_size(&a), 110);
@@ -9594,9 +9602,9 @@ fn ctrl_wheel_sizes_the_text_of_the_terminal_under_the_pointer_and_it_is_kept() 
         // Without Ctrl, the wheel scrolls the terminal: the size stays.
         b2b_ctrl_wheel(&mut h, at, 2.0, Modifiers::NONE);
         assert_eq!(b2b_tiles(&h, &project).text_size(&a), 80);
-        // The grid follows: smaller text, more columns in the same tile.
-        let cell = h.state().world.cell;
-        assert!(tcanvas::features::terminal_card::text_scale(&b2b_tiles(&h, &project), &a) < 1.0 && cell.x > 0.0);
+        // The grid follows: smaller text, more columns and rows in the same tile.
+        let (cols80, rows80) = h.state().cards.grid_of(&a).unwrap();
+        assert!(cols80 > cols && rows80 > rows, "{cols}x{rows} -> {cols80}x{rows80}");
         h.state_mut().save_now();
     }
     let mut h = harness(&dir);
@@ -9710,4 +9718,94 @@ fn full_screen_in_english() {
     for entry in ["Split right", "Split down", "Full screen", "Larger text", "Smaller text", "Normal text size"] {
         assert!(h.query_all_by_label(entry).next().is_some(), "{entry}");
     }
+}
+
+#[test]
+fn a_held_ctrl_shift_z_toggles_full_screen_once() {
+    let dir = temp_dir("b2b-held");
+    let mut h = harness(&dir);
+    let (project, ids) = b2b_scene(&mut h, &["api", "web"]);
+    let key = |pressed| egui::Event::Key { key: Key::Z, physical_key: Some(Key::Z), pressed, repeat: false, modifiers: Modifiers::CTRL | Modifiers::SHIFT };
+    for _ in 0..4 {
+        h.event(key(true));
+        h.step();
+    }
+    h.event(key(false));
+    steps(&mut h, 2);
+    assert_eq!(b2b_tiles(&h, &project).full_screen.as_deref(), Some(ids[1].as_str()), "once, whatever the repeats");
+}
+
+#[test]
+fn splitting_a_full_screen_terminal_shows_the_split() {
+    let dir = temp_dir("b2b-split-full");
+    let mut h = harness(&dir);
+    let (project, ids) = b2b_scene(&mut h, &["api"]);
+    let a = ids[0].clone();
+    h.state_mut().dispatch(vec![Event::ToggleFullScreen(a.clone())]);
+    steps(&mut h, 2);
+    b2b_menu(&mut h, &a, "Diviser à droite");
+    let new = h.state().world.focused.clone().unwrap();
+    assert_ne!(new, a);
+    assert_eq!(b2b_tiles(&h, &project).full_screen, None, "out of full screen");
+    assert!(screen_of(&h, &new).min.x > screen_of(&h, &a).max.x, "both in sight, side by side");
+}
+
+#[test]
+fn a_split_that_would_be_too_small_becomes_a_tab() {
+    let dir = temp_dir("b2b-split-tab");
+    let mut h = harness(&dir);
+    let (project, ids) = b2b_scene(&mut h, &["api"]);
+    let mut settings = h.state().world.settings;
+    settings.min_tile = tcanvas::features::settings::MinTile::Large;
+    h.state_mut().dispatch(vec![Event::SetSettings(settings)]);
+    h.set_size(Vec2::new(1400.0, 900.0));
+    steps(&mut h, 2);
+    let a = ids[0].clone();
+    b2b_menu(&mut h, &a, "Diviser en bas");
+    let new = h.state().world.focused.clone().unwrap();
+    let tiles = b2b_tiles(&h, &project);
+    assert_eq!(tiles.layout(h.state().room()).leaves.len(), 1, "one tile, two tabs");
+    assert_eq!(screen_of(&h, &new), h.state().room().shrink(8.0), "the new one shown");
+}
+
+#[test]
+fn a_terminal_moved_to_another_project_keeps_its_text_size() {
+    let dir = temp_dir("b2b-move-size");
+    let mut h = harness(&dir);
+    let (project, ids) = b2b_scene(&mut h, &["api"]);
+    let a = ids[0].clone();
+    h.state_mut().dispatch(vec![Event::TextSize(a.clone(), tcanvas::features::tiles::TextChange::Larger)]);
+    let other = add_project(&mut h, "web", Rect::from_min_size(pos2(5000.0, 0.0), Vec2::new(500.0, 300.0)));
+    h.state_mut().dispatch(vec![Event::AssignCard { card: a.clone(), project: other.clone() }]);
+    steps(&mut h, 2);
+    assert!(!b2b_tiles(&h, &project).contains(&a));
+    assert_eq!(b2b_tiles(&h, &other).text_size(&a), 110);
+}
+
+#[test]
+fn two_clicks_on_two_title_bars_are_not_a_double_click() {
+    let dir = temp_dir("b2b-two-titles");
+    let mut h = harness(&dir);
+    let (project, ids) = b2b_scene(&mut h, &["api", "web"]);
+    let (pa, pb) = (b2b_title(&h, &ids[0]), b2b_title(&h, &ids[1]));
+    steps(&mut h, 30);
+    for p in [pa, pb] {
+        h.hover_at(p);
+        h.step();
+        h.drag_at(p);
+        h.step();
+        h.drop_at(p);
+        h.step();
+    }
+    steps(&mut h, 2);
+    assert_eq!(b2b_tiles(&h, &project).full_screen, None);
+    assert_eq!(h.state().world.focused.as_deref(), Some(ids[1].as_str()), "a plain click");
+}
+
+#[test]
+fn full_screen_buttons_are_told_apart_for_terminals_of_the_same_name() {
+    let dir = temp_dir("b2b-same-name");
+    let mut h = harness(&dir);
+    b2b_scene(&mut h, &["api", "api"]);
+    assert!(h.query_by_label("Plein écran api (1)").is_some() && h.query_by_label("Plein écran api (2)").is_some());
 }

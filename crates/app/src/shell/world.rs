@@ -430,11 +430,16 @@ impl World {
         if self.project(project).is_none() || self.card(id).is_none_or(|c| c.project.as_deref() == Some(project)) {
             return;
         }
+        // Its text size goes with it.
+        let size = self.tiles_of(id).map(|t| t.text_size(id));
         self.take_tile(id);
         if let Some(c) = self.card_mut(id) {
             c.project = Some(project.to_string());
         }
         self.place_tile(id);
+        if let (Some(size), Some(t)) = (size, self.tiles_mut(project)) {
+            t.set_text_size(id, size);
+        }
         self.touch();
     }
 
@@ -507,11 +512,12 @@ impl World {
     /// full screen, moves full screen to it: going to a terminal on purpose.
     pub fn show_in_tile(&mut self, card: &str) {
         let Some(project) = self.card(card).and_then(|c| c.project.clone()) else { return };
-        let (room, larger) = (self.tiles_room(), self.settings.larger_text_in_full_screen);
+        let room = self.tiles_room();
         if let Some(t) = self.tiles_mut(&project) {
             let before = t.clone();
             t.set_active(card);
-            t.follow_to(card, room, larger);
+            // The factor is always measured; the setting applies when drawing (`text_scale`).
+            t.follow_to(card, room, true);
             if *t != before {
                 self.touch();
             }
@@ -519,15 +525,20 @@ impl World {
     }
 
     /// Moves a terminal just placed to `side` of `target`'s tile, which keeps the share of the
-    /// settings ("Split right", "Split down"). Nothing unless both are in the same tiles.
+    /// settings ("Split right", "Split down"); a tab of it, shown, when the new half would be
+    /// smaller than the smallest tile. Nothing unless both are in the same tiles.
     pub fn place_beside(&mut self, id: &str, target: &str, side: tiles::Side) {
-        let keep = self.settings.keep;
+        let (room, rule) = (self.tiles_room(), self.split_rule());
         let Some(t) = self.card(id).and_then(|c| c.project.clone()).and_then(|p| self.tiles_mut(&p)) else { return };
         if id == target || !t.contains(id) || !t.contains(target) {
             return;
         }
         t.remove(id);
-        t.add_beside(id, target, side, keep);
+        if tiles::fits_beside(t, target, side, room, rule) {
+            t.add_beside(id, target, side, rule.keep);
+        } else {
+            t.add_tab(id, target);
+        }
         self.touch();
     }
 

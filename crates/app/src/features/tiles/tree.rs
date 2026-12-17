@@ -427,7 +427,8 @@ pub struct Tiles {
     /// The terminal that takes the whole room; the tree is kept as it was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub full_screen: Option<CardId>,
-    /// How much larger its text is meanwhile (1: as in its tile).
+    /// How much larger its text is meanwhile (1: as in its tile): the room's width over its tile's
+    /// when it went full screen, applied while the setting asks for larger text.
     #[serde(default = "one", skip_serializing_if = "is_one")]
     pub full_screen_factor: f32,
     /// Text size of the terminals not at `TEXT_DEFAULT`, in percent.

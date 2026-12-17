@@ -32,6 +32,13 @@ pub enum Shortcut {
     Swap(Side),
 }
 
+impl Shortcut {
+    /// Whether a key held down does it again: moving on does, toggles and openings do not.
+    pub fn repeats(self) -> bool {
+        matches!(self, Shortcut::Neighbor(_) | Shortcut::QueueNext)
+    }
+}
+
 /// Ctrl+Shift+<letter> shortcuts. Digits (projects) are handled apart: physical key.
 pub const GLOBAL: &[(Shortcut, Key)] = &[
     (Shortcut::Jump, Key::P),
@@ -327,6 +334,14 @@ mod tests {
         assert_eq!(shortcut_of(&key(Key::P, Modifiers::CTRL)), None, "Ctrl+P stays with the shell");
         assert_eq!(shortcut_of(&key(Key::P, cs | Modifiers::ALT)), None);
         assert_eq!(shortcut_of(&egui::Event::Text("K".into())), None);
+    }
+
+    #[test]
+    fn only_moving_on_repeats_while_a_key_is_held() {
+        assert!(Shortcut::Neighbor(Side::Left).repeats() && Shortcut::QueueNext.repeats());
+        for s in [Shortcut::FullScreen, Shortcut::Queue, Shortcut::Tasks, Shortcut::NewCard, Shortcut::Swap(Side::Left)] {
+            assert!(!s.repeats(), "{s:?}");
+        }
     }
 
     #[test]
