@@ -194,7 +194,7 @@ fn observe(row: &tmux::PaneRow, t: &mut Tracked, now: u64, mono: Instant, clock:
         last_line: t.tail.last().map(String::as_str),
         last_exit: last.and_then(|l| l.exit),
         agent: mark.map(|m| m.state),
-        coding_agent: fg.as_ref().is_some_and(|f| status::is_coding_agent(&f.cmdline)),
+        coding_agent: fg.as_ref().is_some_and(|f| protocol::coding_agent::is_coding_agent(&f.cmdline)),
         busy_secs,
         was_waiting: t.last_sent.as_ref().is_some_and(|i| i.status == TermStatus::WaitingInput),
     };

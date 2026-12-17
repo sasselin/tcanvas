@@ -30,9 +30,12 @@ also keeps the **worktrees** your agents work in, a **task list** they can read 
 
 - **Infinite canvas**: pan, zoom around the cursor, minimap, smooth camera flights. Zoomed out,
   cards turn into readable previews (title, status, last lines).
-- **Projects as spaces**: each project is its own canvas, opened from a chip in the top bar or
-  with `Ctrl+Shift+1`…`9`. One of them is always open; closing it goes back to the last one
-  visited.
+- **Projects as spaces**: each project is its own canvas, opened in one click from the rail
+  on the left or with `Ctrl+Shift+1`…`9`. One of them is always open; closing it goes back to the
+  last one visited.
+- **A rail listing every project**, in the order you choose: what waits, runs, finished or is being
+  written in each, the terminals of the open one, and chips to keep only the projects with an agent
+  at work or with changes. It collapses to the projects where something waits.
 - **Terminals that never overlap**: the one you drop keeps its place, its neighbors move aside.
 - **Linked folder**: new terminals in a group open in its folder, picked with a WSL folder browser.
 - **Live changes**: modified files, their diffs against `HEAD`, and the branch's recent commits.
@@ -68,10 +71,10 @@ also keeps the **worktrees** your agents work in, a **task list** they can read 
 - **Updates from the app**: a new release shows a toast and an **Update** button with its
   release notes; one click downloads it, checks it against `SHA256SUMS`, swaps the binaries and
   restarts (terminals keep running). After an update, "What's new" lists the changes. Click the
-  version at the right end of the toolbar to read them again (development builds show the commits
+  version at the bottom of the rail to read them again (development builds show the commits
   since the last release, e.g. `0.1.1+3-gd44468c`). `TCANVAS_NO_UPDATE_CHECK=1` turns the check off.
 
-![A project's space: Claude Code asking before running the tests, and chips to the linked groups](docs/screenshots/project.png)
+![A project's space: the rail with every project, Claude Code asking before running the tests, and chips to the linked groups](docs/screenshots/project.png)
 
 ![Linking a folder to a new group: the WSL folder browser, git repositories marked](docs/screenshots/folder.png)
 
@@ -81,7 +84,7 @@ also keeps the **worktrees** your agents work in, a **task list** they can read 
 
 ![The keyboard shortcuts window (Ctrl+Shift+K): every shortcut and mouse gesture](docs/screenshots/shortcuts.png)
 
-![An update is out: the toolbar button, the toast and the release notes before updating](docs/screenshots/update.png)
+![An update is out: the button in the rail, the toast and the release notes before updating](docs/screenshots/update.png)
 
 ## Install
 
@@ -186,7 +189,7 @@ coding agent hooks), `tcanvas-agent hooks [bash|zsh]` (print the hooks without i
 |---|---|
 | Double-click on empty canvas | New terminal here, in the open project (without any project, one is created for it) |
 | **Terminal** in the top bar | New terminal in the open project (`Ctrl+Shift+N`) |
-| **Project** in the top bar | New empty project (group), opened and ready to be named |
+| **Project** at the bottom of the rail | New empty project (group), opened and ready to be named |
 | **Terminal** next to a group's label · big button in the middle of an empty group | New terminal in that group (in its linked folder), placed next to the others |
 | Arrow next to a group's **Terminal** | A plain shell, one of the group's command templates, **Edit templates…**, **New worktree…** (git folders) |
 | Drag empty canvas · middle-click drag | Pan the view (closed hand) |
@@ -209,7 +212,13 @@ coding agent hooks), `tcanvas-agent hooks [bash|zsh]` (print the hooks without i
 | **Changes (n)** (top bar, linked group open) | Panel of changed files, recent commits and their diffs, live |
 | Changes panel: drag the line between the list and the diff · **double-click** it | Resize them · back to the default size (kept after a restart) |
 | **Wrap** in the Changes panel | Continue long diff lines on the next row instead of scrolling sideways |
-| A project's chip in the top bar | **Open that project alone**, framed and centered in one click: the other projects are hidden (bell: a terminal there needs attention, pencil: files are being written there). Drag it to move it, right-click to sort them by name |
+| A project in the rail | **Open that project alone**, framed and centered in one click (again: frame it again); the other projects are hidden. Amber disc: something waits for you there, green disc: something runs, bell: an alert you have not looked at (a long command finished, one failed), pencil: files are being written there |
+| Drag a project in the rail · right-click | Move it (and its `Ctrl+Shift+1`…`9`) · the group's menu, and **sort** them all by name |
+| A terminal under the open project in the rail | Go to it |
+| **All** · **Agents** · **Modified** in the rail | List every project · those where a coding agent works or waits · those whose linked folder has changes |
+| Rail button (top of the rail) | Collapse or expand the rail (kept after a restart). Collapsed: one square per project where something waits, plus the open one; **+N** expands it. A window under 1000 points wide shows it collapsed, and it can still be expanded there |
+| **Go to** at the top of the rail | The "Go to" palette (`Ctrl+Shift+P`) |
+| Version at the bottom of the rail | What's new, and every earlier version |
 | Bell with a count in the top bar | Go to the next terminal that needs attention |
 | **Your turn (n)** in the top bar | The list of what needs you, across every project (`Ctrl+Shift+Q`) |
 | **Tasks (n)** in the top bar (linked group open) | The group's task panel (`Ctrl+Shift+T`) |
@@ -228,7 +237,7 @@ Global shortcuts (they work even when a terminal has the keyboard):
 | `Ctrl+Shift+T` | Open or close the Tasks panel |
 | `Ctrl+Shift+Q` | Open or close the "Your turn" list (↑↓ choose, Enter go, Esc close) |
 | `Ctrl+Shift+J` | Go to the next item of the "Your turn" list, without opening it |
-| `Ctrl+Shift+K` | Every shortcut and mouse gesture (also the keyboard button of the top bar, or the "Go to" palette) |
+| `Ctrl+Shift+K` | Every shortcut and mouse gesture (also the keyboard button at the bottom of the rail, or the "Go to" palette) |
 
 Ctrl+C, Ctrl+K, Ctrl+P, Ctrl+plus/minus, Esc, Tab… go to the terminal. Ctrl+V and `Ctrl+Shift+V` paste (an image pastes the path of a saved PNG).
 A mouse selection (in tmux) is copied to the system clipboard; `Ctrl+Shift+C` never sends ^C.
@@ -260,7 +269,7 @@ locking the index). The **Changes** panel lists uncommitted files, most recent f
 recent commits; click a file or a commit to see its diff. With **Follow** (on by default), the
 diff of the latest modified file or commit shows up on its own; clicking a file or a commit
 stops following.
-A pencil on another project's chip means files are being written there right now. Outside git: list
+A pencil on another project in the rail means files are being written there right now. Outside git: list
 of files modified since tracking started, without diffs.
 
 **Closing**: `tcanvas-agent kill` really stops everything: the shells' descendants, processes from

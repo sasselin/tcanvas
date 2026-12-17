@@ -4,9 +4,10 @@
 //! not the ready tasks), in its order (read from `World::queue`, where the `queue` slice
 //! publishes it), then the usual entries.
 
-use egui::{Align2, Atom, Id, Modal, RichText, TextEdit};
+use egui::{Align2, Atom, CornerRadius, FontId, Id, Modal, Rect, RichText, Sense, Stroke, StrokeKind, TextEdit, Ui, Vec2, vec2};
 
 use crate::features::shortcuts::keymap;
+use crate::features::spaces::rail;
 use crate::shell::event::Event;
 use crate::shell::fonts;
 use crate::shell::fuzzy;
@@ -120,6 +121,33 @@ impl Jump {
         self.open = true;
         self.query.clear();
         self.selected = 0;
+    }
+
+    /// The rail's way in: a field to click, with the shortcut; only its icon when `collapsed`.
+    pub fn rail_ui(&mut self, ui: &mut Ui, collapsed: bool) {
+        let combo = keymap::combo_of(keymap::Shortcut::Jump).format();
+        let resp = if collapsed {
+            rail::button(ui, Icon::Search, t().key_jump, false, vec2(32.0, 32.0))
+        } else {
+            let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
+            let p = ui.painter();
+            let stroke = if resp.has_focus() {
+                theme::FOCUS
+            } else if resp.hovered() {
+                theme::IDLE
+            } else {
+                theme::LINE
+            };
+            p.rect(rect, CornerRadius::same(theme::RADIUS), theme::BG, Stroke::new(1.0, stroke), StrokeKind::Inside);
+            let at = rect.left_center() + vec2(11.0, 0.0);
+            icons::paint(p, Rect::from_center_size(at + vec2(rail::ICON / 2.0, 0.0), Vec2::splat(rail::ICON)), Icon::Search, theme::TEXT_DIM);
+            p.text(at + vec2(rail::ICON + 9.0, 0.0), Align2::LEFT_CENTER, t().jump_button, FontId::proportional(14.0), theme::TEXT_DIM);
+            p.text(rect.right_center() - vec2(11.0, 0.0), Align2::RIGHT_CENTER, combo.replace('+', " "), FontId::proportional(12.0), theme::TEXT_DIM);
+            widgets::named(resp, t().key_jump)
+        };
+        if resp.on_hover_text(format!("{} · {combo}", t().key_jump)).clicked() {
+            self.open();
+        }
     }
 
     pub fn ui(&mut self, ctx: &egui::Context, world: &World, events: &mut Vec<Event>) {

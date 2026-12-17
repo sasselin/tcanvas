@@ -191,7 +191,7 @@ fn typed_to(pids: &[u32], leader: Option<u32>, server: Option<u32>, terminal_of:
 /// run by another agent, or in a script, has no terminal as its input, and its turn end says
 /// nothing of the agent on screen. No known agent in `pids`: nothing against it.
 fn reads_terminal(pids: &[u32]) -> bool {
-    let Some(agent) = pids.iter().find(|&&p| status::cmdline_of(p).is_some_and(|c| status::is_coding_agent(&c))) else { return true };
+    let Some(agent) = pids.iter().find(|&&p| status::cmdline_of(p).is_some_and(|c| protocol::coding_agent::is_coding_agent(&c))) else { return true };
     fs::read_link(format!("/proc/{agent}/fd/0")).is_ok_and(|t| t.starts_with("/dev/pts") || t.starts_with("/dev/tty"))
 }
 

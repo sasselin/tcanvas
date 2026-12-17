@@ -312,6 +312,8 @@ pub struct World {
     pub space: Option<ProjectId>,
     /// Card that receives keyboard input.
     pub focused: Option<CardId>,
+    /// The rail is collapsed (saved). A narrow window shows it collapsed too, without changing this.
+    pub rail_collapsed: bool,
     /// "Changes" panel open (saved).
     pub changes_open: bool,
     /// Share of the "Changes" panel's height its list takes, once set by hand (saved). `None`: what

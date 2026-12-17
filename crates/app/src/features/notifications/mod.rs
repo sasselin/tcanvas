@@ -7,7 +7,7 @@ mod os;
 use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver};
 
-use egui::{Align2, Id, RichText, Sense};
+use egui::{Align2, Id, Rect, RichText, Sense, vec2};
 use protocol::{AgentEvent, SessionInfo, TermStatus};
 
 use crate::shell::event::{Event, Notice, alert};
@@ -196,7 +196,8 @@ impl Notifications {
         }
     }
 
-    pub fn ui(&mut self, ctx: &egui::Context, world: &World, events: &mut Vec<Event>) {
+    /// The toasts, at the bottom left of the canvas `vp` (clear of the rail and the side panels).
+    pub fn ui(&mut self, ctx: &egui::Context, world: &World, vp: Rect, events: &mut Vec<Event>) {
         let now = ctx.input(|i| i.time);
         self.toasts.retain(|t| t.created.is_none_or(|c| now - c < if t.notice == Some(Notice::Copied) { COPIED_SECS } else { TOAST_SECS }));
         if self.toasts.is_empty() {
@@ -204,7 +205,7 @@ impl Notifications {
         }
         ctx.request_repaint_after(std::time::Duration::from_secs(1));
         let mut dismiss = None;
-        egui::Area::new(Id::unique("toasts")).anchor(Align2::LEFT_BOTTOM, [12.0, -12.0]).show(ctx, |ui| {
+        egui::Area::new(Id::unique("toasts")).pivot(Align2::LEFT_BOTTOM).fixed_pos(vp.left_bottom() + vec2(12.0, -12.0)).show(ctx, |ui| {
             for (k, t) in self.toasts.iter_mut().enumerate().rev() {
                 t.created.get_or_insert(now);
                 let color = match &t.target {

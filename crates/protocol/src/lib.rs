@@ -3,6 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod coding_agent;
 pub mod task_command;
 
 /// A branch name git accepts, by the rules of `git check-ref-format --branch` (the agent asks

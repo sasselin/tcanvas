@@ -16,13 +16,13 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 
-use egui::{Id, Modal, RichText, ScrollArea, Sense};
+use egui::{Button, Id, Modal, Panel, RichText, ScrollArea, Sense, Ui, Vec2, vec2};
 use serde::{Deserialize, Serialize};
 
 use crate::shell::event::Event;
 use crate::shell::fonts;
 use crate::shell::i18n::t;
-use crate::shell::icons::Icon;
+use crate::shell::icons::{self, Icon};
 use crate::shell::theme;
 use crate::shell::widgets;
 use changelog::{Line, Section};
@@ -66,6 +66,18 @@ pub enum ManualCheck {
     Checking,
     UpToDate,
     Failed(String),
+}
+
+/// What is going on, with a spinner (alone when `collapsed`, the text on hover).
+fn busy(ui: &mut Ui, collapsed: bool, text: &str) {
+    if collapsed {
+        ui.spinner().on_hover_text(text);
+        return;
+    }
+    ui.horizontal(|ui| {
+        ui.spinner();
+        ui.add(egui::Label::new(RichText::new(text).color(theme::TEXT_DIM)).truncate());
+    });
 }
 
 /// Fetches the published releases (GitHub; tests swap it out).
@@ -224,35 +236,49 @@ impl Updates {
         });
     }
 
-    /// The version label (`shown`: what the toolbar displays) and, when there is one, the
-    /// update button. Right-to-left layout: the label is added first, at the far right.
-    pub fn toolbar_ui(&mut self, ui: &mut egui::Ui, shown: &str) {
-        let label = ui.add(egui::Label::new(RichText::new(format!("v{shown}")).small().color(theme::TEXT_DIM)).sense(Sense::click())).on_hover_text(t().version_hint);
+    /// The version label at the bottom of the rail (`shown`: what it displays).
+    pub fn version_ui(&mut self, ui: &mut Ui, shown: &str) {
+        let text = RichText::new(format!("v{shown}")).size(13.0).color(theme::TEXT_DIM);
+        // Cut when it is long (a development build names its commit).
+        let label = ui.add(egui::Label::new(text).truncate().sense(Sense::click())).on_hover_text(format!("v{shown} · {}", t().version_hint));
         if label.clicked() {
             if self.manual != Some(ManualCheck::Checking) {
                 self.manual = None;
             }
             self.dialog = Some(Dialog::WhatsNew(changelog::history(changelog::EMBEDDED, &self.running)));
         }
+    }
+
+    /// A row above the rail's footer, only when there is something to say: an update is out, being
+    /// installed, or failed. `collapsed`: its icon alone.
+    pub fn rail_ui(&mut self, ui: &mut Ui, collapsed: bool) {
+        if self.phase == Phase::Idle && self.pending.is_empty() {
+            return;
+        }
+        let frame = egui::Frame::new().fill(theme::SURFACE).inner_margin(egui::Margin::symmetric(8, 6));
+        Panel::bottom("rail-update").resizable(false).show_separator_line(!collapsed).frame(frame).show(ui, |ui| {
+            ui.vertical_centered(|ui| self.state_ui(ui, collapsed));
+        });
+    }
+
+    fn state_ui(&mut self, ui: &mut Ui, collapsed: bool) {
+        let size = if collapsed { Vec2::splat(38.0) } else { vec2(ui.available_width(), 32.0) };
         match self.phase.clone() {
             Phase::Idle => {
-                if let Some(latest) = self.pending.first()
-                    && ui.add(widgets::primary(Some(Icon::Update), &(t().update_button)(&latest.version))).on_hover_text(t().update_button_hint).clicked()
-                {
+                let Some(latest) = self.pending.first() else { return };
+                let label = (t().update_button)(&latest.version);
+                let button = widgets::primary(Some(Icon::Update), if collapsed { "" } else { &label }).min_size(size);
+                if widgets::named(ui.add(button), &label).on_hover_text(format!("{label} · {}", t().update_button_hint)).clicked() {
                     self.dialog = Some(Dialog::ReleaseNotes);
                 }
             }
-            Phase::Installing(v) => {
-                ui.label(RichText::new((t().update_installing)(&v)).color(theme::TEXT_DIM));
-                ui.spinner();
-            }
-            Phase::Ready(_) | Phase::Restarting => {
-                ui.label(RichText::new(t().update_restarting).color(theme::TEXT_DIM));
-            }
+            Phase::Installing(v) => busy(ui, collapsed, &(t().update_installing)(&v)),
+            Phase::Ready(_) | Phase::Restarting => busy(ui, collapsed, t().update_restarting),
             Phase::Failed { version, error } => {
-                let red = theme::FAILED;
-                let resp = ui.add(egui::Label::new(RichText::new(t().update_failed).color(red)).sense(Sense::click())).on_hover_text((t().update_failed_hint)(&error));
-                if resp.clicked() {
+                let mark = icons::atom(Icon::Warning, widgets::ICON, Some(theme::FAILED));
+                let button = if collapsed { Button::new(mark) } else { Button::new((mark, RichText::new(t().update_failed).color(theme::FAILED))) };
+                let resp = widgets::named(ui.add(button.frame_when_inactive(false).min_size(size)), t().update_failed);
+                if resp.on_hover_text((t().update_failed_hint)(&error)).clicked() {
                     ui.ctx().open_url(egui::OpenUrl::new_tab(release::release_page(&version)));
                 }
             }

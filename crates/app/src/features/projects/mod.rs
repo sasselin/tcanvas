@@ -444,6 +444,12 @@ fn assign(world: &mut World, card: &str, project: &str, out: &mut Vec<Event>) {
     world.touch();
 }
 
+/// The new name typed, unless it is empty.
+fn rename_event(editing: Editing) -> Option<Event> {
+    let name = editing.text.trim().to_string();
+    (!name.is_empty()).then_some(Event::RenameProject(editing.id, name))
+}
+
 impl Projects {
     pub fn has_dialog(&self) -> bool {
         self.picker.is_some() || self.editing.is_some() || self.confirm_close.is_some() || self.templates.is_some() || self.messages.is_some()
@@ -495,6 +501,11 @@ impl Projects {
     /// The open group is the whole canvas: no frame, its label is a bar pinned at the top left,
     /// above the cards. Without any group, a button to create one.
     pub fn ui(&mut self, ui: &mut Ui, world: &World, vp: Rect, events: &mut Vec<Event>) {
+        // Another group was opened while a name was typed: its field is gone, which counts as a
+        // click elsewhere (`fresh`: the group to rename opens at the end of this frame).
+        if let Some(e) = self.editing.take_if(|e| !e.fresh && world.space.as_ref() != Some(&e.id)) {
+            events.extend(rename_event(e));
+        }
         let Some(p) = world.open_group() else {
             if world.projects.is_empty() {
                 no_project_ui(ui, vp, events);
@@ -624,11 +635,7 @@ impl Projects {
         if head.double_clicked() {
             self.start_rename(p);
         }
-        let mut pick = false;
-        head.context_menu(|ui| pick = self.menu(ui, p, git, events));
-        if pick {
-            self.open_picker(world, &id, events);
-        }
+        head.context_menu(|ui| self.menu(ui, world, p, events));
         bar
     }
 
@@ -649,9 +656,8 @@ impl Projects {
         if output.response.lost_focus() {
             let cancelled = ui.input(|i| i.key_pressed(Key::Escape));
             let editing = self.editing.take().expect("editing in progress");
-            let name = editing.text.trim().to_string();
-            if !cancelled && !name.is_empty() {
-                events.push(Event::RenameProject(editing.id, name));
+            if !cancelled {
+                events.extend(rename_event(editing));
             }
         }
     }
@@ -665,24 +671,27 @@ impl Projects {
         events.push(Event::ToAgent(cmd));
     }
 
-    /// Group menu. Returns `true` to open the folder picker. `git`: the group's folder is in a git
-    /// repository (a new worktree is offered).
-    fn menu(&mut self, ui: &mut Ui, p: &Project, git: bool, events: &mut Vec<Event>) -> bool {
-        let mut pick = false;
+    /// The group menu, of the open group (on its label) or of any one (in the rail).
+    pub fn menu(&mut self, ui: &mut Ui, world: &World, p: &Project, events: &mut Vec<Event>) {
         if ui.button(t().new_terminal_here).clicked() {
             events.push(Event::NewCard { at: Some(p.rect.center()), project: Some(p.id.clone()), command: None, setup: None, cwd: None });
             ui.close();
         }
-        if git && widgets::icon_button(ui, Icon::Branch, t().new_worktree_menu, true).on_hover_text(t().new_worktree_hint).clicked() {
+        // Its folder is in a git repository: a new worktree is offered.
+        if world.git_groups.contains(&p.id) && widgets::icon_button(ui, Icon::Branch, t().new_worktree_menu, true).on_hover_text(t().new_worktree_hint).clicked() {
             events.push(Event::NewWorktree(p.id.clone()));
             ui.close();
         }
         if ui.button(t().rename_group).clicked() {
+            // The name is typed in the group's label: it must be on screen.
+            if world.space.as_ref() != Some(&p.id) {
+                events.push(Event::EnterSpace(p.id.clone()));
+            }
             self.start_rename(p);
             ui.close();
         }
         if ui.button(t().linked_folder_menu).clicked() {
-            pick = true;
+            self.open_picker(world, &p.id, events);
             ui.close();
         }
         if p.cwd.is_some() && ui.button(t().unlink_folder).clicked() {
@@ -704,7 +713,6 @@ impl Projects {
             events.push(Event::RequestCloseProject(p.id.clone()));
             ui.close();
         }
-        pick
     }
 
     pub fn dialogs(&mut self, ctx: &egui::Context, world: &World, events: &mut Vec<Event>) {
