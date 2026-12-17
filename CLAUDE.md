@@ -70,7 +70,9 @@ Cargo workspace (`Cargo.toml`, edition 2024, resolver 3):
   `spaces` (one open project; `rail.rs`: the rail that lists them all), `worktrees` (branch
   menu, create dialog, cleanup window, recipe trust), `tasks` (list, editor, task start), `queue`
   ("Your turn", drawn in the rail), `drawer` (the panel under the canvas, with the tabs Changes and
-  Tasks; `status_bar.rs`: the bar under it), ...). Review and merge live in `changes` (`review.rs`, `merge.rs`); command
+  Tasks; `status_bar.rs`: the bar under it), ...). Review and merge live in `changes` (`review.rs`, `merge.rs`), next
+  to what they share with the working changes: `diff.rs` (git's text to files and numbered lines, pure),
+  `rows.rs` (those lines on screen), `list.rs` (files and commits); command
   templates and quick messages in `projects`.
   A slice owns its state, UI, logic and its unit tests.
 - `crates/app/src/shell/` - shared plumbing only: `App`/`Config` (`mod.rs`, global
@@ -310,6 +312,12 @@ cargo build --release --target x86_64-pc-windows-gnu -p tcanvas   # Windows cros
   canvas; a room under 340 points is shared in half. Text typed in it is kept in its slice, whatever
   the drawer does. What it draws goes in `Changes::body_ui` (list on the left, diff on the right, the
   news of a merge above the diff) and `Tasks::body_ui`.
+- A diff is parsed once, when the agent answers, and its rows are measured once per width: a frame
+  only goes through the rows in view (`changes/rows.rs`, `Page`). What changes under the reader (a new
+  answer, the wrap, the width) keeps the first line in view. Only the text of a line is selected and
+  copied, never its numbers nor its sign; invisible characters are written out (`<U+202E>`).
+- The text of a commit starts with the header `changes::COMMIT_FORMAT` gives it; a line added there
+  must be one an older app can show as it is, and one the app can do without.
 - A field outside any window calls `widgets::borrow_keyboard`: the terminal loses the keyboard while
   it is typed in, and Escape (or closing the drawer) gives it back, without reaching the terminal.
 - When the rail or the drawer takes or leaves room, a view still framed by the app (a space just
