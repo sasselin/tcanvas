@@ -48,6 +48,8 @@ impl StatusKind {
     }
 }
 
+/// How long the bar holds still under a pointer that no longer moves.
+const HOLD_SECS: f32 = 2.0;
 const SEARCH_ID: &str = "filters-search";
 /// Width of the search field, and when the bar is short of room.
 const FIELD_W: f32 = 200.0;
@@ -201,9 +203,20 @@ impl Filters {
         ctx.memory_mut(|m| m.request_focus(Id::unique(SEARCH_ID)));
     }
 
-    /// The pointer is over the chips: the bar holds still.
-    pub fn chips_hovered(&self, ctx: &egui::Context) -> bool {
-        ctx.input(|i| i.pointer.hover_pos()).is_some_and(|p| self.chips.area.contains(p))
+    /// Whether the search field has the keyboard.
+    pub fn typing(&self) -> bool {
+        self.searching
+    }
+
+    /// The pointer is over the chips, about to click one: the bar holds still. Not for a pointer
+    /// left there: what the bar has to say would never show.
+    pub fn chips_aimed_at(&self, ctx: &egui::Context) -> bool {
+        let (over, still) = ctx.input(|i| (i.pointer.hover_pos().is_some_and(|p| self.chips.area.contains(p)), i.pointer.time_since_last_movement()));
+        let left = HOLD_SECS - still;
+        if over && left > 0.0 {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f32(left));
+        }
+        over && left > 0.0
     }
 
     /// Terminals that match, and all those of the open space.

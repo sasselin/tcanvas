@@ -7436,6 +7436,109 @@ fn ctrl_shift_f_opens_the_filter_field_and_escape_gives_the_keyboard_back() {
 }
 
 #[test]
+fn closing_the_drawer_while_filtering_leaves_the_keyboard_to_the_filter() {
+    let dir = temp_dir("filter-drawer-close");
+    let mut h = harness(&dir);
+    let card = drawer_scene(&mut h);
+    h.state_mut().dispatch(vec![Event::FocusCard(card.clone()), Event::ToggleTasks]);
+    steps(&mut h, 3);
+    ctrl_shift(&h, Key::F);
+    steps(&mut h, 3);
+    type_text(&mut h, "se");
+    ctrl_shift(&h, Key::T);
+    steps(&mut h, 3);
+    type_text(&mut h, "rv");
+    assert_eq!((h.state().filters.text.as_str(), h.state().world.focused.as_deref()), ("serv", None));
+    h.key_press(Key::Escape);
+    steps(&mut h, 3);
+    assert!(h.state().cards.written(&card).is_empty(), "Escape leaves the filter, it interrupts nothing");
+    assert_eq!(h.state().world.focused.as_deref(), Some(card.as_str()));
+}
+
+#[test]
+fn escape_gives_the_keyboard_back_after_a_click_in_the_drawer() {
+    let dir = temp_dir("drawer-click-escape");
+    let mut h = harness(&dir);
+    let card = drawer_scene(&mut h);
+    h.state_mut().dispatch(vec![Event::FocusCard(card.clone())]);
+    steps(&mut h, 2);
+    ctrl_shift(&h, Key::T);
+    steps(&mut h, 3);
+    type_text(&mut h, "abc");
+    h.get_by_label("Agrandir le panneau").click();
+    steps(&mut h, 3);
+    assert_eq!(h.state().world.focused, None);
+    h.key_press(Key::Escape);
+    steps(&mut h, 3);
+    assert_eq!(h.state().world.focused.as_deref(), Some(card.as_str()));
+    type_text(&mut h, "ls");
+    assert_eq!(h.state().cards.written(&card), b"ls", "not the Escape");
+    assert_eq!(h.state().tasks.quick_text(), "abc", "and nothing typed is lost");
+}
+
+#[test]
+fn a_pointer_left_on_the_chips_does_not_hide_problems_for_long() {
+    let dir = temp_dir("chips-rest");
+    let mut h = harness(&dir);
+    let card = drawer_scene(&mut h);
+    set_status(&mut h, &card, TermStatus::Running);
+    steps(&mut h, 3);
+    h.event(egui::Event::PointerMoved(widget_rect(&h, "1 actif").center()));
+    steps(&mut h, 3);
+    h.state_mut().agent_failed("no WSL");
+    set_status(&mut h, &card, TermStatus::WaitingInput);
+    steps(&mut h, 3);
+    assert!(h.query_by_label("agent absent").is_none(), "someone may be about to click");
+    for _ in 0..300 {
+        h.step();
+        if h.query_by_label("agent absent").is_some() {
+            break;
+        }
+    }
+    assert!(h.query_by_label("agent absent").is_some() && h.query_by_label("1 en attente").is_some() && h.query_by_label("0 actif").is_none());
+}
+
+#[test]
+fn undo_and_errors_stay_in_view_when_the_tasks_are_scrolled() {
+    let dir = temp_dir("tasks-outcome");
+    let mut h = harness(&dir);
+    drawer_scene(&mut h);
+    let model = shop_tasks()[0].clone();
+    let tasks = (0..40)
+        .map(|i| protocol::Task { id: format!("id{i}"), reference: format!("r{i}"), title: format!("Task number {i}"), status: protocol::TaskStatus::Todo, depends_on: vec![], ..model.clone() })
+        .collect();
+    h.state_mut().dispatch(vec![task_board("p-shop", tasks), Event::ToggleTasks]);
+    steps(&mut h, 4);
+    let at = widget_rect(&h, "Task number 3").center();
+    wheel_at(&mut h, at, -600.0);
+    steps(&mut h, 30);
+    let top = h.state().viewport().max.y;
+    let in_view = |h: &Harness<'_, App>, label: &str| h.query_by_label(label).is_some_and(|n| n.rect().min.y > top && n.rect().max.y < h.ctx.content_rect().max.y - 40.0);
+    let seen: Vec<String> = (4..40)
+        .map(|i| format!("Task number {i}"))
+        .filter(|l| h.query_all_by_label(l).next().is_some_and(|n| n.rect().min.y > top + 60.0 && n.rect().max.y < h.ctx.content_rect().max.y - 60.0))
+        .collect();
+    h.event(egui::Event::PointerGone);
+    steps(&mut h, 5);
+    task_menu(&mut h, &seen[2]);
+    h.get_by_label("Supprimer").click();
+    steps(&mut h, 3);
+    let (id, ..) = last_edit(&h);
+    edited(&mut h, id, None);
+    steps(&mut h, 3);
+    assert!(in_view(&h, "Rétablir"));
+    h.event(egui::Event::PointerGone);
+    steps(&mut h, 5);
+    task_menu(&mut h, &seen[1]);
+    h.get_by_label("Monter").click();
+    steps(&mut h, 3);
+    let (id, ..) = last_edit(&h);
+    edited(&mut h, id, Some(protocol::Problem::TasksFailed { detail: "disk full".into() }));
+    steps(&mut h, 3);
+    assert!(in_view(&h, "Liste de tâches non enregistrée : disk full") && in_view(&h, "Rétablir"));
+}
+
+#[test]
 fn typing_a_filter_never_reaches_a_terminal() {
     let dir = temp_dir("filter-typing");
     let mut h = harness(&dir);
