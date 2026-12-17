@@ -156,6 +156,7 @@ impl Spaces {
                 }
             }
             Event::ToggleRail => self.rail.toggle(world),
+            Event::ToggleQueue => self.rail.toggle_queue(world),
             // The group is still in the list: its neighbors are known (see `App::dispatch`).
             Event::RemoveProject(id) => {
                 if world.space.as_ref() == Some(id) {

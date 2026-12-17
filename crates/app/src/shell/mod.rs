@@ -64,7 +64,7 @@ pub struct App {
     wires: Wires,
     pub filters: Filters,
     jump: Jump,
-    queue: Queue,
+    pub queue: Queue,
     shortcuts_help: Shortcuts,
     notifications: Notifications,
     agent: AgentLink,
@@ -125,10 +125,6 @@ impl App {
         self.jump.is_open()
     }
 
-    pub fn queue_open(&self) -> bool {
-        self.queue.is_open()
-    }
-
     pub fn shortcuts_open(&self) -> bool {
         self.shortcuts_help.is_open()
     }
@@ -147,7 +143,6 @@ impl App {
             // A menu is open: Escape closes it, it does not interrupt what runs in the terminal.
             || egui::Popup::is_any_open(ctx)
             || self.jump.is_open()
-            || self.queue.is_open()
             || self.shortcuts_help.is_open()
             || self.cards.has_dialog()
             || self.projects.has_dialog()
@@ -157,8 +152,8 @@ impl App {
             || self.changes.has_dialog()
     }
 
-    /// A window other than the queue is open.
-    fn other_dialog(&self) -> bool {
+    /// A window the user is in is open.
+    fn dialog_open(&self) -> bool {
         self.jump.is_open()
             || self.shortcuts_help.is_open()
             || self.cards.has_dialog()
@@ -166,6 +161,7 @@ impl App {
             || self.worktrees.has_dialog()
             || self.tasks.has_dialog()
             || self.changes.has_dialog()
+            || self.updates.dialog.is_some()
     }
 
     /// Removes global shortcuts, then gives the rest of the keyboard input to the focused terminal.
@@ -190,10 +186,10 @@ impl App {
                 Shortcut::Jump => self.jump.open(),
                 Shortcut::Help => self.shortcuts_help.open(),
                 Shortcut::Tasks => events.push(Event::ToggleTasks),
-                // Not over another window the user is in (an editor, a confirmation...): the
-                // queue would open under it, a flight would leave it open.
-                Shortcut::Queue | Shortcut::QueueNext if self.other_dialog() => {}
-                Shortcut::Queue => self.queue.toggle(),
+                // Not under a window the user is in (an editor, a confirmation...): the rail would
+                // change behind it, a flight would leave it open.
+                Shortcut::Queue | Shortcut::QueueNext if self.dialog_open() => {}
+                Shortcut::Queue => events.push(Event::ToggleQueue),
                 Shortcut::QueueNext => events.extend(self.queue.next(&self.world)),
                 Shortcut::NewCard => events.push(Event::NewCard { at: None, project: None, command: None, setup: None, cwd: None }),
                 Shortcut::Search => {
@@ -254,7 +250,6 @@ impl App {
                     self.agent.status_ui(ui);
                     self.changes.toolbar_ui(ui, &self.world, &mut events);
                     self.tasks.toolbar_ui(ui, &self.world, &mut events);
-                    self.queue.toolbar_ui(ui, &self.world);
                     if let Some(err) = &self.persistence.last_error {
                         widgets::warning(ui, t().layout_warning, theme::FAILED).on_hover_text(err);
                     }
@@ -287,7 +282,6 @@ impl App {
         });
 
         self.jump.ui(&ctx, &self.world, &mut events);
-        self.queue.ui(&ctx, &self.world, &mut events);
         self.cards.dialogs(&ctx, &self.world, &mut events);
         self.projects.dialogs(&ctx, &self.world, &mut events);
         self.wires.dialogs(&ctx, &self.world, &mut events);
@@ -310,19 +304,24 @@ impl App {
 
     /// The rail, top to bottom (the order is set here, each slice draws its part).
     fn rail_ui(&mut self, ui: &mut Ui, events: &mut Vec<Event>) {
-        let Self { world, spaces, projects, jump, updates, shortcuts_help, version, .. } = self;
+        let Self { world, spaces, projects, jump, queue, updates, shortcuts_help, version, .. } = self;
         let world: &World = world;
         let collapsed = spaces.rail.collapsed(world, ui.ctx().content_rect().width());
         let mut menu = |ui: &mut Ui, p: &Project, events: &mut Vec<Event>| projects.menu(ui, world, p, events);
         rail::panel(collapsed).show(ui, |ui| {
             if collapsed {
                 updates.rail_ui(ui, true);
-                spaces.rail.collapsed_ui(ui, world, |ui| jump.rail_ui(ui, true), &mut menu, events);
+                let top = |ui: &mut Ui, events: &mut Vec<Event>| {
+                    jump.rail_ui(ui, true);
+                    queue.square_ui(ui, world, events);
+                };
+                spaces.rail.collapsed_ui(ui, world, top, &mut menu, events);
                 return;
             }
             ui.spacing_mut().item_spacing.y = 0.0;
+            let height = ui.available_height();
             rail::head(ui, |ui| jump.rail_ui(ui, false), events);
-            // The "Your turn" queue goes here, above the projects.
+            queue.rail_ui(ui, world, height, events);
             rail::footer(
                 ui,
                 |ui| {

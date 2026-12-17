@@ -251,13 +251,13 @@ pub enum QueueKind {
 }
 
 impl QueueKind {
-    /// Someone waits for the user (the top bar counts these; ready tasks only wait to be started).
+    /// Someone waits for the user (the count of "Your turn" holds these; ready tasks only wait to be started).
     pub fn needs_user(self) -> bool {
         self != QueueKind::Ready
     }
 }
 
-/// What a queue row is about: the identity the keyboard selection follows across updates.
+/// What a queue row is about: the identity its row keeps while others come and go.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum QueueKey {
     Card(CardId),
@@ -314,6 +314,8 @@ pub struct World {
     pub focused: Option<CardId>,
     /// The rail is collapsed (saved). A narrow window shows it collapsed too, without changing this.
     pub rail_collapsed: bool,
+    /// The list of the "Your turn" queue is hidden in the rail (saved).
+    pub queue_hidden: bool,
     /// "Changes" panel open (saved).
     pub changes_open: bool,
     /// Share of the "Changes" panel's height its list takes, once set by hand (saved). `None`: what
@@ -405,6 +407,17 @@ impl World {
     /// Member terminals of the group.
     pub fn members<'a>(&'a self, project: &'a str) -> impl Iterator<Item = &'a Card> + 'a {
         self.cards.iter().filter(move |c| c.project.as_deref() == Some(project))
+    }
+
+    /// The card's title, with its rank when other terminals of its project have the same one.
+    pub fn told_apart(&self, card: &Card) -> String {
+        let title = card.title();
+        let mut same = self.cards.iter().filter(|c| c.project == card.project && (c.id == card.id || c.title() == title));
+        let rank = same.by_ref().position(|c| c.id == card.id);
+        match rank {
+            Some(at) if at > 0 || same.next().is_some() => format!("{title} ({})", at + 1),
+            _ => title,
+        }
     }
 
     /// Every group reachable from `id` through the wires, each with the neighbor of `id` the

@@ -1544,7 +1544,7 @@ fn button_names_are_words_without_symbols() {
                 "Ouvrir le projet web, demande l'attention",
                 "Projet lié web",
                 "Lier à un projet",
-                "2 alertes",
+                "Masquer la liste À vous",
                 "Fermer le panneau Changements",
                 "Fermer le panneau Tâches",
                 "Effacer le filtre",
@@ -1559,7 +1559,7 @@ fn button_names_are_words_without_symbols() {
                 "Open project web, needs attention",
                 "Linked project web",
                 "Link to a project",
-                "2 alerts",
+                "Hide the Your turn list",
                 "Close the Changes panel",
                 "Close the Tasks panel",
                 "Clear filter",
@@ -2344,6 +2344,17 @@ fn a_terminal_row_opened_with_the_keyboard_gives_the_typing_to_its_terminal() {
     h.event(egui::Event::Text("ls".into()));
     steps(&mut h, 2);
     assert_eq!(h.state().cards.written(&card), b"ls");
+    // The same from a row of the queue.
+    set_status(&mut h, &card, TermStatus::WaitingInput);
+    h.state_mut().dispatch(vec![Event::Unfocus]);
+    steps(&mut h, 3);
+    h.get_by(|n| n.label().is_some_and(|l| l.starts_with("shell, "))).focus();
+    steps(&mut h, 2);
+    h.key_press(Key::Enter);
+    steps(&mut h, 45);
+    h.event(egui::Event::Text("y".into()));
+    steps(&mut h, 2);
+    assert_eq!(h.state().cards.written(&card), b"lsy");
 }
 
 #[test]
@@ -2361,6 +2372,11 @@ fn the_collapsed_rail_keeps_the_open_project_and_the_waiting_ones() {
     steps(&mut h, 3);
     assert_eq!(h.state().world.space.as_deref(), Some("p-db"));
     assert!(h.query_by_label("Open project api").is_none(), "nothing waits there");
+    // A long command that finished in the open project, not looked at yet.
+    set_status(&mut h, &card, TermStatus::Idle);
+    h.state_mut().world.card_mut(&card).unwrap().attention = true;
+    h.step();
+    assert!(h.query_by_label("Open project db, needs attention").is_some());
 }
 
 #[test]
@@ -5600,9 +5616,14 @@ fn queue_scene(h: &mut Harness<'_, App>) -> (String, String, String, String) {
     (shop, blog, front, writer)
 }
 
-/// The queue's row (or button) with this text: the open modal's, above the canvas.
-fn queue_item<'a>(h: &'a Harness<'_, App>, text: &'a str) -> egui_kittest::Node<'a> {
-    h.get_all_by_label(text).last().unwrap_or_else(|| panic!("{text} not in the queue"))
+/// The queue's row that starts with this text (its title, its project), in the rail.
+fn queue_row<'a>(h: &'a Harness<'_, App>, text: &'a str) -> egui_kittest::Node<'a> {
+    h.get_by_label_contains(text)
+}
+
+/// The number in the queue's header.
+fn queue_count(h: &Harness<'_, App>) -> usize {
+    tcanvas::features::queue::waiting_count(&h.state().world)
 }
 
 /// The task's editor opens with Enter once the queue showed it in the panel.
@@ -5613,11 +5634,31 @@ fn open_shown_task(h: &mut Harness<'_, App>) -> Option<String> {
 }
 
 #[test]
-fn the_queue_lists_what_needs_the_user_in_order_and_a_card_row_goes_to_its_space() {
+fn the_queue_lists_waiting_terminals_of_every_project_longest_first() {
+    let dir = temp_dir("queue-longest");
+    let mut h = harness(&dir);
+    three_projects(&mut h);
+    // The later projects ask first.
+    for (name, at) in [("gamma", 6020.0), ("beta", 3020.0), ("alpha", 20.0)] {
+        let id = add_card(&mut h, name, pos2(at, 20.0));
+        set_status(&mut h, &id, TermStatus::WaitingInput);
+        steps(&mut h, 2);
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+    }
+    steps(&mut h, 2);
+    let rows = ["gamma, db, attend saisie", "beta, web, attend saisie", "alpha, api, attend saisie"].map(|text| queue_row(&h, text).rect());
+    assert!(rows[0].max.y <= rows[1].min.y && rows[1].max.y <= rows[2].min.y, "{rows:?}");
+    assert!(rows.iter().all(|r| r.max.x <= 288.0), "in the rail: {rows:?}");
+    assert!(rows[2].max.y < widget_rect(&h, "Tous 3").min.y, "above the projects");
+    assert!(h.query_by_label("3").is_some(), "the count");
+}
+
+#[test]
+fn the_queue_lists_what_needs_the_user_in_order() {
     let dir = temp_dir("queue-list");
     let mut h = harness(&dir);
-    let (_, blog, _, writer) = queue_scene(&mut h);
-    assert!(h.query_by_label("À vous (2)").is_some(), "the waiting card and the review; the ready tasks are listed, not counted");
+    let (_, _, _, writer) = queue_scene(&mut h);
+    assert_eq!(queue_count(&h), 2, "the waiting card and the review; the ready tasks are listed, not counted");
     let watched: Vec<String> = h
         .state()
         .agent_sent()
@@ -5628,37 +5669,56 @@ fn the_queue_lists_what_needs_the_user_in_order_and_a_card_row_goes_to_its_space
         })
         .collect();
     assert_eq!(watched, ["p-shop"], "every linked group's list is followed (blog has no folder)");
-    ctrl_shift(&h, Key::Q);
+    assert!(h.query_by_label_contains("Invoice PDF, shop").is_none(), "the ready tasks are one line");
+    h.get_by_label("2 tâches prêtes à démarrer").click();
     steps(&mut h, 2);
-    assert!(h.state().queue_open());
-    let y = |h: &Harness<'_, App>, text: &str| queue_item(h, text).rect().center().y;
-    let order = ["Attendent votre réponse (1)", "writer", "À relire (1)", "#q7m Rate limit", "Prêtes à démarrer (2)", "#k3f !!! Invoice PDF", "#chg Changelog"];
+    let order = ["writer, blog", "#q7m Rate limit, shop", "2 tâches prêtes à démarrer", "#k3f !!! Invoice PDF, shop", "#chg Changelog, shop"];
     for pair in order.windows(2) {
-        assert!(y(&h, pair[0]) < y(&h, pair[1]), "{} before {}", pair[0], pair[1]);
+        assert!(queue_row(&h, pair[0]).rect().max.y <= queue_row(&h, pair[1]).rect().min.y, "{} before {}", pair[0], pair[1]);
     }
-    assert!(h.query_by_label("À vous (2)").is_some());
-    assert!(h.query_by_label("#abt About page").is_none() && h.query_by_label("#srh Customer search").is_none(), "blocked and inbox tasks are not listed");
-    assert!(h.query_by_label("Aller au terminal").is_some(), "the review's card is offered");
-    // A row of another space: its space opens and the camera flies to the card.
-    queue_item(&h, "writer").click();
-    steps(&mut h, 45);
-    let app = h.state();
-    assert!(!app.queue_open());
-    assert_eq!((app.world.space.as_deref(), app.world.focused.as_deref()), (Some(blog.as_str()), Some(writer.as_str())));
-    assert!(!app.world.card(&writer).unwrap().attention, "looked at: its alert is acknowledged");
-    assert!(h.query_by_label("À vous (2)").is_some(), "the question stays until it is answered");
+    assert!(h.query_by_label_contains("About page, shop").is_none() && h.query_by_label_contains("Customer search, shop").is_none(), "blocked and inbox tasks are not listed");
+    // A failure joins them after the review, said once: the bells are for what the queue leaves out.
+    set_status(&mut h, &writer, TermStatus::Running);
+    set_status(&mut h, &writer, TermStatus::Exited(2));
+    steps(&mut h, 2);
+    assert!(queue_row(&h, "#q7m Rate limit, shop").rect().max.y <= queue_row(&h, "writer, blog, échec").rect().min.y);
+    assert!(h.query_by_label_contains("demande l'attention").is_none());
+    h.get_by_label("2 tâches prêtes à démarrer").click();
+    steps(&mut h, 2);
+    assert!(h.query_by_label_contains("Invoice PDF, shop").is_none(), "folded again");
 }
 
 #[test]
-fn a_task_row_shows_the_task_in_its_panel_and_offers_its_card() {
+fn clicking_a_row_flies_to_its_terminal() {
+    let dir = temp_dir("queue-click");
+    let mut h = harness(&dir);
+    let (_, blog, _, writer) = queue_scene(&mut h);
+    queue_row(&h, "writer, blog").click();
+    steps(&mut h, 45);
+    let app = h.state();
+    assert_eq!((app.world.space.as_deref(), app.world.focused.as_deref()), (Some(blog.as_str()), Some(writer.as_str())));
+    assert!(!app.world.card(&writer).unwrap().attention, "looked at: its alert is acknowledged");
+    assert!(h.query_by_label_contains("writer, blog").is_some(), "the question stays until it is answered");
+    // An agent at work is listed under the queue, and leads to its terminal too.
+    let front = h.state().world.cards[0].clone();
+    let Event::Agent(AgentEvent::Session(info)) = session_info(&front.session(), TermStatus::Running, 1, 0) else { unreachable!() };
+    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Session(SessionInfo { command: Some("claude".into()), ..info }))]);
+    steps(&mut h, 2);
+    let working = h.get_by_label("front, shop, au travail");
+    assert!(working.rect().min.y >= h.get_by_label("2 tâches prêtes à démarrer").rect().max.y);
+    working.click();
+    steps(&mut h, 45);
+    assert_eq!(h.state().world.focused.as_deref(), Some(front.id.as_str()));
+}
+
+#[test]
+fn a_task_row_shows_the_task_in_its_panel_and_its_menu_offers_its_card() {
     let dir = temp_dir("queue-task");
     let mut h = harness(&dir);
     let (shop, blog, front, _) = queue_scene(&mut h);
     h.state_mut().dispatch(vec![Event::EnterSpace(blog), Event::FocusCard(front.clone())]);
     steps(&mut h, 2);
-    h.get_by_label("À vous (2)").click();
-    steps(&mut h, 2);
-    queue_item(&h, "#q7m Rate limit").click();
+    queue_row(&h, "#q7m Rate limit, shop").click();
     steps(&mut h, 3);
     let app = h.state();
     assert_eq!(app.world.space.as_deref(), Some(shop.as_str()), "the task's group opens");
@@ -5670,33 +5730,11 @@ fn a_task_row_shows_the_task_in_its_panel_and_offers_its_card() {
     h.key_press(Key::Escape);
     steps(&mut h, 2);
     assert!(h.state().tasks.editor().is_none());
-    ctrl_shift(&h, Key::Q);
-    steps(&mut h, 2);
-    queue_item(&h, "Aller au terminal").click();
+    let row = queue_row(&h, "#q7m Rate limit, shop").rect().center();
+    right_click_at(&mut h, row);
+    h.get_by_label("Aller à son terminal").click();
     steps(&mut h, 45);
     assert_eq!(h.state().world.focused.as_deref(), Some(front.as_str()));
-}
-
-#[test]
-fn the_queue_keyboard_keeps_its_row_while_rows_come_and_go() {
-    let dir = temp_dir("queue-keys");
-    let mut h = harness(&dir);
-    let (_, _, _, writer) = queue_scene(&mut h);
-    ctrl_shift(&h, Key::Q);
-    steps(&mut h, 2);
-    h.key_press(Key::ArrowDown);
-    steps(&mut h, 1);
-    h.key_press(Key::ArrowDown);
-    steps(&mut h, 1);
-    // The question above is answered: its row goes, the count follows, the selection stays on the
-    // invoice.
-    set_status(&mut h, &writer, TermStatus::Running);
-    steps(&mut h, 2);
-    assert!(h.query_by_label("À vous (1)").is_some() && h.query_by_label("writer").is_none());
-    h.key_press(Key::Enter);
-    steps(&mut h, 3);
-    assert!(!h.state().queue_open());
-    assert_eq!(open_shown_task(&mut h).as_deref(), Some("pdf"));
 }
 
 #[test]
@@ -5705,53 +5743,93 @@ fn a_row_leaves_as_soon_as_its_cause_does() {
     let dir = temp_dir("queue-live");
     let mut h = harness(&dir);
     let (_, _, front, writer) = queue_scene(&mut h);
-    ctrl_shift(&h, Key::Q);
-    steps(&mut h, 2);
     // The review is done: no task row, and its card does not take its place.
     let mut done = agent_task("rl", "q7m", "Rate limit", TaskStatus::Done);
     done.session = Some(h.state().world.card(&front).unwrap().session());
     let mut tasks = shop_tasks();
     tasks.insert(0, done);
     h.state_mut().dispatch(vec![task_board("p-shop", tasks)]);
-    steps(&mut h, 2);
-    assert!(h.query_by_label("#q7m Rate limit").is_none() && h.query_by_label("À vous (1)").is_some());
+    steps(&mut h, 1);
+    assert!(h.query_by_label_contains("#q7m Rate limit, shop").is_none() && queue_count(&h) == 1);
+    // The permission is answered: gone on the next frame.
+    set_status(&mut h, &writer, TermStatus::Running);
+    steps(&mut h, 1);
+    assert!(h.query_by_label_contains("writer, blog").is_none() && queue_count(&h) == 0);
     // A failed command raises an alert row until the card is looked at.
     set_status(&mut h, &writer, TermStatus::Exited(2));
-    steps(&mut h, 2);
-    assert!(h.query_by_label("En échec ou arrêtés (1)").is_some() && h.query_by_label_contains("Attendent votre réponse").is_none());
-    h.key_press(Key::Escape);
-    steps(&mut h, 2);
-    assert!(!h.state().queue_open());
+    steps(&mut h, 1);
+    assert!(h.query_by_label_contains("writer, blog, échec").is_some());
+    h.state_mut().world.window_focused = true;
     h.state_mut().dispatch(vec![Event::FocusCard(writer)]);
     steps(&mut h, 2);
-    assert!(h.query_by_label("À vous (0)").is_some(), "only ready tasks are left: listed, not counted");
+    assert!(h.query_by_label_contains("writer, blog").is_none() && queue_count(&h) == 0);
+    assert!(h.query_by_label("2 tâches prêtes à démarrer").is_some(), "only ready tasks are left: listed, not counted");
 }
 
+/// The row pressed is the one chosen, wherever the rows are when the button is released.
 #[test]
-fn an_empty_queue_says_so() {
-    let dir = temp_dir("queue-empty");
+fn a_click_goes_to_the_row_pressed_even_when_the_rows_shift() {
+    let dir = temp_dir("queue-shift");
     let mut h = harness(&dir);
+    three_projects(&mut h);
+    let ids = [("alpha", 20.0), ("beta", 3020.0), ("gamma", 6020.0)].map(|(name, at)| {
+        let id = add_card(&mut h, name, pos2(at, 20.0));
+        set_status(&mut h, &id, TermStatus::WaitingInput);
+        id
+    });
+    steps(&mut h, 3);
+    let at = queue_row(&h, "beta, web").rect().center();
+    h.hover_at(at);
+    h.step();
+    h.drag_at(at);
+    h.step();
+    // The first one is answered: gamma comes under the pointer.
+    set_status(&mut h, &ids[0], TermStatus::Running);
     steps(&mut h, 2);
-    h.get_by_label("À vous (0)").click();
+    assert!(queue_row(&h, "gamma, db").rect().contains(at));
+    h.drop_at(at);
+    steps(&mut h, 45);
+    assert_eq!(h.state().world.focused.as_deref(), Some(ids[1].as_str()));
+
+    // The row pressed is gone by the release: nobody else's terminal opens.
+    let at = queue_row(&h, "beta, web").rect().center();
+    h.hover_at(at);
+    h.step();
+    h.drag_at(at);
+    h.step();
+    set_status(&mut h, &ids[1], TermStatus::Running);
     steps(&mut h, 2);
-    assert!(h.query_by_label("Rien ne vous attend pour l'instant.").is_some());
-    h.key_press(Key::Escape);
-    steps(&mut h, 2);
-    assert!(!h.state().queue_open());
-    ctrl_shift(&h, Key::J);
-    steps(&mut h, 2);
-    assert_eq!(h.state().world.focused, None, "nothing to go to");
+    assert!(queue_row(&h, "gamma, db").rect().contains(at));
+    h.drop_at(at);
+    steps(&mut h, 45);
+    assert_eq!(h.state().world.focused.as_deref(), Some(ids[1].as_str()), "still where it was");
 }
 
 #[test]
-fn the_next_shortcut_and_the_palette_start_with_the_queue() {
+fn an_empty_queue_takes_one_line() {
+    for (lang, text, hide) in [(Lang::Fr, "Rien ne vous attend.", "Masquer la liste À vous"), (Lang::En, "Nothing waits for you.", "Hide the Your turn list")] {
+        let dir = temp_dir(&format!("queue-empty-{lang:?}"));
+        let mut h = harness_in(&dir, lang);
+        three_projects(&mut h);
+        let (text, hide) = (widget_rect(&h, text), widget_rect(&h, hide));
+        assert!((text.center().y - hide.center().y).abs() < 2.0 && text.max.x <= hide.min.x && hide.max.x <= 288.0, "on one line: {text:?} {hide:?}");
+        let list = widget_rect(&h, if lang == Lang::Fr { "Tous 3" } else { "All 3" });
+        assert!(list.min.y - text.max.y < 40.0, "the projects right under it: {text:?} {list:?}");
+        ctrl_shift(&h, Key::J);
+        steps(&mut h, 2);
+        assert_eq!(h.state().world.focused, None, "nothing to go to");
+    }
+}
+
+#[test]
+fn ctrl_shift_j_walks_the_queue_from_a_focused_terminal() {
     let dir = temp_dir("queue-next");
     let mut h = harness(&dir);
-    let (shop, blog, _, writer) = queue_scene(&mut h);
-    // Straight to the first row, without opening the list.
+    let (shop, blog, front, writer) = queue_scene(&mut h);
+    h.state_mut().dispatch(vec![Event::FocusCard(front)]);
+    steps(&mut h, 2);
     ctrl_shift(&h, Key::J);
     steps(&mut h, 45);
-    assert!(!h.state().queue_open());
     assert_eq!((h.state().world.space.as_deref(), h.state().world.focused.as_deref()), (Some(blog.as_str()), Some(writer.as_str())));
     // Again, from there: the next row, the review, shown in its panel.
     ctrl_shift(&h, Key::J);
@@ -5764,8 +5842,8 @@ fn the_next_shortcut_and_the_palette_start_with_the_queue() {
     steps(&mut h, 2);
     assert!(h.state().jump_open());
     let y = |h: &Harness<'_, App>, text: &str| h.get_by_label_contains(text).rect().center().y;
-    assert!(y(&h, "writer") < y(&h, "#q7m Rate limit  ·  shop"));
-    assert!(y(&h, "#q7m Rate limit") < y(&h, "shop  —  1 terminal"));
+    assert!(y(&h, "writer  ") < y(&h, "#q7m Rate limit  ·  shop"));
+    assert!(y(&h, "#q7m Rate limit  ·  shop") < y(&h, "shop  —  1 terminal"));
     assert!(h.query_by_label_contains("Invoice PDF  ·  shop").is_none(), "ready tasks wait for the queue list");
     h.key_press(Key::ArrowDown);
     steps(&mut h, 1);
@@ -5773,6 +5851,71 @@ fn the_next_shortcut_and_the_palette_start_with_the_queue() {
     steps(&mut h, 3);
     assert!(!h.state().jump_open());
     assert_eq!(open_shown_task(&mut h).as_deref(), Some("rl"), "the second entry: the review");
+}
+
+#[test]
+fn the_next_button_and_the_collapsed_count_go_to_the_next_row() {
+    let dir = temp_dir("queue-next-button");
+    let mut h = harness(&dir);
+    let (shop, _, _, writer) = queue_scene(&mut h);
+    let next = "Aller au prochain élément de la liste À vous";
+    h.get_by_label(next).click();
+    steps(&mut h, 45);
+    assert_eq!(h.state().world.focused.as_deref(), Some(writer.as_str()));
+    h.get_by_label("Replier la colonne").click();
+    steps(&mut h, 3);
+    assert!(h.query_by_label(next).is_none() && h.query_by_label_contains("writer, blog").is_none());
+    let square = widget_rect(&h, "À vous : 2 en attente, aller au prochain");
+    assert!(square.max.x <= 56.0 && square.max.y <= h.get_by_label_contains("Ouvrir le projet blog").rect().min.y, "{square:?}");
+    h.state_mut().dispatch(vec![Event::FocusCard(writer.clone())]);
+    steps(&mut h, 2);
+    h.get_by_label("À vous : 2 en attente, aller au prochain").click();
+    steps(&mut h, 3);
+    assert_eq!(h.state().world.space.as_deref(), Some(shop.as_str()), "on from where the user is: the review");
+    assert!(h.state().world.tasks_open);
+    // Nothing waits: no count.
+    set_status(&mut h, &writer, TermStatus::Running);
+    h.state_mut().dispatch(vec![task_board("p-shop", shop_tasks())]);
+    steps(&mut h, 2);
+    assert!(h.query_by_label_contains("en attente, aller au prochain").is_none());
+}
+
+#[test]
+fn ctrl_shift_q_hides_it_and_the_choice_is_kept() {
+    let dir = temp_dir("queue-hide");
+    let (show, hide) = ("Afficher la liste À vous", "Masquer la liste À vous");
+    {
+        let mut h = harness(&dir);
+        let (_, _, front, _) = queue_scene(&mut h);
+        h.state_mut().dispatch(vec![Event::FocusCard(front.clone())]);
+        steps(&mut h, 2);
+        ctrl_shift(&h, Key::Q);
+        steps(&mut h, 2);
+        assert!(h.query_by_label_contains("writer, blog").is_none() && h.query_by_label("2 tâches prêtes à démarrer").is_none());
+        assert!(h.query_by_label("2").is_some() && h.query_by_label(show).is_some(), "the count stays");
+        assert_eq!(h.state().world.focused.as_deref(), Some(front.as_str()), "the terminal keeps the keyboard");
+        // With the mouse too; a terminal still gets what is typed next.
+        for label in [show, hide] {
+            h.get_by_label(label).click();
+            steps(&mut h, 2);
+        }
+        h.event(egui::Event::Text("ls".into()));
+        h.key_press(Key::ArrowDown);
+        steps(&mut h, 2);
+        assert!(!h.state().cards.written(&front).is_empty(), "the rail took the keyboard");
+        h.state_mut().save_now();
+    }
+    let mut h = harness(&dir);
+    steps(&mut h, 3);
+    assert!(h.state().world.queue_hidden && h.query_by_label(show).is_some());
+    // From the collapsed rail: expanded, with the list.
+    h.get_by_label("Replier la colonne").click();
+    steps(&mut h, 3);
+    ctrl_shift(&h, Key::Q);
+    steps(&mut h, 3);
+    assert_eq!(h.state().viewport().min.x, 288.0);
+    assert!(h.query_by_label(hide).is_some() && !h.state().world.queue_hidden);
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -5790,50 +5933,69 @@ fn the_queue_shortcuts_wait_while_another_window_is_open() {
         steps(&mut h, 3);
     }
     let app = h.state();
-    assert!(!app.queue_open() && app.world.focused.as_deref() != Some(writer.as_str()), "neither opened nor flew under the editor");
+    assert!(!app.world.queue_hidden && app.world.focused.as_deref() != Some(writer.as_str()), "neither hidden nor flew under the editor");
     assert_eq!(app.tasks.editor().map(|e| e.task.as_str()), Some("pdf"));
+    h.key_press(Key::Escape);
+    steps(&mut h, 2);
+    // The release notes too.
+    h.get_by_label(&format!("v{}", tcanvas::shell::version::current())).click();
+    steps(&mut h, 3);
+    assert!(h.state().updates.dialog.is_some());
+    ctrl_shift(&h, Key::Q);
+    steps(&mut h, 2);
+    assert!(!h.state().world.queue_hidden);
 }
 
 #[test]
 fn the_queue_in_english() {
     let dir = temp_dir("queue-english");
     let mut h = harness_in(&dir, Lang::En);
-    queue_scene(&mut h);
-    assert!(h.query_by_label("Your turn (2)").is_some());
-    ctrl_shift(&h, Key::Q);
-    steps(&mut h, 2);
-    for label in ["Your turn (2)", "Waiting for your answer (1)", "To review (1)", "Ready to start (2)", "Go to card", "↑↓ choose · Enter go · Esc close"] {
+    let (_, _, front, writer) = queue_scene(&mut h);
+    for label in
+        ["Your turn", "2 tasks ready to start", "Go to the next item of the Your turn list", "Hide the Your turn list", "writer, blog, waiting for input, now", "#q7m Rate limit, shop, to review, now"]
+    {
         assert!(h.query_by_label(label).is_some(), "{label} missing");
     }
+    // Two terminals of one project with the same name.
+    h.state_mut().world.card_mut(&front).unwrap().project = Some("p-blog".into());
+    h.state_mut().world.card_mut(&front).unwrap().name = Some("writer".into());
+    h.state_mut().dispatch(vec![task_board("p-shop", shop_tasks())]);
+    set_status(&mut h, &front, TermStatus::WaitingInput);
+    set_status(&mut h, &writer, TermStatus::WaitingInput);
+    steps(&mut h, 2);
+    assert!(h.query_by_label_contains("writer (1), blog").is_some() && h.query_by_label_contains("writer (2), blog").is_some());
     ctrl_shift(&h, Key::Q);
     steps(&mut h, 2);
-    assert!(!h.state().queue_open(), "the shortcut closes it too");
+    assert!(h.query_by_label("Show the Your turn list").is_some() && h.query_by_label_contains("writer (1), blog").is_none());
 }
 
 #[test]
-fn the_top_bar_keeps_the_queue_button_in_view_on_a_narrow_window() {
-    let dir = temp_dir("queue-narrow");
-    i18n::set(Lang::Fr);
-    let dir2 = dir.clone();
-    let mut h = Harness::builder()
-        .with_size(Vec2::new(640.0, 500.0))
-        .with_step_dt(1.0 / 60.0)
-        .build_eframe(move |cc| App::new(&cc.egui_ctx, Config { launcher: Launcher::Disabled, agent: AgentMode::Disabled, config_dir: dir2, os_toasts: false, update_check: false }));
-    // As in a release: a development build shows a longer version.
-    h.state_mut().version = "0.1.10";
-    for n in 0..12 {
-        add_project(&mut h, &format!("group-{n}"), Rect::from_min_size(pos2(n as f32 * 3000.0, 0.0), Vec2::new(1400.0, 500.0)));
-    }
+fn a_long_queue_scrolls_by_itself_and_leaves_room_for_the_projects() {
+    let dir = temp_dir("queue-long");
+    let mut h = harness(&dir);
+    many_projects(&mut h, 33);
     h.state_mut().world.projects[0].cwd = Some("/home/me/shop".into());
     agent_hello(&mut h);
-    let reviews = (0..120).map(|n| agent_task(&format!("t{n}"), &format!("r{n}"), &format!("Review {n}"), protocol::TaskStatus::Review)).collect();
-    h.state_mut().dispatch(vec![task_board("p-group-0", reviews)]);
+    let key = h.state().world.projects[0].id.clone();
+    let reviews = (0..120)
+        .map(|n| {
+            let mut t = agent_task(&format!("t{n}"), &format!("r{n}"), &format!("Review {n} {}", "of a very long title ".repeat(6)), protocol::TaskStatus::Review);
+            t.updated = 1000 + n;
+            t
+        })
+        .collect();
+    h.state_mut().dispatch(vec![task_board(&key, reviews)]);
     steps(&mut h, 4);
-    let button = h.get_by_label("À vous (120)").rect();
-    assert!(button.max.x <= 640.0 && button.min.x >= 0.0, "in the window: {button:?}");
-    // The new terminal button too, left of it.
-    let terminal = h.get_by_label("Terminal").rect();
-    assert!(terminal.min.x >= h.state().viewport().min.x && terminal.max.x <= button.min.x, "{terminal:?} {button:?}");
+    assert!(h.query_by_label("120").is_some());
+    let chips = widget_rect(&h, "Tous 33");
+    assert!(chips.min.y > 340.0 && chips.min.y <= 54.0 + 0.4 * 900.0 + 10.0, "{chips:?}");
+    let first = |h: &Harness<'_, App>| queue_row(h, "#r0 Review 0 ").rect();
+    let before = first(&h);
+    assert!(before.min.x >= 0.0 && before.max.x <= 288.0, "{before:?}");
+    let (camera, projects) = (h.state().world.camera, rail_rows(&h, 33)[0]);
+    wheel_at(&mut h, before.center(), -200.0);
+    assert!((first(&h).min.y - (before.min.y - 200.0)).abs() < 1.0, "scrolled: {before:?} {:?}", first(&h));
+    assert_eq!((h.state().world.camera, rail_rows(&h, 33)[0]), (camera, projects), "alone");
 }
 
 // --- The agent stops during a worktree's creation -------------------------------------------
@@ -6212,11 +6374,8 @@ fn a_task_in_review_opens_its_review_from_the_tasks_panel_and_the_queue() {
     h.state_mut().dispatch(vec![Event::ToggleChanges, Event::ToggleTasks, Event::EnterSpace(other)]);
     steps(&mut h, 3);
     let asked = review_cmds(&h).len();
-    ctrl_shift(&h, Key::Q);
-    steps(&mut h, 2);
-    queue_item(&h, "Relire").click();
+    h.get_by_label("Relire Rate limit").click();
     steps(&mut h, 3);
-    assert!(!h.state().queue_open());
     assert!(h.state().world.changes_open && review_cmds(&h).len() > asked);
     assert_eq!(last_review(&h).1, INVOICES);
     assert_eq!(h.state().world.space.as_deref(), Some(shop.as_str()), "the task's group opens");

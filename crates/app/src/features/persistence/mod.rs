@@ -28,6 +28,8 @@ pub struct LayoutFile {
     #[serde(default)]
     pub rail_collapsed: bool,
     #[serde(default)]
+    pub queue_hidden: bool,
+    #[serde(default)]
     pub changes_open: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changes_split: Option<f32>,
@@ -85,6 +87,7 @@ impl Persistence {
                 world.wires = file.wires.into_iter().filter(|w| w.from != w.to && world.project(&w.from).is_some() && world.project(&w.to).is_some()).collect();
                 world.space = file.space.filter(|id| world.project(id).is_some());
                 world.rail_collapsed = file.rail_collapsed;
+                world.queue_hidden = file.queue_hidden;
                 world.changes_open = file.changes_open;
                 world.changes_split = file.changes_split;
                 world.changes_wrap = file.changes_wrap;
@@ -132,6 +135,7 @@ impl Persistence {
             wires: world.wires.clone(),
             space: world.space.clone(),
             rail_collapsed: world.rail_collapsed,
+            queue_hidden: world.queue_hidden,
             changes_open: world.changes_open,
             changes_split: world.changes_split,
             changes_wrap: world.changes_wrap,
@@ -434,22 +438,23 @@ mod tests {
     }
 
     #[test]
-    fn the_collapsed_rail_is_kept_and_older_layouts_show_it_whole() {
+    fn the_collapsed_rail_and_the_hidden_queue_are_kept_and_older_layouts_show_both() {
         let dir = temp_dir("rail");
         let mut w = sample_world();
         w.rail_collapsed = true;
+        w.queue_hidden = true;
         let mut p = Persistence::new(&dir);
         p.save_now(&w);
         w = World::default();
         p.load(&mut w);
-        assert!(w.rail_collapsed);
+        assert!(w.rail_collapsed && w.queue_hidden);
         // A file from before the rail.
-        let text = fs::read_to_string(p.path()).unwrap().replace("\"rail_collapsed\": true,", "");
-        assert!(!text.contains("rail_collapsed"));
+        let text = fs::read_to_string(p.path()).unwrap().replace("\"rail_collapsed\": true,", "").replace("\"queue_hidden\": true,", "");
+        assert!(!text.contains("rail_collapsed") && !text.contains("queue_hidden"));
         fs::write(p.path(), text).unwrap();
         w = World::default();
         p.load(&mut w);
-        assert!(!w.rail_collapsed && w.projects.len() == sample_world().projects.len() && p.last_error.is_none());
+        assert!(!w.rail_collapsed && !w.queue_hidden && w.projects.len() == sample_world().projects.len() && p.last_error.is_none());
         fs::remove_dir_all(dir).unwrap();
     }
 

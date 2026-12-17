@@ -295,6 +295,14 @@ fn steps(h: &mut Harness<'_, App>, n: usize) {
     }
 }
 
+/// Makes these cards of the "Your turn" queue wait for that many minutes.
+fn waiting_since(h: &mut Harness<'_, App>, cards: &[(&str, u64)]) {
+    for (id, minutes) in cards {
+        h.state_mut().queue.backdate(id, minutes * 60);
+    }
+    steps(h, 2);
+}
+
 /// A group whose area starts at `at` (it then fits its members).
 fn add_project(h: &mut Harness<'_, App>, name: &str, color: [u8; 3], at: Pos2) -> String {
     let id = format!("p-{name}");
@@ -668,7 +676,7 @@ fn tasks() {
     save(&mut h, "tasks");
 }
 
-/// "Your turn": the API's Claude Code asks a question, the rate limit waits for a review, the
+/// "Your turn", at the top of the rail: the API's Claude Code asks a question, the rate limit waits for a review, the
 /// type check and the deploy failed unseen, and two tasks are ready to start.
 #[test]
 #[ignore = "renders README screenshots; run ./scripts/screenshots.sh"]
@@ -697,9 +705,10 @@ fn queue() {
     }
     h.state_mut().world.card_mut("t12").and_then(|c| c.info.as_mut()).expect("demo card").status = TermStatus::Exited(1);
     steps(&mut h, 3);
-    ctrl_shift(&h, Key::Q);
+    assert!(h.query_by_label("4").is_some(), "the question, the review, two alerts");
+    waiting_since(&mut h, &[("t0", 12), ("t5", 34), ("t12", 5)]);
+    h.get_by_label("2 tasks ready to start").click();
     steps(&mut h, 3);
-    assert!(h.state().queue_open() && h.query_by_label("Your turn (4)").is_some() && h.query_by_label("Ready to start (2)").is_some(), "the question, the review, two alerts; two ready tasks listed");
     h.event(egui::Event::PointerGone);
     save(&mut h, "queue");
 }
@@ -1366,7 +1375,8 @@ fn mockup_canvas(name: &str) -> Harness<'static, App> {
     // Two other projects with changes: only the open one's are shown.
     h.state_mut().world.change_counts.extend([("p-web".to_string(), 2), ("p-infra".to_string(), 1)]);
     steps(&mut h, 45);
-    assert!(h.query_by_label("Your turn (5)").is_some(), "three terminals waiting, a review, a failed build");
+    waiting_since(&mut h, &[("m0", 125), ("m3", 61), ("m4", 8), ("m6", 3)]);
+    assert!(h.query_by_label("5").is_some(), "three terminals waiting, a review, a failed build");
     h
 }
 
