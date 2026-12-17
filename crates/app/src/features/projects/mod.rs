@@ -811,6 +811,14 @@ impl Projects {
                     world.touch();
                 }
             }
+            Event::SetProjectMergeStrategy(id, strategy) => {
+                if let Some(p) = world.projects.iter_mut().find(|p| &p.id == id)
+                    && p.merge_strategy != Some(*strategy)
+                {
+                    p.merge_strategy = Some(*strategy);
+                    world.touch();
+                }
+            }
             Event::SetProjectMessages(id, messages) => {
                 if let Some(p) = world.projects.iter_mut().find(|p| &p.id == id) {
                     p.messages = messages.clone();
@@ -878,6 +886,7 @@ mod tests {
             messages: Vec::new(),
             worktree_location: None,
             task_settings: Default::default(),
+            merge_strategy: None,
         });
         let mut a = Card::new(Rect::from_min_size(pos2(100.0, 100.0), Vec2::splat(50.0)), None);
         a.name = Some("server".into());
@@ -921,6 +930,7 @@ mod tests {
                 messages: Vec::new(),
                 worktree_location: None,
                 task_settings: Default::default(),
+                merge_strategy: None,
             });
         }
         let mut c = Card::new(Rect::from_min_size(pos2(100.0, 100.0), Vec2::new(300.0, 200.0)), None);
