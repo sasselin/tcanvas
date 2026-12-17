@@ -62,10 +62,11 @@ Cargo workspace (`Cargo.toml`, edition 2024, resolver 3):
 ## App architecture: vertical slices
 
 - `crates/app/src/features/<name>/` - one folder per feature (canvas, terminal_card, wires,
-  projects, changes, filters, jump, spaces, notifications, persistence, agent_link, updates,
-  shortcuts, `worktrees` (strip, create dialog, cleanup window, recipe trust), `tasks` (panel,
-  editor, task start), `queue` ("Your turn"), ...). Review and merge live in `changes`
-  (`review.rs`, `merge.rs`); command templates and quick messages in `projects`.
+  projects, changes, filters, jump, notifications, persistence, agent_link, updates, shortcuts,
+  `spaces` (one open project; `rail.rs`: the rail that lists them all), `worktrees` (strip,
+  create dialog, cleanup window, recipe trust), `tasks` (panel, editor, task start), `queue`
+  ("Your turn"), ...). Review and merge live in `changes` (`review.rs`, `merge.rs`); command
+  templates and quick messages in `projects`.
   A slice owns its state, UI, logic and its unit tests.
 - `crates/app/src/shell/` - shared plumbing only: `App`/`Config` (`mod.rs`, global
   shortcuts), `world.rs` (shared data read by every slice), `event.rs` (event bus: the
@@ -272,6 +273,10 @@ cargo build --release --target x86_64-pc-windows-gnu -p tcanvas   # Windows cros
 - **The "Keyboard shortcuts" window (`shortcuts/keymap.rs`, `sections()`) and the README tables
   list every shortcut and mouse gesture**: any change that adds, removes or alters one updates
   both in the same PR, including the wording of the rows around it.
+- The rail (`spaces/rail.rs`) takes the whole height, drawn before every other panel
+  (`App::rail_ui` sets its order). It lists projects in their saved order, never by activity:
+  Ctrl+Shift+1 to 9 must not move. Below 1000 points of window width it shows collapsed without
+  touching the saved choice (`World::rail_collapsed`).
 - When a bar or panel changes the canvas' top or left edge, a view still framed by the app (a
   space just opened, "show all") is framed again, at once; a view the user moved keeps the cards
   where they are on screen (`canvas`: `Camera::follow_viewport`, `Canvas::viewport_changed`).
