@@ -69,7 +69,7 @@ Cargo workspace (`Cargo.toml`, edition 2024, resolver 3):
   projects, changes, filters, jump, notifications, persistence, agent_link, updates, shortcuts,
   `spaces` (one open project; `rail.rs`: the rail that lists them all), `worktrees` (strip,
   create dialog, cleanup window, recipe trust), `tasks` (panel, editor, task start), `queue`
-  ("Your turn"), ...). Review and merge live in `changes` (`review.rs`, `merge.rs`); command
+  ("Your turn", drawn in the rail), ...). Review and merge live in `changes` (`review.rs`, `merge.rs`); command
   templates and quick messages in `projects`.
   A slice owns its state, UI, logic and its unit tests.
 - `crates/app/src/shell/` - shared plumbing only: `App`/`Config` (`mod.rs`, global
@@ -281,10 +281,15 @@ cargo build --release --target x86_64-pc-windows-gnu -p tcanvas   # Windows cros
   (`App::rail_ui` sets its order). It lists projects in their saved order, never by activity:
   Ctrl+Shift+1 to 9 must not move. Below 1000 points of window width it shows collapsed without
   touching the saved choice (`World::rail_collapsed`).
+- "Your turn" (`queue`) sits at the top of the rail, above the projects, and takes at most 40 % of
+  its height. Its rows never take the keyboard from a terminal: no arrow keys, Ctrl+Shift+J walks
+  the list. What it lists is told there only: a project's bell rings for the rest (a long command
+  that finished, `rail::rings`). Rows and buttons get their id from what they are about, so a click
+  acts on the row pressed even if the rows moved since.
 - When a bar or panel changes the canvas' top or left edge, a view still framed by the app (a
   space just opened, "show all") is framed again, at once; a view the user moved keeps the cards
   where they are on screen (`canvas`: `Camera::follow_viewport`, `Canvas::viewport_changed`).
 - Global shortcuts are Ctrl+Shift+<key> (`GLOBAL` and `shortcut_of` in
   `features/shortcuts/keymap.rs`, which also feeds the shortcuts window: P, N, F, W, K, T (Tasks),
-  Q ("Your turn"), J (its next row), 0-9); digits use the physical key so they work on AZERTY
+  Q (shows or hides "Your turn"), J (its next row), 0-9); digits use the physical key so they work on AZERTY
   layouts.

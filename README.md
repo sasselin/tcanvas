@@ -63,8 +63,8 @@ also keeps the **worktrees** your agents work in, a **task list** they can read 
 - **Tasks**: a task list per project, kept outside the repository, that coding agents can read
   and add to; **Start** runs a task in its own worktree with a coding agent, and its status follows
   the agent.
-- **"Your turn"**: one list, across every project, of the questions, reviews, alerts and ready
-  tasks waiting for you.
+- **"Your turn"**: at the top of the rail, one list, across every project, of the questions,
+  reviews, alerts and ready tasks waiting for you.
 - **Review and merge**: review a whole branch against its base, then merge it from the app,
   prepared aside and applied by a fast-forward. Nothing is ever pushed.
 - **Persistent layout**: cards, groups, links, the open project and the view are saved.
@@ -212,15 +212,17 @@ coding agent hooks), `tcanvas-agent hooks [bash|zsh]` (print the hooks without i
 | **Changes (n)** (top bar, linked group open) | Panel of changed files, recent commits and their diffs, live |
 | Changes panel: drag the line between the list and the diff · **double-click** it | Resize them · back to the default size (kept after a restart) |
 | **Wrap** in the Changes panel | Continue long diff lines on the next row instead of scrolling sideways |
-| A project in the rail | **Open that project alone**, framed and centered in one click (again: frame it again); the other projects are hidden. Amber disc: something waits for you there, green disc: something runs, bell: an alert you have not looked at (a long command finished, one failed), pencil: files are being written there |
+| A project in the rail | **Open that project alone**, framed and centered in one click (again: frame it again); the other projects are hidden. Amber disc: something waits for you there, green disc: something runs, bell: a long command finished and you have not looked at it yet, pencil: files are being written there |
 | Drag a project in the rail · right-click | Move it (and its `Ctrl+Shift+1`…`9`) · the group's menu, and **sort** them all by name |
 | A terminal under the open project in the rail | Go to it |
 | **All** · **Agents** · **Modified** in the rail | List every project · those where a coding agent works or waits · those whose linked folder has changes |
-| Rail button (top of the rail) | Collapse or expand the rail (kept after a restart). Collapsed: one square per project where something waits, plus the open one; **+N** expands it. A window under 1000 points wide shows it collapsed, and it can still be expanded there |
+| Rail button (top of the rail) | Collapse or expand the rail (kept after a restart). Collapsed: the count of "Your turn" (click: go to the next row) and one square per project where something waits, plus the open one; **+N** expands it. A window under 1000 points wide shows it collapsed, and it can still be expanded there |
 | **Go to** at the top of the rail | The "Go to" palette (`Ctrl+Shift+P`) |
 | Version at the bottom of the rail | What's new, and every earlier version |
-| Bell with a count in the top bar | Go to the next terminal that needs attention |
-| **Your turn (n)** in the top bar | The list of what needs you, across every project (`Ctrl+Shift+Q`) |
+| A row of **Your turn**, at the top of the rail | Go to that terminal, or show that task |
+| **review** on a task of "Your turn" · right-click the row | Review its branch · menu: its terminal, its review |
+| **Next** · **Hide** / **Show** next to "Your turn" | Go to the next row (`Ctrl+Shift+J`) · hide or show the list (`Ctrl+Shift+Q`, kept after a restart) |
+| *n* **tasks ready to start** in "Your turn" | List them one by one, or only their number again |
 | **Tasks (n)** in the top bar (linked group open) | The group's task panel (`Ctrl+Shift+T`) |
 | Worktree strip (under the top bar) | A worktree's name: show its changes · a terminal's chip: go to it · **Review**: review that branch · **Worktree**: create one · **Clean up** |
 
@@ -235,8 +237,8 @@ Global shortcuts (they work even when a terminal has the keyboard):
 | `Ctrl+Shift+F` | Filter (Enter: frame the matches) |
 | `Ctrl+Shift+0` | Frame the whole open project (or the filter's matches) |
 | `Ctrl+Shift+T` | Open or close the Tasks panel |
-| `Ctrl+Shift+Q` | Open or close the "Your turn" list (↑↓ choose, Enter go, Esc close) |
-| `Ctrl+Shift+J` | Go to the next item of the "Your turn" list, without opening it |
+| `Ctrl+Shift+Q` | Show or hide the "Your turn" list, in the rail (expanded if it was collapsed) |
+| `Ctrl+Shift+J` | Go to the next item of the "Your turn" list, even hidden |
 | `Ctrl+Shift+K` | Every shortcut and mouse gesture (also the keyboard button at the bottom of the rail, or the "Go to" palette) |
 
 Ctrl+C, Ctrl+K, Ctrl+P, Ctrl+plus/minus, Esc, Tab… go to the terminal. Ctrl+V and `Ctrl+Shift+V` paste (an image pastes the path of a saved PNG).
@@ -421,14 +423,19 @@ until the agent's next prompt.
 
 ### "Your turn"
 
-![The "Your turn" list: a question waiting for an answer, a task to review, failed terminals, tasks ready to start](docs/screenshots/queue.png)
+![The "Your turn" list at the top of the rail: a question waiting for an answer, a task to review, failed terminals, tasks ready to start](docs/screenshots/queue.png)
 
-**Your turn** in the top bar (`Ctrl+Shift+Q`) is one list, across every project, of what needs
-you: agents and terminals waiting for your answer, tasks in review, failed or stopped terminals
-you have not looked at, then tasks ready to start. Up/Down and Enter go to a row;
-`Ctrl+Shift+J` goes straight to the next one without opening the list. A question stays listed
-until it is answered; the bell button still counts every alert, a long command that finished
-included.
+**Your turn**, at the top of the rail, is one list, across every project, of what needs you:
+agents and terminals waiting for your answer, tasks in review, then failed or stopped terminals
+you have not looked at, the longest waiting first. Each row names the terminal or the task, its
+project, and how long it has waited (for a terminal, since the app saw it wait). Click one to go
+there; `Ctrl+Shift+J`, or **Next**, goes from one to the next. The tasks ready to start follow on
+one line, not counted, then the coding agents at work.
+
+A row leaves as soon as its reason does: a question once answered, a failure once looked at. A long
+command that finished is not listed, since nothing waits: a bell marks its project. A long list
+takes at most 40 % of the rail's height, then scrolls by itself. `Ctrl+Shift+Q` hides it (the count
+stays) or shows it again.
 
 ### Review and merge
 
