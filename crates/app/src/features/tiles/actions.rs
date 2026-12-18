@@ -64,6 +64,10 @@ fn toggle_full_screen(world: &mut World, id: &str, out: &mut Vec<Event>) {
     }
     let entered = tiles.full_screen.as_deref() == Some(id);
     world.touch();
+    if entered && world.settings.close_drawer_in_full_screen {
+        // Full screen takes the whole room: the drawer closes (it can be opened again meanwhile).
+        out.push(Event::CloseDrawer);
+    }
     if entered && world.focused.as_deref() != Some(id) {
         out.push(Event::FocusCard(id.to_string()));
     }
@@ -118,7 +122,7 @@ mod tests {
         let (mut w, a, b) = world();
         assert_eq!(full_screen_target(&w), Some(a.clone()), "the focused one");
         let out = run(&mut w, Event::ToggleFullScreen(b.clone()));
-        assert!(matches!(out.as_slice(), [Event::FocusCard(id)] if *id == b));
+        assert!(matches!(out.as_slice(), [Event::CloseDrawer, Event::FocusCard(id)] if *id == b));
         assert_eq!(w.open_group().unwrap().tiles.full_screen, Some(b.clone()));
         assert_eq!(full_screen_target(&w), Some(b.clone()), "the one full screen, to go back");
         assert!(run(&mut w, Event::ToggleFullScreen(b)).is_empty());
@@ -149,7 +153,7 @@ mod tests {
     #[test]
     fn the_full_screen_factor_is_measured_whatever_the_setting() {
         let (mut w, a, _) = world();
-        w.settings.larger_text_in_full_screen = false;
+        assert!(!w.settings.larger_text_in_full_screen, "off by default");
         run(&mut w, Event::ToggleFullScreen(a.clone()));
         let tiles = &w.open_group().unwrap().tiles;
         assert!(tiles.full_screen_factor > 1.0, "kept for when the setting is ticked: {}", tiles.full_screen_factor);

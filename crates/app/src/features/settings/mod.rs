@@ -75,12 +75,14 @@ pub struct Settings {
     pub keep: f32,
     /// The text of a full screen terminal grows to keep about as many columns as its tile had.
     pub larger_text_in_full_screen: bool,
+    /// A terminal going full screen closes the drawer (the bottom panel).
+    pub close_drawer_in_full_screen: bool,
     pub min_tile: MinTile,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { placement: Placement::Split, keep: KEEP_DEFAULT, larger_text_in_full_screen: true, min_tile: MinTile::Small }
+        Settings { placement: Placement::Split, keep: KEEP_DEFAULT, larger_text_in_full_screen: false, close_drawer_in_full_screen: true, min_tile: MinTile::Small }
     }
 }
 
@@ -104,6 +106,7 @@ impl Settings {
             placement: field(value, "placement", d.placement),
             keep: clamp_keep(field(value, "keep", d.keep)),
             larger_text_in_full_screen: field(value, "larger_text_in_full_screen", d.larger_text_in_full_screen),
+            close_drawer_in_full_screen: field(value, "close_drawer_in_full_screen", d.close_drawer_in_full_screen),
             min_tile: field(value, "min_tile", d.min_tile),
         }
     }
@@ -229,6 +232,9 @@ fn layout_section(ui: &mut Ui, s: &mut Settings) {
     ui.checkbox(&mut s.larger_text_in_full_screen, t().settings_larger_text);
     help_line(ui, t().settings_larger_text_help);
     ui.add_space(10.0);
+    ui.checkbox(&mut s.close_drawer_in_full_screen, t().settings_close_drawer);
+    help_line(ui, t().settings_close_drawer_help);
+    ui.add_space(10.0);
     ui.label(widgets::strong(t().settings_min_tile, 14.0));
     ComboBox::from_id_salt("settings-min-tile").selected_text(s.min_tile.label()).width(ui.available_width() - 8.0).show_ui(ui, |ui| {
         for m in MinTile::ALL {
@@ -269,7 +275,8 @@ mod tests {
     #[test]
     fn defaults_are_those_of_the_spec() {
         let s = Settings::default();
-        assert_eq!((s.placement, s.keep, s.larger_text_in_full_screen, s.min_tile), (Placement::Split, 0.60, true, MinTile::Small));
+        assert_eq!((s.placement, s.keep, s.larger_text_in_full_screen, s.min_tile), (Placement::Split, 0.60, false, MinTile::Small));
+        assert!(s.close_drawer_in_full_screen, "on by default");
         assert_eq!(s.min_tile.cells(), (40, 10));
         assert_eq!(s.keep_percent(), 60);
         assert!(s.is_default());
@@ -282,8 +289,8 @@ mod tests {
         assert_eq!(s, Settings { keep: KEEP_MAX, min_tile: MinTile::Large, ..Settings::default() });
         let s: Settings = serde_json::from_str(r#"{"min_tile": "120x40"}"#).unwrap();
         assert_eq!(s.min_tile, MinTile::Small, "a size this version does not offer");
-        let s: Settings = serde_json::from_str(r#"{"placement": "grid", "keep": 0.66, "larger_text_in_full_screen": false}"#).unwrap();
-        assert_eq!((s.placement, s.keep, s.larger_text_in_full_screen), (Placement::Grid, 0.65, false));
+        let s: Settings = serde_json::from_str(r#"{"placement": "grid", "keep": 0.66, "larger_text_in_full_screen": true}"#).unwrap();
+        assert_eq!((s.placement, s.keep, s.larger_text_in_full_screen), (Placement::Grid, 0.65, true));
         assert_eq!(serde_json::from_str::<Settings>("null").unwrap(), Settings::default());
     }
 
@@ -301,8 +308,16 @@ mod tests {
     }
 
     #[test]
+    fn the_drawer_setting_is_on_when_an_older_file_lacks_it() {
+        let s: Settings = serde_json::from_str(r#"{"placement": "grid"}"#).unwrap();
+        assert!(s.close_drawer_in_full_screen);
+        let s: Settings = serde_json::from_str(r#"{"close_drawer_in_full_screen": false}"#).unwrap();
+        assert!(!s.close_drawer_in_full_screen && !s.is_default());
+    }
+
+    #[test]
     fn settings_survive_a_round_trip() {
-        let s = Settings { placement: Placement::Ask, keep: 0.7, larger_text_in_full_screen: false, min_tile: MinTile::Small };
+        let s = Settings { placement: Placement::Ask, keep: 0.7, larger_text_in_full_screen: true, close_drawer_in_full_screen: false, min_tile: MinTile::Small };
         assert_eq!(serde_json::from_str::<Settings>(&serde_json::to_string(&s).unwrap()).unwrap(), s);
     }
 

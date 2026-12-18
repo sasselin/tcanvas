@@ -9171,15 +9171,20 @@ fn the_gear_opens_the_settings_and_every_change_is_saved() {
     steps(&mut h, 2);
     assert_eq!(settings_of(&h).keep, 0.70);
     h.get_by_label("Place gardée par le terminal divisé : 70 %");
+    assert!(!settings_of(&h).larger_text_in_full_screen, "off by default");
     h.get_by_label("Texte plus grand en plein écran").click();
     steps(&mut h, 2);
-    assert!(!settings_of(&h).larger_text_in_full_screen);
+    assert!(settings_of(&h).larger_text_in_full_screen);
+    assert!(settings_of(&h).close_drawer_in_full_screen, "on by default");
+    h.get_by_label("Fermer le panneau du bas en plein écran").click();
+    steps(&mut h, 2);
+    assert!(!settings_of(&h).close_drawer_in_full_screen);
     combo(&h, "40 colonnes × 10 lignes").click();
     steps(&mut h, 2);
     h.get_by_label("80 colonnes × 20 lignes").click();
     steps(&mut h, 2);
     assert_eq!(settings_of(&h).min_tile, MinTile::Large);
-    let chosen = Settings { placement: Placement::Ask, keep: 0.70, larger_text_in_full_screen: false, min_tile: MinTile::Large };
+    let chosen = Settings { placement: Placement::Ask, keep: 0.70, larger_text_in_full_screen: true, close_drawer_in_full_screen: false, min_tile: MinTile::Large };
     assert_eq!(settings_of(&h), chosen);
     // Closed: the terminal has the keyboard again.
     h.get_by_label("Fermer les réglages").click();
@@ -9964,6 +9969,48 @@ fn full_screen_by_button_double_click_and_shortcut_then_back_to_the_same_layout(
 }
 
 #[test]
+fn full_screen_closes_the_drawer_which_can_be_reopened_without_leaving_it() {
+    let dir = temp_dir("fs-drawer");
+    let mut h = harness(&dir);
+    let (project, ids) = b2b_scene(&mut h, &["api", "web"]);
+    let b = ids[1].clone();
+    let drawer = |h: &Harness<'_, App>| (h.state().world.changes_open, h.state().world.tasks_open);
+    ctrl_shift(&h, Key::T);
+    steps(&mut h, 3);
+    assert_eq!(drawer(&h), (false, true), "Tasks open");
+    h.get_by_label("Plein écran web").click();
+    steps(&mut h, 3);
+    assert_eq!(b2b_tiles(&h, &project).full_screen.as_deref(), Some(b.as_str()));
+    assert_eq!(drawer(&h), (false, false), "full screen closes the drawer");
+    // Reopened while full screen: full screen stays.
+    ctrl_shift(&h, Key::T);
+    steps(&mut h, 3);
+    assert_eq!(drawer(&h), (false, true));
+    assert_eq!(b2b_tiles(&h, &project).full_screen.as_deref(), Some(b.as_str()), "still full screen");
+    // Leaving full screen leaves the drawer as it is.
+    ctrl_shift(&h, Key::Z);
+    steps(&mut h, 3);
+    assert_eq!(b2b_tiles(&h, &project).full_screen, None);
+    assert_eq!(drawer(&h), (false, true), "left open");
+    // By the shortcut too.
+    ctrl_shift(&h, Key::Z);
+    steps(&mut h, 3);
+    assert_eq!(drawer(&h), (false, false), "closed by Ctrl+Shift+Z");
+    // With the setting off, the drawer is left alone.
+    ctrl_shift(&h, Key::Z);
+    steps(&mut h, 3);
+    ctrl_shift(&h, Key::T);
+    steps(&mut h, 3);
+    let mut settings = h.state().world.settings;
+    settings.close_drawer_in_full_screen = false;
+    h.state_mut().dispatch(vec![Event::SetSettings(settings)]);
+    ctrl_shift(&h, Key::Z);
+    steps(&mut h, 3);
+    assert_eq!(b2b_tiles(&h, &project).full_screen.as_deref(), Some(b.as_str()));
+    assert_eq!(drawer(&h), (false, true), "left open with the setting off");
+}
+
+#[test]
 fn full_screen_moves_with_deliberate_navigation_only_and_closing_leaves_it() {
     let dir = temp_dir("b2b-follow");
     let mut h = harness(&dir);
@@ -10006,7 +10053,7 @@ fn full_screen_moves_with_deliberate_navigation_only_and_closing_leaves_it() {
 }
 
 #[test]
-fn full_screen_text_grows_only_with_its_setting() {
+fn full_screen_text_grows_only_with_its_setting_off_by_default() {
     let dir = temp_dir("b2b-larger");
     let mut h = harness(&dir);
     let (project, ids) = b2b_scene(&mut h, &["api", "web"]);
@@ -10015,13 +10062,19 @@ fn full_screen_text_grows_only_with_its_setting() {
     h.get_by_label("Plein écran web").click();
     steps(&mut h, 3);
     let tiles = b2b_tiles(&h, &project);
+    let scale = |h: &Harness<'_, App>| tcanvas::features::terminal_card::text_scale(&b2b_tiles(h, &project), &b, h.state().world.settings.larger_text_in_full_screen);
+    // By default full screen keeps the terminal's own text size (the factor is measured all the same).
+    assert!(!h.state().world.settings.larger_text_in_full_screen);
+    assert_eq!(scale(&h), 1.0, "unchanged by default");
+    let mut settings = h.state().world.settings;
+    settings.larger_text_in_full_screen = true;
+    h.state_mut().dispatch(vec![Event::SetSettings(settings)]);
+    steps(&mut h, 2);
     let expected = ((h.state().room().width() - 8.0) / (tile + 8.0)).clamp(1.0, 1.8);
     assert!((tiles.full_screen_factor - expected).abs() < 0.02 && tiles.full_screen_factor > 1.0, "{} {expected}", tiles.full_screen_factor);
-    let scale = |h: &Harness<'_, App>| tcanvas::features::terminal_card::text_scale(&b2b_tiles(h, &project), &b, h.state().world.settings.larger_text_in_full_screen);
     assert!(scale(&h) > 1.0);
 
     // The setting unticked while full screen: as in its tile, at once; ticked again, larger again.
-    let mut settings = h.state().world.settings;
     settings.larger_text_in_full_screen = false;
     h.state_mut().dispatch(vec![Event::SetSettings(settings)]);
     steps(&mut h, 2);

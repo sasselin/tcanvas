@@ -24,7 +24,7 @@ also keeps the **worktrees** your agents work in, a **task list** they can read 
   (set `TCANVAS_LANG=en` or `TCANVAS_LANG=fr` to override; any language other than French
   falls back to English).
 
-![Demo: Claude Code at work alone in its project, two new terminals split its tile, Claude asks before running the tests, then its terminal goes full screen with larger text and back to the tiles](docs/screenshots/demo.gif)
+![Demo: Claude Code at work alone in its project, two new terminals split its tile, Claude asks before running the tests, then its terminal goes full screen and back to the tiles](docs/screenshots/demo.gif)
 
 ## Features
 
@@ -83,7 +83,7 @@ also keeps the **worktrees** your agents work in, a **task list** they can read 
 
 ![Seven terminals in a grid of six tiles: two of them are tabs of one tile](docs/screenshots/six.png)
 
-![Claude Code in full screen, its text larger to keep about as many columns as in its tile; the header offers the way back to the layout](docs/screenshots/zoom.png)
+![Claude Code in full screen, its text at its own size; the header offers the way back to the layout](docs/screenshots/zoom.png)
 
 ![The Layout menu of the header: main + stack, columns, rows, grid, main on top, even all sizes, and the layout settings](docs/screenshots/menu.png)
 
@@ -215,7 +215,7 @@ coding agent hooks), `tcanvas-agent hooks [bash|zsh]` (print the hooks without i
 | Right-click the title bar → **Move to** | Send the terminal to another project |
 | Cross on the title bar | Close the terminal after confirmation: the shell and **all** its processes; its room goes back to its neighbor |
 | Right-click the title bar or a tab (on **+N**: the shown terminal's) | **Split right**, **split down** (a new terminal beside this one), full screen, larger, smaller or normal text, then rename, move to, **send a message** (the project's quick messages), close |
-| Full screen button on the title bar (left of the cross) · **double-click** the title bar | **Full screen**: only that terminal, over all the room, its text larger to keep about as many columns (a setting); the header says so. The same again, or **Back to layout** in the header (`Ctrl+Shift+Z`), shows the tiles as they were. Going to another terminal of the project (Your turn, Go to, the rail, `Ctrl+Shift+arrows`) takes the full screen to it; swapping (`Ctrl+Shift+Alt+arrows`) does nothing meanwhile; a terminal that opens by itself (a worktree's, a task's) takes its place behind, never the full screen nor the keyboard; Esc stays with the terminal |
+| Full screen button on the title bar (left of the cross) · **double-click** the title bar | **Full screen**: only that terminal, over all the room, its text keeps its size unless the setting **Larger text in full screen** (off by default) is ticked, which keeps about as many columns as in the tile; the header says so; it closes the bottom panel (the setting **Close the bottom panel in full screen**, on by default; open it again and full screen stays). The same again, or **Back to layout** in the header (`Ctrl+Shift+Z`), shows the tiles as they were. Going to another terminal of the project (Your turn, Go to, the rail, `Ctrl+Shift+arrows`) takes the full screen to it; swapping (`Ctrl+Shift+Alt+arrows`) does nothing meanwhile; a terminal that opens by itself (a worktree's, a task's) takes its place behind, never the full screen nor the keyboard; Esc stays with the terminal |
 | `Ctrl` + wheel over a terminal | Its text larger or smaller, by 10 % (60 to 220 %); the title bar shows its size when it is not 100 %, kept after a restart |
 | Right-click inside a terminal · Alt + right-click | Paste · tmux's own menu |
 | **Branch button** in the header (git folders) | Menu of the repository's worktrees: a worktree shows its changes, a terminal goes to it, **Review** reviews that branch; then **New worktree…** and **Clean up worktrees…**. A blue dot: another worktree has commits to review, or something can be cleaned up |
@@ -233,7 +233,7 @@ coding agent hooks), `tcanvas-agent hooks [bash|zsh]` (print the hooks without i
 | **Unified** · **Side by side** in the Changes panel | Show removed and added lines in one column · the old text on the left, the new one on the right (kept after a restart). Both sides scroll together |
 | **Wrap** in the Changes panel | Continue long diff lines on the next row instead of scrolling sideways |
 | Magnifier at the bottom | The text filter (`Ctrl+Shift+F`) |
-| Gear at the right end of the status bar | **Settings**: where a new terminal goes (split, grid, choose each time), the share the split one keeps, larger text in full screen, the smallest tile (also **Layout settings…** in the Layout menu) |
+| Gear at the right end of the status bar | **Settings**: where a new terminal goes (split, grid, choose each time), the share the split one keeps, larger text in full screen (off by default), closing the bottom panel in full screen (on by default), the smallest tile (also **Layout settings…** in the Layout menu) |
 | *n* **waiting**, *n* **idle**... at the bottom · Ctrl+click | Dim the terminals in other statuses · add it to the filter |
 | A project in the rail | **Open that project alone**, its tiles as they were; the other projects are hidden. Amber disc: something waits for you there, green disc: something runs, bell: a long command finished and you have not looked at it yet, pencil: files are being written there |
 | Drag a project in the rail · right-click | Move it (and its `Ctrl+Shift+1`…`9`) · the project's menu, and **sort** them all by name |

@@ -406,7 +406,7 @@ cargo build --release --target x86_64-pc-windows-gnu -p tcanvas   # Windows cros
   tile; with Alt, swap with it)); digits use the physical key so they work on AZERTY
   layouts. Z and the arrows stay with a text field that has the keyboard (redo, select words).
 - **Full screen** (`Tiles::full_screen`, per project, saved): one terminal over the whole room, the
-  tree untouched; the tile's button, a double click on its title bar, Ctrl+Shift+Z or the header's
+  tree untouched, its text size unchanged (the setting "Larger text in full screen" is off by default; `Tiles::full_screen_factor` is measured either way). Entering it closes the drawer while the setting "Close the bottom panel in full screen" is on, as it is by default (`Event::CloseDrawer`, handled by `drawer`), which can be opened again meanwhile without leaving full screen; leaving it never reopens the drawer. The tile's button, a double click on its title bar, Ctrl+Shift+Z or the header's
   "Back to layout" toggle it (`Event::ToggleFullScreen`, `tiles/actions.rs`). Escape stays with the
   terminal. Going to another terminal of the project on purpose (`GoToCard`, `ShowCard`:
   `World::show_in_tile`) moves it there, Ctrl+Shift+arrows included (deliberate navigation to the

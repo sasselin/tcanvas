@@ -619,8 +619,8 @@ fn project() {
     save(&mut h, "project");
 }
 
-/// The project's Claude Code in full screen, its text larger to keep about as many columns as in
-/// its tile; the header says so and offers the way back.
+/// The project's Claude Code in full screen, its text at its own size (the default: "Larger text
+/// in full screen" is off); the header says so and offers the way back.
 #[test]
 #[ignore = "renders README screenshots; run ./scripts/screenshots.sh"]
 fn zoom() {
@@ -1539,7 +1539,7 @@ fn demo() {
     api_claude(&mut h, None, TermStatus::WaitingInput);
     rec.play(&mut h, 1.2);
 
-    // Full screen (Ctrl+Shift+Z), with larger text, then back to the tiles as they were.
+    // Full screen (Ctrl+Shift+Z), the text size unchanged (the default), then back to the tiles as they were.
     h.state_mut().dispatch(vec![Event::FocusCard("t0".into())]);
     ctrl_shift(&h, Key::Z);
     h.step();

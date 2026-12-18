@@ -348,7 +348,7 @@ mod tests {
         w.changes_list_width = Some(260.0);
         w.changes_wrap = true;
         w.diff_side_by_side = true;
-        w.settings = Settings { placement: Placement::Ask, keep: 0.7, larger_text_in_full_screen: false, min_tile: MinTile::Large };
+        w.settings = Settings { placement: Placement::Ask, keep: 0.7, larger_text_in_full_screen: true, close_drawer_in_full_screen: false, min_tile: MinTile::Large };
         w
     }
 
@@ -478,13 +478,13 @@ mod tests {
         let dir = temp_dir("odd-settings");
         fs::create_dir_all(&dir).unwrap();
         let json = r#"{"version":2,"camera":{"center":{"x":0.0,"y":0.0},"zoom":1.0},"cards":[],"projects":[],"wires":[],
-            "settings":{"placement":"spiral","keep":0.66,"larger_text_in_full_screen":false,"min_tile":"small","later":1}}"#;
+            "settings":{"placement":"spiral","keep":0.66,"larger_text_in_full_screen":true,"close_drawer_in_full_screen":false,"min_tile":"small","later":1}}"#;
         fs::write(dir.join("layout.json"), json).unwrap();
         let mut w = World::default();
         let mut p = Persistence::new(&dir);
         p.load(&mut w);
         assert_eq!(p.last_error, None);
-        assert_eq!(w.settings, Settings { placement: Placement::Split, keep: 0.65, larger_text_in_full_screen: false, min_tile: MinTile::Medium });
+        assert_eq!(w.settings, Settings { placement: Placement::Split, keep: 0.65, larger_text_in_full_screen: true, close_drawer_in_full_screen: false, min_tile: MinTile::Medium });
         fs::remove_dir_all(dir).unwrap();
     }
 

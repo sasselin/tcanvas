@@ -91,6 +91,13 @@ impl Drawer {
                     out.push(Event::ReturnKeyboard);
                 }
             }
+            Event::CloseDrawer => {
+                let was_open = open_tab(world).is_some();
+                set_tab(world, None);
+                if was_open && !world.filter_typing {
+                    out.push(Event::ReturnKeyboard);
+                }
+            }
             Event::ShowChanges => set_tab(world, Some(Tab::Changes)),
             Event::ShowTask { .. } => set_tab(world, Some(Tab::Tasks)),
             Event::SetDrawerHeight(height) => {
@@ -188,6 +195,18 @@ mod tests {
         handle(&mut w, Event::ToggleChanges);
         w.space = Some(w.projects[0].id.clone());
         assert_eq!(open_tab(&w), Some(Tab::Tasks), "as it was before");
+    }
+
+    #[test]
+    fn close_drawer_closes_whatever_tab_is_open() {
+        let mut w = world();
+        assert!(handle(&mut w, Event::CloseDrawer).is_empty(), "already closed");
+        handle(&mut w, Event::ToggleTasks);
+        handle(&mut w, Event::CloseDrawer);
+        assert_eq!(open_tab(&w), None);
+        handle(&mut w, Event::ToggleChanges);
+        handle(&mut w, Event::CloseDrawer);
+        assert_eq!(open_tab(&w), None);
     }
 
     #[test]

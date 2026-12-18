@@ -339,6 +339,8 @@ pub enum Event {
     WrapDiff(bool),
     /// Shows the old text next to the new one in diffs, or both in one column.
     SideBySideDiff(bool),
+    /// Closes the drawer, whatever it shows (a terminal went full screen).
+    CloseDrawer,
     /// Opens the drawer on its "Tasks" tab, or closes it if that tab is the open one.
     ToggleTasks,
     /// Opens the drawer on its "Changes" tab, whatever it shows.
