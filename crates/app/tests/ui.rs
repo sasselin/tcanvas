@@ -9001,11 +9001,96 @@ fn ctrl_shift_j_leaves_a_reply_for_the_next_row() {
     // No flight on the way: what is typed next goes there at once, and nowhere else.
     let written = |id: &str| String::from_utf8_lossy(&h.state().cards.written(id)).to_string();
     assert_eq!((written(&blog), written(&near)), ("xy".to_string(), String::new()));
+    // Looked at: its turn is settled, it left the list; the other one stays.
+    let order: Vec<_> = h.state().world.queue.iter().filter_map(|r| r.card.clone()).collect();
+    assert_eq!(order, std::slice::from_ref(&near));
     // A new terminal asked for from the field gets it too.
-    open_reply(&mut h, "blog");
+    open_reply(&mut h, "shop");
     ctrl_shift(&h, Key::N);
     steps(&mut h, 45);
     assert_eq!(h.state().world.focused, h.state().world.cards.last().map(|c| c.id.clone()));
+}
+
+/// The terminals listed in "Your turn", in order.
+fn queue_cards(h: &Harness<'_, App>) -> Vec<String> {
+    h.state().world.queue.iter().filter_map(|r| r.card.clone()).collect()
+}
+
+/// Seen is settled: a turn over leaves "Your turn" once its terminal got the keyboard, shows calm,
+/// and comes back when the next turn ends. A question stays until answered.
+#[test]
+fn a_turn_over_looked_at_leaves_your_turn_until_the_next_one() {
+    let dir = temp_dir("seen-turn");
+    let mut h = harness(&dir);
+    let (shell, blog, near) = reply_scene(&mut h);
+    agent_info(&mut h, &near, |i| i.agent_turn_mark = Some("t1".into()));
+    steps(&mut h, 3);
+    assert_eq!(queue_cards(&h), [near.clone(), blog.clone()]);
+    assert!(h.query_by_label("1 en attente").is_some(), "the chip counts the open project's");
+    let body = screen_of(&h, &near).center();
+    click_at(&mut h, body);
+    steps(&mut h, 3);
+    assert_eq!(h.state().world.focused.as_deref(), Some(near.as_str()));
+    assert_eq!(queue_cards(&h), std::slice::from_ref(&blog), "looked at: settled");
+    assert!(h.query_by_label("1 en attente").is_none(), "no longer counted among the waiting");
+    assert!(h.query_by_label("2 inactif").is_some(), "but with the idle ones, beside the shell");
+    assert!(h.query_by_label("Terminal writer, agent prêt").is_some(), "still findable, calm");
+    assert!(!h.state().world.cards.iter().find(|c| c.id == near).unwrap().attention);
+    // Elsewhere, then its next turn ends: a new wait.
+    h.state_mut().dispatch(vec![Event::FocusCard(shell.clone())]);
+    agent_info(&mut h, &near, |i| i.agent_turn_mark = Some("t2".into()));
+    steps(&mut h, 3);
+    assert_eq!(queue_cards(&h), [blog.clone(), near.clone()]);
+    assert!(h.query_by_label("Terminal writer, attend saisie").is_some());
+    // A question is not settled by a look.
+    asks(&mut h, &blog);
+    h.state_mut().dispatch(vec![Event::GoToCard(blog.clone())]);
+    steps(&mut h, 3);
+    assert_eq!(h.state().world.focused.as_deref(), Some(blog.as_str()));
+    assert!(queue_cards(&h).contains(&blog), "the agent is stuck until answered");
+}
+
+/// A turn over that ends under the user's eyes is seen at once: no row, no alert.
+#[test]
+fn a_turn_ending_in_the_terminal_with_the_keyboard_is_seen_at_once() {
+    let dir = temp_dir("seen-at-once");
+    let mut h = harness(&dir);
+    let (_, blog, near) = reply_scene(&mut h);
+    h.state_mut().dispatch(vec![Event::FocusCard(near.clone())]);
+    steps(&mut h, 3);
+    agent_state(&mut h, &near, None);
+    agent_info(&mut h, &near, |i| i.agent_turn_mark = Some("t9".into()));
+    agent_state(&mut h, &near, Some(WaitingFor::Message));
+    steps(&mut h, 3);
+    assert_eq!(queue_cards(&h), [blog]);
+    assert!(!h.state().world.cards.iter().find(|c| c.id == near).unwrap().attention);
+}
+
+/// Background work after a turn: running, said so, not waiting for anyone.
+#[test]
+fn an_agent_with_background_work_shows_as_such_and_waits_for_nobody() {
+    let dir = temp_dir("background");
+    let mut h = harness_in(&dir, Lang::En);
+    let (_, blog, near) = reply_scene(&mut h);
+    agent_info(&mut h, &near, |i| (i.status, i.waiting_for, i.message_to, i.background) = (TermStatus::Running, None, None, true));
+    steps(&mut h, 3);
+    assert_eq!(queue_cards(&h), [blog]);
+    // Its bell, if any, is the one of the wait it had before: a background turn end rings none.
+    assert!(h.query_by_label_contains("Terminal writer, in background").is_some());
+    assert!(h.query_by_label_contains("shop, in background").is_some(), "listed with the agents at work");
+    assert!(h.query_by_label("1 waiting").is_none());
+    assert!(h.query_by_label("1 active").is_some(), "counted as running");
+}
+
+/// The same in French.
+#[test]
+fn background_work_is_named_in_french_too() {
+    let dir = temp_dir("background-fr");
+    let mut h = harness(&dir);
+    let (_, _, near) = reply_scene(&mut h);
+    agent_info(&mut h, &near, |i| (i.status, i.waiting_for, i.message_to, i.background) = (TermStatus::Running, None, None, true));
+    steps(&mut h, 3);
+    assert!(h.query_by_label_contains("Terminal writer, en arrière-plan").is_some());
 }
 
 #[test]

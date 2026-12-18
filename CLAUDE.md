@@ -46,7 +46,11 @@ Cargo workspace (`Cargo.toml`, edition 2024, resolver 3):
   their settings, the hook sets the pane option `@tc_agent` (state + its ancestor pids), and
   the status loop trusts it only while one of those pids is in the foreground. Both `ready` and
   `asking` are `TermStatus::WaitingInput`; `SessionInfo::waiting_for` tells them apart;
-  `background` is `Running` with `SessionInfo::background`, and is never typed to. An Enter
+  `background` is `Running` with `SessionInfo::background`, and is never typed to. App side,
+  a `ready` wait is settled once its terminal got the keyboard in a focused window
+  (`World::note_watched`, `Card::wait_seen`, per `agent_turn_mark`, memory only): `Card::status()`
+  then says `Idle`, its word "agent ready" (`Card::status_word`); `asking` is never settled that
+  way. A turn over with background work running is shown "in background". An Enter
   on a permission prompt usually means "Yes": when in doubt the mark is `asking`, and
   `SendText { only_if_ready }` checks it again before the paste and before the Enter, and refuses
   several lines where they could be several Enters (`send.rs`, `takes_lines`: depends on the tmux
@@ -386,7 +390,10 @@ pull request with what was done about each (fixed, or why not).
   open popup keeps the keyboard from the terminals (`App::typing_elsewhere`), and a global shortcut
   closes it.
 - "Your turn" (`queue`) sits at the top of the rail, above the projects, and takes at most 40 % of
-  its height. Its rows never take the keyboard from a terminal: no arrow keys, Ctrl+Shift+J walks
+  its height. A turn over already looked at (`Card::wait_seen`) is not listed, rings no bell, sends
+  no notification and is not counted among the waiting: slices read `Card::status()`, never the raw
+  `info.status`, for what calls the user. A reply open for a terminal keeps its wait unsettled
+  (`World::watched`). Its rows never take the keyboard from a terminal: no arrow keys, Ctrl+Shift+J walks
   the list. What it lists is told there only: a project's bell rings for the rest (a long command
   that finished, `rail::rings`). Rows and buttons get their id from what they are about, so a click
   acts on the row pressed even if the rows moved since.

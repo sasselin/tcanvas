@@ -1569,12 +1569,14 @@ impl TerminalCards {
                 }
             }
             Event::Agent(AgentEvent::Session(info)) => {
+                let watched = world.watched().map(|id| format!("{SESSION_PREFIX}{id}")).is_some_and(|s| s == info.session);
                 if let Some(card) = world.cards.iter_mut().find(|c| c.session() == info.session) {
                     if info.cwd.is_some() && card.cwd != info.cwd {
                         card.cwd = info.cwd.clone();
                         world.revision += 1;
                     }
-                    card.info = Some(info.clone());
+                    // A wait that starts under the user's eyes is seen at once.
+                    card.set_info(info.clone(), watched);
                 } else if let Some(id) = info.session.strip_prefix(SESSION_PREFIX).filter(|_| !self.killed.contains(&info.session)) {
                     // tmux session without a card (lost layout, created by hand…): adopt it.
                     let mut card = Card::with_id(id.to_string(), info.cwd.clone());
@@ -1825,7 +1827,7 @@ fn paint_placeholder(painter: &egui::Painter, card: &Card, body: Rect) {
     let big = (body.height() * 0.16).clamp(6.0, 48.0);
     painter.text(body.center() - vec2(0.0, big * 0.6), Align2::CENTER_CENTER, card.title(), FontId::proportional(big), theme::TEXT);
     if let Some(s) = status {
-        painter.text(body.center() + vec2(0.0, big * 0.5), Align2::CENTER_CENTER, t().status(s), FontId::proportional(big * 0.6), theme::status_color(status));
+        painter.text(body.center() + vec2(0.0, big * 0.5), Align2::CENTER_CENTER, card.status_word().unwrap_or(t().status(s)), FontId::proportional(big * 0.6), theme::status_color(status));
     }
     if let Some(info) = &card.info {
         let px = 12.0;

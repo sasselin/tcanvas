@@ -310,7 +310,7 @@ fn second_line(ui: &mut Ui, world: &World, wt: &Worktree, folder: &str, base: &s
     for card in world.cards.iter().filter(|c| world.card_worktrees.get(&c.id).is_some_and(|w| w.path == wt.path)) {
         any = true;
         let title = world.told_apart(card);
-        let said = card.status().map_or(t().no_status, |s| t().status(s));
+        let said = card.status_word().unwrap_or(t().no_status);
         let shown = widgets::elide_middle(&title, 24);
         // The button has a scope of its own (its id), which does not go to the next line by itself.
         let padding = 2.0 * ui.spacing().button_padding.x + ui.spacing().icon_spacing;

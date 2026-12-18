@@ -75,11 +75,11 @@ impl RailList {
     }
 }
 
-/// A coding agent works or waits in this terminal.
+/// A coding agent works or waits in this terminal (a wait already looked at included).
 pub fn agent_active(card: &Card) -> bool {
     let Some(info) = card.info.as_ref() else { return false };
     let agent = info.agent_session_id.is_some() || info.command.as_deref().is_some_and(is_coding_agent);
-    agent && matches!(card.status(), Some(TermStatus::WaitingInput | TermStatus::Running))
+    agent && (matches!(card.status(), Some(TermStatus::WaitingInput | TermStatus::Running)) || card.wait_seen())
 }
 
 fn waits(world: &World, p: &Project) -> bool {
@@ -472,7 +472,7 @@ fn project_row(ui: &mut Ui, p: &Project, n: usize, open: bool, marks: Marks) -> 
 fn card_row(ui: &mut Ui, c: &Card, title: &str, events: &mut Vec<Event>) -> Rect {
     let (_, rect) = ui.allocate_space(vec2(ui.available_width(), CARD_ROW_H));
     let resp = ui.interact(rect, Id::unique(("rail-card", &c.id)), Sense::click());
-    let words: Vec<&str> = c.status().map(|s| t().status(s)).into_iter().chain(rings(c).then_some(t().project_calling)).collect();
+    let words: Vec<&str> = c.status_word().into_iter().chain(rings(c).then_some(t().project_calling)).collect();
     let name = std::iter::once((t().rail_terminal_a11y)(title)).chain(words.iter().map(|w| w.to_string())).collect::<Vec<_>>().join(", ");
     let resp = widgets::named(resp, &name);
     if ui.is_rect_visible(rect) {

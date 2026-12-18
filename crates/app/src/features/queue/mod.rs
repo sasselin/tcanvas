@@ -530,12 +530,14 @@ fn word_button(ui: &mut Ui, id: Id, rect: Rect, usable: bool, name: &str) -> Res
 fn working_row(ui: &mut Ui, world: &World, card: &Card, events: &mut Vec<Event>) {
     let (_, rect) = ui.allocate_space(vec2(ui.available_width(), ROW_H));
     let (title, project) = (world.told_apart(card), project_name(world, card.project.as_deref()));
-    let name = format!("{title}, {project}, {}", t().queue_working);
+    // Its turn over, its background work running: said so, still green.
+    let word = if card.in_background() { t().status_background } else { t().queue_working };
+    let name = format!("{title}, {project}, {word}");
     let resp = named(ui.interact(rect, Id::unique(("queue-working", &card.id)), Sense::click()), &name);
     if ui.is_rect_visible(rect) {
         rail::row_background(ui, &resp, rect, false);
         widgets::status_mark(ui.painter(), mark_center(rect), MARK, Some(TermStatus::Running));
-        let word = rail::line(ui, t().queue_working, FontId::proportional(13.0), theme::RUNNING, rect.width());
+        let word = rail::line(ui, word, FontId::proportional(13.0), theme::RUNNING, rect.width());
         let right = rect.max.x - PAD - word.size().x;
         text_at(ui, right, rect, word);
         title_and_project(ui, rect, right - PAD, (&title, project), FontId::proportional(14.0), theme::TEXT_DIM);
