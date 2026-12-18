@@ -206,7 +206,9 @@ coding agent hooks), `tcanvas-agent hooks [bash|zsh]` (print the hooks without i
 | Drag a title bar or a tab onto another terminal | Near an edge: put it on that side, half of that tile (a preview shows where) · in the middle: swap the two. `Esc`, or a release outside the other tiles, cancels |
 | Right-click the title bar → **Move to** | Send the terminal to another project |
 | Cross on the title bar | Close the terminal after confirmation: the shell and **all** its processes; its room goes back to its neighbor |
-| Right-click the title bar | Rename, move to, **send a message** (the project's quick messages), close |
+| Right-click the title bar | **Split right**, **split down** (a new terminal beside this one), full screen, larger, smaller or normal text, then rename, move to, **send a message** (the project's quick messages), close |
+| Full screen button on the title bar (left of the cross) · **double-click** the title bar | **Full screen**: only that terminal, over all the room, its text larger to keep about as many columns (a setting); the header says so. The same again, or **Back to layout** in the header (`Ctrl+Shift+Z`), shows the tiles as they were. Going to another terminal of the project (Your turn, Go to, the rail) takes the full screen to it; Esc stays with the terminal |
+| `Ctrl` + wheel over a terminal | Its text larger or smaller, by 10 % (60 to 220 %); the title bar shows its size when it is not 100 %, kept after a restart |
 | Right-click inside a terminal · Alt + right-click | Paste · tmux's own menu |
 | **Branch button** in the header (git folders) | Menu of the repository's worktrees: a worktree shows its changes, a terminal goes to it, **Review** reviews that branch; then **New worktree…** and **Clean up worktrees…**. A blue dot: another worktree has commits to review, or something can be cleaned up |
 | Link button (a plus) after the linked projects in the header | **Link** the open project to another one, picked in a searchable list (arrows, Enter, Esc) |
@@ -251,6 +253,8 @@ Global shortcuts (they work even when a terminal has the keyboard):
 | `Ctrl+Shift+Q` | Show or hide the "Your turn" list, in the rail (expanded if it was collapsed) |
 | `Ctrl+Shift+J` | Go to the next item of the "Your turn" list, even hidden (from a reply: the row after it, the text is kept) |
 | `Ctrl+Shift+K` | Every shortcut and mouse gesture (also the keyboard button at the bottom of the rail, or the "Go to" palette) |
+| `Ctrl+Shift+Z` | Full screen for the focused terminal, or back to the layout |
+| `Ctrl+Shift+arrows` · `Ctrl+Shift+Alt+arrows` | Go to the terminal in the tile on that side · swap the focused terminal with it |
 
 Ctrl+C, Ctrl+K, Ctrl+P, Ctrl+plus/minus, Esc, Tab… go to the terminal. Ctrl+V and `Ctrl+Shift+V` paste (an image pastes the path of a saved PNG).
 A mouse selection (in tmux) is copied to the system clipboard; `Ctrl+Shift+C` never sends ^C.

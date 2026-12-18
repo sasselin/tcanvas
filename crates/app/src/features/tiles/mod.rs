@@ -3,12 +3,15 @@
 //! free of UI, and where each tile goes on screen; the tiles are drawn by the terminal cards, the
 //! lines between them by `view`.
 
+pub mod actions;
 pub mod ask;
 pub mod drop;
+pub mod header;
 pub mod menu;
 pub mod tree;
 pub mod view;
 
+pub use actions::{TextChange, full_screen_target, handle};
 pub use tree::{Branch, Dir, Layout, LeafRect, Node, Path, Placed, Preset, Side, SplitRule, Splitter, Tiles, grid};
 
 use egui::{Rect, Vec2, vec2};
@@ -111,13 +114,14 @@ pub fn arrange(tiles: &mut Tiles, how: &Arrange) -> bool {
     *tiles != before
 }
 
-/// What the tiles do with the events: the user's changes of a project's layout.
-pub fn handle(ev: &crate::shell::event::Event, world: &mut crate::shell::world::World) {
-    if let crate::shell::event::Event::ArrangeTiles(project, how) = ev
-        && let Some(tiles) = world.tiles_mut(project)
-        && arrange(tiles, how)
-    {
-        world.touch();
+/// Whether a terminal put on `side` of `target`'s tile would leave both halves at least
+/// `rule.min` (the split keeps `rule.keep`).
+pub fn fits_beside(tiles: &Tiles, target: &str, side: Side, room: Rect, rule: SplitRule) -> bool {
+    let Some(rect) = tiles.layout(inner(room)).leaf_of(target).map(|l| l.rect) else { return false };
+    let small = rule.keep.min(1.0 - rule.keep);
+    match side.dir() {
+        Dir::Row => rect.width() * small >= rule.min.x && rect.height() >= rule.min.y,
+        Dir::Column => rect.height() * small >= rule.min.y && rect.width() >= rule.min.x,
     }
 }
 

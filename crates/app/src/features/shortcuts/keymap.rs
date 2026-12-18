@@ -3,6 +3,8 @@
 
 use egui::Key;
 
+use crate::features::tiles::Side;
+
 use crate::shell::i18n::{Texts, t};
 
 /// Global shortcuts: always for the app, even when a terminal has focus.
@@ -22,6 +24,19 @@ pub enum Shortcut {
     Queue,
     /// The next row of the "Your turn" list.
     QueueNext,
+    /// Full screen for the focused terminal, or back to the layout.
+    FullScreen,
+    /// Ctrl+Shift+arrow: the keyboard to the tile on that side.
+    Neighbor(Side),
+    /// Ctrl+Shift+Alt+arrow: the focused terminal trades places with that tile's.
+    Swap(Side),
+}
+
+impl Shortcut {
+    /// Whether a key held down does it again: moving on does, toggles and openings do not.
+    pub fn repeats(self) -> bool {
+        matches!(self, Shortcut::Neighbor(_) | Shortcut::QueueNext)
+    }
 }
 
 /// Ctrl+Shift+<letter> shortcuts. Digits (projects) are handled apart: physical key.
@@ -34,12 +49,22 @@ pub const GLOBAL: &[(Shortcut, Key)] = &[
     (Shortcut::Tasks, Key::T),
     (Shortcut::Queue, Key::Q),
     (Shortcut::QueueNext, Key::J),
+    (Shortcut::FullScreen, Key::Z),
 ];
+
+const ARROWS: [(Key, Side); 4] = [(Key::ArrowLeft, Side::Left), (Key::ArrowRight, Side::Right), (Key::ArrowUp, Side::Top), (Key::ArrowDown, Side::Bottom)];
 
 const DIGITS: [Key; 10] = [Key::Num0, Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
 
 pub fn shortcut_of(ev: &egui::Event) -> Option<Shortcut> {
     let egui::Event::Key { key, physical_key, pressed: true, modifiers, .. } = ev else { return None };
+    // Arrows: the neighboring tiles, Alt to swap with them.
+    if modifiers.ctrl
+        && modifiers.shift
+        && let Some((_, side)) = ARROWS.iter().find(|(k, _)| k == key)
+    {
+        return Some(if modifiers.alt { Shortcut::Swap(*side) } else { Shortcut::Neighbor(*side) });
+    }
     if !(modifiers.ctrl && modifiers.shift && !modifiers.alt) {
         return None;
     }
@@ -65,6 +90,8 @@ pub enum Input {
     Key(Key),
     /// 1 to 9.
     Digits,
+    /// The four arrow keys.
+    Arrows,
     Click,
     DoubleClick,
     RightClick,
@@ -93,6 +120,10 @@ impl Combo {
         Self { ctrl: true, shift: true, ..Self::plain(input) }
     }
 
+    pub const fn ctrl_shift_alt(input: Input) -> Self {
+        Self { alt: true, ..Self::ctrl_shift(input) }
+    }
+
     /// "Ctrl+Shift+K", "Alt+right-click"… in the UI language.
     pub fn format(&self) -> String {
         let tx = t();
@@ -115,6 +146,7 @@ fn input_name(tx: &Texts, input: Input) -> String {
     match input {
         Input::Key(k) => k.name().to_owned(),
         Input::Digits => "1…9".to_owned(),
+        Input::Arrows => tx.key_arrows.to_owned(),
         Input::Click => tx.mouse_click.to_owned(),
         Input::DoubleClick => tx.mouse_double_click.to_owned(),
         Input::RightClick => tx.mouse_right_click.to_owned(),
@@ -146,6 +178,9 @@ pub fn action(tx: &Texts, s: Shortcut) -> &'static str {
         Shortcut::Tasks => tx.key_tasks,
         Shortcut::Queue => tx.key_queue,
         Shortcut::QueueNext => tx.key_queue_next,
+        Shortcut::FullScreen => tx.key_full_screen,
+        Shortcut::Neighbor(_) => tx.key_focus_neighbor,
+        Shortcut::Swap(_) => tx.key_swap_neighbor,
     }
 }
 
@@ -171,6 +206,8 @@ pub fn sections() -> Vec<Section> {
     let row = |combos: Vec<Combo>, action: &'static str| Row { combos, action };
     let mut global: Vec<Row> = GLOBAL.iter().map(|(s, k)| row(vec![Combo::ctrl_shift(Input::Key(*k))], action(tx, *s))).collect();
     global.push(row(vec![Combo::ctrl_shift(Input::Digits)], action(tx, Shortcut::Project(1))));
+    global.push(row(vec![Combo::ctrl_shift(Input::Arrows)], action(tx, Shortcut::Neighbor(Side::Left))));
+    global.push(row(vec![Combo::ctrl_shift_alt(Input::Arrows)], action(tx, Shortcut::Swap(Side::Left))));
     vec![
         Section { title: tx.keys_global, rows: global },
         Section {
@@ -192,6 +229,8 @@ pub fn sections() -> Vec<Section> {
                 row(vec![Combo::plain(Input::Key(Key::Escape))], tx.key_drag_cancel),
                 row(vec![Combo::plain(Input::Drag)], tx.key_split_resize),
                 row(vec![Combo::plain(Input::DoubleClick)], tx.key_split_even),
+                row(vec![Combo::plain(Input::DoubleClick)], tx.key_title_full_screen),
+                row(vec![Combo::ctrl(Input::Wheel)], tx.key_text_size),
             ],
         },
         Section {
@@ -274,6 +313,11 @@ mod tests {
             ("double-click", "Changes panel, line between the list and the diff: default size"),
             ("right-click", "Task: its menu"),
             ("Ctrl+click", "Status at the bottom: add it to the filter"),
+            ("Ctrl+Shift+Z", "Full screen for the focused terminal, or back to the layout"),
+            ("Ctrl+Shift+arrows", "Go to the terminal next to the focused one"),
+            ("Ctrl+Shift+Alt+arrows", "Swap the focused terminal with the one next to it"),
+            ("double-click", "Title bar of a terminal: full screen, or back to the layout"),
+            ("Ctrl+wheel", "Over a terminal: larger or smaller text"),
         ] {
             assert!(rows.iter().any(|(c, a)| c == combo && *a == action), "{combo}: {action}");
         }
@@ -294,6 +338,25 @@ mod tests {
         assert_eq!(shortcut_of(&key(Key::P, Modifiers::CTRL)), None, "Ctrl+P stays with the shell");
         assert_eq!(shortcut_of(&key(Key::P, cs | Modifiers::ALT)), None);
         assert_eq!(shortcut_of(&egui::Event::Text("K".into())), None);
+    }
+
+    #[test]
+    fn only_moving_on_repeats_while_a_key_is_held() {
+        assert!(Shortcut::Neighbor(Side::Left).repeats() && Shortcut::QueueNext.repeats());
+        for s in [Shortcut::FullScreen, Shortcut::Queue, Shortcut::Tasks, Shortcut::NewCard, Shortcut::Swap(Side::Left)] {
+            assert!(!s.repeats(), "{s:?}");
+        }
+    }
+
+    #[test]
+    fn arrows_reach_the_neighboring_tiles_and_alt_swaps() {
+        let cs = Modifiers::CTRL | Modifiers::SHIFT;
+        assert_eq!(shortcut_of(&key(Key::Z, cs)), Some(Shortcut::FullScreen));
+        assert_eq!(shortcut_of(&key(Key::ArrowLeft, cs)), Some(Shortcut::Neighbor(Side::Left)));
+        assert_eq!(shortcut_of(&key(Key::ArrowDown, cs)), Some(Shortcut::Neighbor(Side::Bottom)));
+        assert_eq!(shortcut_of(&key(Key::ArrowUp, cs | Modifiers::ALT)), Some(Shortcut::Swap(Side::Top)));
+        assert_eq!(shortcut_of(&key(Key::ArrowRight, Modifiers::CTRL)), None, "Ctrl+arrow stays with the shell");
+        assert_eq!(shortcut_of(&key(Key::ArrowRight, Modifiers::SHIFT | Modifiers::ALT)), None);
     }
 
     #[test]
@@ -319,13 +382,16 @@ mod tests {
         }
         for row in &global.rows {
             for combo in &row.combos {
-                assert!(combo.ctrl && combo.shift && !combo.alt, "global shortcuts are Ctrl+Shift");
+                // Alt only with the arrows (swap).
+                assert!(combo.ctrl && combo.shift && (!combo.alt || combo.input == Input::Arrows), "global shortcuts are Ctrl+Shift");
                 let probe = match combo.input {
                     Input::Key(k) => k,
                     Input::Digits => Key::Num5,
+                    Input::Arrows => Key::ArrowUp,
                     other => panic!("no mouse in global shortcuts: {other:?}"),
                 };
-                let s = shortcut_of(&key(probe, Modifiers::CTRL | Modifiers::SHIFT)).expect("routed");
+                let alt = if combo.alt { Modifiers::ALT } else { Modifiers::NONE };
+                let s = shortcut_of(&key(probe, Modifiers::CTRL | Modifiers::SHIFT | alt)).expect("routed");
                 assert_eq!(row.action, action(t(), s));
             }
         }

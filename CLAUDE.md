@@ -322,15 +322,18 @@ cargo build --release --target x86_64-pc-windows-gnu -p tcanvas   # Windows cros
   empty tile, no card twice, ratios and text sizes within bounds.
 - Rearranging (`terminal_card/arrange.rs`, pure parts in `tiles/drop.rs`, `tiles/ask.rs`): a title bar
   or a tab dragged onto another tile docks at the closest edge or swaps in the middle
-  (`Event::ArrangeTiles`, applied by `tiles::handle`); Escape or a release outside the other tiles
-  cancels, and a double click on a title bar is left free. With "Choose each time" (and "Choose
+  (`Event::ArrangeTiles`, applied by `tiles::handle`, `tiles/actions.rs`); Escape or a release
+  outside the other tiles cancels, and a double click on a title bar (full screen) is not a drag. With "Choose each time" (and "Choose
   where…"), `NewCard`/`NewCardAt` keep the terminal pending until a zone is picked
   (`Event::NewCardSpot`, which also closes an open reply). Only a terminal asked for by hand in the
   open project asks (`TerminalCards::asks`): one with its own folder (a worktree's, a recipe's, a
   merge's), in another project, or asked for while one already waits is placed by the setting
   (Ask as Split), and a task's terminal never asks. A drag starts with the main button only, never
-  from the cross or "+N", nor while zones are shown; a tab leaves its own tile only once out of the
-  title bar and 24 points away (`drop::drop_at`); the preview is the tile it gets (`drop::landing`). A tab added without going to it stays behind
+  from the title bar's buttons or "+N", nor while zones are shown; a tab leaves its own tile only once out of the
+  title bar and 24 points away (`drop::drop_at`); the preview is the tile it gets (`drop::landing`).
+  A terminal placed as said ("Split right"/"down" of the title bar's menu, `Event::SplitCard`; the
+  arrow of Terminal; the zones) goes through `TerminalCards::create_card` and `World::add_card_at`,
+  which makes it a tab when the new half would be under the smallest tile (`tiles::fits_beside`). A tab added without going to it stays behind
   the shown one (`Tiles::add_tab_with`). Tabs lay out left to right (`terminal_card/tabs.rs` `strip`:
   words, then names, then "+N"), never over the close button.
 - **The "Keyboard shortcuts" window (`shortcuts/keymap.rs`, `sections()`) and the README tables
@@ -396,5 +399,14 @@ cargo build --release --target x86_64-pc-windows-gnu -p tcanvas   # Windows cros
   the room that is left: nothing to frame, nothing remembered about a view.
 - Global shortcuts are Ctrl+Shift+<key> (`GLOBAL` and `shortcut_of` in
   `features/shortcuts/keymap.rs`, which also feeds the shortcuts window: P, N, F, W, K, T (Tasks),
-  Q (shows or hides "Your turn"), J (its next row), 1-9); digits use the physical key so they work on AZERTY
-  layouts.
+  Q (shows or hides "Your turn"), J (its next row), Z (full screen), 1-9, arrows (the neighboring
+  tile; with Alt, swap with it)); digits use the physical key so they work on AZERTY
+  layouts. Z and the arrows stay with a text field that has the keyboard (redo, select words).
+- **Full screen** (`Tiles::full_screen`, per project, saved): one terminal over the whole room, the
+  tree untouched; the tile's button, a double click on its title bar, Ctrl+Shift+Z or the header's
+  "Back to layout" toggle it (`Event::ToggleFullScreen`, `tiles/actions.rs`). Escape stays with the
+  terminal. Going to another terminal of the project on purpose (`GoToCard`, `ShowCard`:
+  `World::show_in_tile`) moves it there; statuses never do; closing the terminal leaves it. Its part
+  of the header (`tiles/header.rs`) gives way in `projects::header::fit`, its button never.
+- Text size per terminal (`Tiles::text_sizes`, 60..220 %): Ctrl+wheel over a terminal (nothing else
+  uses Ctrl+wheel) or its title bar's menu (`Event::TextSize`); its title bar shows it when not 100 %.

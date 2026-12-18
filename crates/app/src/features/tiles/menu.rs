@@ -46,8 +46,8 @@ pub fn preset_name(p: Preset) -> &'static str {
     }
 }
 
-/// The button, its right end at `right`, and its menu.
-pub fn layout_button(ui: &mut Ui, p: &Project, right: f32, show_text: bool, events: &mut Vec<Event>) {
+/// The button, its right end at `right`, and its menu. Returns where it is.
+pub fn layout_button(ui: &mut Ui, p: &Project, right: f32, show_text: bool, events: &mut Vec<Event>) -> Rect {
     let [full, icon] = widths(ui);
     let width = if show_text { full } else { icon };
     let rect = Rect::from_min_size(pos2(right - width, ui.max_rect().center().y - CONTROL_H / 2.0), vec2(width, CONTROL_H));
@@ -88,4 +88,5 @@ pub fn layout_button(ui: &mut Ui, p: &Project, right: f32, show_text: bool, even
             ui.close();
         }
     });
+    rect
 }

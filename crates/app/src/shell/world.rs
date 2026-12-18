@@ -421,14 +421,23 @@ impl World {
     }
 
     /// Adds a card in its project at `spot` of the tile of `target` (else the last one), as the user
-    /// said: the placement setting is not asked. Like `add_card`, it counts as the latest one used,
-    /// and a tab it makes while a reply is open stays behind the shown one.
+    /// said: the placement setting is not asked. Beside a tile whose new half would be smaller than
+    /// the smallest tile, it becomes a tab of it instead ("Split right" in a small tile). Like
+    /// `add_card`, it counts as the latest one used, and a tab it makes while a reply is open stays
+    /// behind the shown one.
     pub fn add_card_at(&mut self, card: Card, spot: tiles::Spot, target: Option<&str>) {
         let (id, project, keep) = (card.id.clone(), card.project.clone(), self.settings.keep);
-        let show = self.replying_to.is_none();
+        let (show, room, rule) = (self.replying_to.is_none(), self.tiles_room(), self.split_rule());
         self.cards.push(card);
         self.note_focus(&id);
         if let Some(p) = project.and_then(|project| self.projects.iter_mut().find(|p| p.id == project)) {
+            let spot = match spot {
+                tiles::Spot::Beside(side) => match p.tiles.target_or_last(target) {
+                    Some(t) if !tiles::fits_beside(&p.tiles, &t, side, room, rule) => tiles::Spot::Tab,
+                    _ => spot,
+                },
+                tiles::Spot::Tab => spot,
+            };
             tiles::put(&mut p.tiles, &id, target, spot, keep, show);
         }
         self.touch();
@@ -455,11 +464,16 @@ impl World {
         if self.project(project).is_none() || self.card(id).is_none_or(|c| c.project.as_deref() == Some(project)) {
             return;
         }
+        // Its text size goes with it.
+        let size = self.tiles_of(id).map(|t| t.text_size(id));
         self.take_tile(id);
         if let Some(c) = self.card_mut(id) {
             c.project = Some(project.to_string());
         }
         self.place_tile(id);
+        if let (Some(size), Some(t)) = (size, self.tiles_mut(project)) {
+            t.set_text_size(id, size);
+        }
         self.touch();
     }
 
@@ -536,11 +550,12 @@ impl World {
     /// back no longer does, so that nothing is typed into a terminal out of sight.
     pub fn show_in_tile(&mut self, card: &str) {
         let Some(project) = self.card(card).and_then(|c| c.project.clone()) else { return };
-        let (room, larger) = (self.tiles_room(), self.settings.larger_text_in_full_screen);
+        let room = self.tiles_room();
         if let Some(t) = self.tiles_mut(&project) {
             let before = t.clone();
             t.set_active(card);
-            t.follow_to(card, room, larger);
+            // The factor is always measured; the setting applies when drawing (`text_scale`).
+            t.follow_to(card, room, true);
             if *t != before {
                 self.touch();
             }

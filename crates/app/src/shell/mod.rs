@@ -192,12 +192,19 @@ impl App {
     /// Removes global shortcuts, then gives the rest of the keyboard input to the focused terminal.
     /// Before that, what a terminal would get of a key held down since before it had the keyboard is
     /// dropped (`HeldKey`), and nothing else.
-    fn route_input(&mut self, events: &mut Vec<egui::Event>, typing_elsewhere: bool) {
+    /// `text_field`: a field has the keyboard: what it does with Ctrl+Shift+Z (redo) and
+    /// Ctrl+Shift+arrows (select words) stays with it.
+    fn route_input(&mut self, events: &mut Vec<egui::Event>, typing_elsewhere: bool, text_field: bool) {
         let to = self.world.focused.as_ref().filter(|_| !typing_elsewhere);
         self.held_key.drop_repeats(events, to, Instant::now());
         events.retain(|ev| match shortcut_of(ev) {
+            Some(Shortcut::FullScreen | Shortcut::Neighbor(_) | Shortcut::Swap(_)) if text_field => true,
+            // A key held down: the shortcut again only when it moves on (never to the terminal).
             Some(s) => {
-                self.shortcuts.push(s);
+                let repeat = matches!(ev, egui::Event::Key { repeat: true, .. });
+                if !repeat || s.repeats() {
+                    self.shortcuts.push(s);
+                }
                 false
             }
             None => true,
@@ -239,6 +246,11 @@ impl App {
                         events.push(Event::RequestClose(id));
                     }
                 }
+                // The tiles: not under a window the user is in either.
+                Shortcut::FullScreen | Shortcut::Neighbor(_) | Shortcut::Swap(_) if self.dialog_open() => {}
+                Shortcut::FullScreen => events.extend(tiles::full_screen_target(&self.world).map(Event::ToggleFullScreen)),
+                Shortcut::Neighbor(side) => events.push(Event::FocusNeighbor(side)),
+                Shortcut::Swap(side) => events.push(Event::SwapNeighbor(side)),
                 Shortcut::Project(n) => {
                     if let Some(p) = self.world.projects.get(n - 1) {
                         events.push(Event::EnterSpace(p.id.clone()));
@@ -255,7 +267,7 @@ impl App {
         // environments that don't call it (tests) and finds nothing otherwise.
         let typing = self.typing_elsewhere(&ctx);
         let mut pending = ctx.input_mut(|i| std::mem::take(&mut i.events));
-        self.route_input(&mut pending, typing);
+        self.route_input(&mut pending, typing, ctx.text_edit_focused());
         let give_back = self.gives_keyboard_back(&pending, typing);
         ctx.input_mut(|i| i.events = pending);
 
@@ -415,7 +427,8 @@ impl App {
             };
             let branch = worktrees.button_widths(ui, world);
             let links = Wires::chip_widths(ui, world);
-            let wanted = header::Wanted { branch: branch.map(|b| [b.branch, b.others, b.fixed]), ..projects.header_wanted(ui, p) };
+            let full_screen = tiles::header::wanted(ui, world);
+            let wanted = header::Wanted { branch: branch.map(|b| [b.branch, b.others, b.fixed]), full_screen, ..projects.header_wanted(ui, p) };
             let fit = header::fit(ui.available_width(), &wanted, |room| wires::split_links(&links, room), |chips| wires::row_width(&links, chips));
             ui.horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing.x = header::GAP;
@@ -432,9 +445,15 @@ impl App {
                 }
                 ui.scope(|ui| wires.header_ui(ui, world, fit.chips, events));
             });
+            // From the right end: the new terminal button, the Layout button, then what says a
+            // terminal is full screen.
             let terminal = projects.terminal_button(ui, world, fit.terminal_text, events);
+            let mut right = terminal.min.x - header::GAP;
             if fit.layout {
-                tiles::menu::layout_button(ui, p, terminal.min.x - header::GAP, fit.layout_text, events);
+                right = tiles::menu::layout_button(ui, p, right, fit.layout_text, events).min.x - header::GAP;
+            }
+            if let (Some(w), Some(f)) = (full_screen, fit.full_screen) {
+                tiles::header::header_ui(ui, world, w, f, right, events);
             }
         });
     }
@@ -515,7 +534,7 @@ impl App {
             self.updates.handle(&ev);
             self.shortcuts_help.handle(&ev);
             self.settings.handle(&ev, w);
-            tiles::handle(&ev, w);
+            tiles::handle(&ev, w, &mut out);
             queue.extend(out);
         }
         // Whatever happened, each project's tiles hold exactly its terminals.
@@ -530,7 +549,7 @@ impl App {
 impl eframe::App for App {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         let typing = self.typing_elsewhere(ctx);
-        self.route_input(&mut raw_input.events, typing);
+        self.route_input(&mut raw_input.events, typing, ctx.text_edit_focused());
     }
 
     /// Before each frame, and without one while the window is minimized or covered.
