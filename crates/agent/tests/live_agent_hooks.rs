@@ -286,6 +286,9 @@ fn an_idle_notification_never_hides_a_pending_choice() {
     write("behind", r#"{"session_id":"behind","background_tasks":[{"id":"0","type":"shell","status":"running"},{"id":"1","type":"subagent","status":"running"}]}"#);
     write("shell", r#"{"session_id":"shell","background_tasks":[{"id":"0","type":"shell","status":"running"}]}"#);
     write("idler", r#"{"session_id":"idler","background_tasks":[{"id":"0","type":"shell","status":"running"},{"id":"1","type":"teammate","status":"idle"}]}"#);
+    write("odd", r#"{"session_id":"odd","background_tasks":[{"id":"1","type":"subagent","status":"blocked"}]}"#);
+    write("subask", r#"{"session_id":"subask","agent_id":"a1b2","agent_type":"general-purpose","tool_name":"Bash"}"#);
+    write("subtool", r#"{"session_id":"subtool","agent_id":"a1b2","agent_type":"general-purpose","tool_name":"Bash"}"#);
     write("plain", r#"{"session_id":"plain"}"#);
     // A stand-in agent: each line it gets is a hook it runs.
     std::fs::write(
@@ -341,19 +344,36 @@ fn an_idle_notification_never_hides_a_pending_choice() {
     run("UserPromptSubmit", "turn", None);
     run("Stop", "turn", message);
     // A subagent's question, hidden by a tool of the main agent, whose turn then ends with the
-    // subagent still running: the trade-off of #106, background work is no question.
+    // subagent still running: the question may still be on screen.
+    run("UserPromptSubmit", "turn", None);
+    run("PermissionRequest", "subask", choice);
+    run("PostToolUse", "turn", None);
+    run("Stop", "behind", choice);
+    // That subagent's next tool: its question was answered, the next turn end is background.
+    run("PostToolUse", "subtool", None);
+    server.type_line(session, "Stop behind");
+    background("a subagent's question answered", "behind");
+    // A question of the main agent, answered when its own tool is over.
     run("UserPromptSubmit", "turn", None);
     run("PermissionRequest", "ask", choice);
     run("PostToolUse", "turn", None);
     server.type_line(session, "Stop behind");
-    background("a question replaced by a tool", "behind");
+    background("a question of the main agent answered", "behind");
     run("PostToolUse", "turn", None);
     run("Notification", "idle", choice);
+    // A subagent's question is settled by a prompt the user submits.
+    run("PermissionRequest", "subask", choice);
+    run("UserPromptSubmit", "turn", None);
+    server.type_line(session, "Stop behind");
+    background("a question settled by a prompt", "behind");
     // Only idle work behind: a turn end, unless a question is pending.
     run("UserPromptSubmit", "turn", None);
     run("Stop", "idler", message);
     run("PermissionRequest", "ask", choice);
     run("Stop", "idler", choice);
+    // Work in a state not known: maybe a question, never `ready`.
+    run("UserPromptSubmit", "turn", None);
+    run("Stop", "odd", choice);
     // A command in the background asks nothing, and no agent is left to: a turn end again.
     run("Stop", "shell", message);
     // An agent that says nothing of its background tasks: a pending question stays.
