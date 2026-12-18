@@ -131,9 +131,12 @@ Cargo workspace (`Cargo.toml`, edition 2024, resolver 3):
 - All UI text lives in the `Texts` struct in `crates/app/src/shell/i18n.rs`, with two
   tables: `EN` and `FR`. Adding a field forces both tables to be filled (it will not
   compile otherwise). Never hard-code UI strings in slices; use `t().<field>`.
-- Language: `TCANVAS_LANG=fr|en` overrides; otherwise the OS display language via
-  `sys-locale` (Windows user language, `LANG` on Linux). Any `fr*` locale gives French,
-  everything else falls back to English. Stored per thread so each test can pick one.
+- Language (`i18n::resolve`): `TCANVAS_LANG=fr|en` overrides; then the one chosen in Settings >
+  General (`Settings::language`, applied at once by `i18n::choose` and on load); otherwise the OS
+  display language via `sys-locale` (Windows user language, `LANG` on Linux). Any `fr*` locale
+  gives French, everything else falls back to English. Stored per thread so each test can pick
+  one: a saved "system" choice never overrides it. Each language names itself
+  (`Texts::language_name`), whatever the UI shows.
 - Tests: `crates/app/tests/ui.rs` builds its harness with `Lang::Fr` by default and has at
   least one test using `Lang::En` (`harness_in`); inline slice tests call
   `i18n::set(Lang::Fr)` before asserting on texts. Keep that pattern: assert on FR strings,

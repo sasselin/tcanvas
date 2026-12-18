@@ -98,6 +98,10 @@ impl App {
         let mut world = World::default();
         let mut persistence = Persistence::new(&config.config_dir);
         persistence.load(&mut world);
+        // A language chosen in the settings; the system's is already shown (or the one a test set).
+        if let Some(lang) = world.settings.language.lang() {
+            i18n::choose(Some(lang));
+        }
         Self {
             world,
             cards: TerminalCards::new(ctx.clone(), config.launcher),

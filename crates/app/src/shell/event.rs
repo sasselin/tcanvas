@@ -380,8 +380,8 @@ pub enum Event {
     ShowReleaseNotes,
     /// Opens the "Keyboard shortcuts" window.
     ShowShortcuts,
-    /// Opens the "Settings" window.
-    OpenSettings,
+    /// Opens the "Settings" window on a section.
+    OpenSettings(crate::features::settings::Section),
     /// The app's settings changed (by settings).
     SetSettings(crate::features::settings::Settings),
     // --- Arranging the tiles ---
