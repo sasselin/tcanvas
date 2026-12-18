@@ -1,5 +1,8 @@
 //! Headless UI test with `TCANVAS_LANG` set. Its own test binary with a single test: the variable is
 //! set for this process only, before anything reads it, and no other test sees it.
+//!
+//! Do not add a test to this file: `set_var` is only sound while no other thread runs, and libtest
+//! would run a second test on another thread meanwhile.
 
 use egui::Vec2;
 use egui_kittest::Harness;
@@ -37,6 +40,7 @@ fn the_forced_language_wins_over_the_saved_one_and_locks_the_list() {
     let dir = std::env::temp_dir().join(format!("tcanvas-ui-forced-language-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
+    let _cleanup = RemoveDir(dir.clone());
     std::fs::write(dir.join("layout.json"), r#"{"version":3,"cards":[],"projects":[],"wires":[],"settings":{"language":"en"}}"#).unwrap();
     let mut h = harness_in(&dir, Lang::En);
     steps(&mut h, 2);
@@ -47,13 +51,33 @@ fn the_forced_language_wins_over_the_saved_one_and_locks_the_list() {
     let list = h.get_all_by_role(Role::ComboBox).find(|n| n.value().as_deref() == Some("Français")).expect("the list shows the forced language");
     assert!(list.accesskit_node().is_disabled(), "it cannot be changed");
     h.get_by_label("Imposée par la variable d'environnement TCANVAS_LANG.");
+    // Saved again, the file keeps the choice for when the variable is gone.
+    h.state_mut().save_now();
+    assert_eq!(saved_language(&dir), Language::En);
     // A choice made anyway (another window, a hand edit) is saved, but the variable still wins.
     let settings = h.state().world.settings;
     h.state_mut().dispatch(vec![Event::SetSettings(Settings { language: Language::System, ..settings })]);
     steps(&mut h, 3);
     assert_eq!((i18n::lang(), h.state().world.settings.language), (Lang::Fr, Language::System));
+    h.state_mut().save_now();
+    assert_eq!(saved_language(&dir), Language::System);
     h.state_mut().dispatch(vec![Event::OpenSettings(Section::Layout)]);
     steps(&mut h, 3);
     assert_eq!(h.get_all_by_label("Disposition").count(), 2);
-    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The language the app will read back from the saved file (settings all at their defaults are
+/// left out of it: the system's).
+fn saved_language(dir: &std::path::Path) -> Language {
+    let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("layout.json")).unwrap()).unwrap();
+    Settings::from_value(&saved["settings"]).language
+}
+
+/// Removes the test's folder, even when the test fails.
+struct RemoveDir(std::path::PathBuf);
+
+impl Drop for RemoveDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }

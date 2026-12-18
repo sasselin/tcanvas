@@ -871,6 +871,8 @@ pub struct Texts {
     // Layout saving.
     pub layout_read_failed: fn(&str, &str) -> String,
     pub layout_corrupt: fn(&str, &str) -> String,
+    /// An unreadable layout that could not be set aside: why it is unreadable, why it stays.
+    pub layout_corrupt_kept: fn(&str, &str) -> String,
     pub layout_save_failed: fn(&str) -> String,
 
     // Folder picker.
@@ -1955,6 +1957,7 @@ pub const EN: Texts = Texts {
 
     layout_read_failed: |p, e| format!("cannot read {p}: {e}"),
     layout_corrupt: |e, p| format!("unreadable layout ({e}), set aside in {p}"),
+    layout_corrupt_kept: |e, why| format!("unreadable layout ({e}); it could not be set aside ({why}), so nothing is saved over it until the next start"),
     layout_save_failed: |e| format!("cannot save: {e}"),
 
     home_folder: "Home folder",
@@ -3001,6 +3004,7 @@ pub const FR: Texts = Texts {
 
     layout_read_failed: |p, e| format!("lecture de {p} impossible : {e}"),
     layout_corrupt: |e, p| format!("layout illisible ({e}), mis de côté dans {p}"),
+    layout_corrupt_kept: |e, why| format!("layout illisible ({e}) ; impossible de le mettre de côté ({why}), donc rien n'est enregistré par-dessus avant le prochain démarrage"),
     layout_save_failed: |e| format!("sauvegarde impossible : {e}"),
 
     home_folder: "Dossier personnel",
