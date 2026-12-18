@@ -24,7 +24,7 @@ also keeps the **worktrees** your agents work in, a **task list** they can read 
   (set `TCANVAS_LANG=en` or `TCANVAS_LANG=fr` to override; any language other than French
   falls back to English).
 
-![Demo: from a project to a linked one, Claude Code writes files, the Changes panel follows each diff live, then the card pulses when Claude asks before running the tests](docs/screenshots/demo.gif)
+![Demo: Claude Code at work alone in its project, two new terminals split its tile, Claude asks before running the tests, then its terminal goes full screen with larger text and back to the tiles](docs/screenshots/demo.gif)
 
 ## Features
 
@@ -72,14 +72,22 @@ also keeps the **worktrees** your agents work in, a **task list** they can read 
   from its row.
 - **Review and merge**: review a whole branch against its base, then merge it from the app,
   prepared aside and applied by a fast-forward. Nothing is ever pushed.
-- **Persistent layout**: cards, projects, links, the open project and the view are saved.
+- **Persistent layout**: terminals, projects, links, the open project and every project's tiles are saved.
 - **Updates from the app**: a new release shows a toast and an **Update** button with its
   release notes; one click downloads it, checks it against `SHA256SUMS`, swaps the binaries and
   restarts (terminals keep running). After an update, "What's new" lists the changes. Click the
   version at the bottom of the rail to read them again (development builds show the commits
   since the last release, e.g. `0.1.1+3-gd44468c`). `TCANVAS_NO_UPDATE_CHECK=1` turns the check off.
 
-![A project's space: the rail with every project, Claude Code asking before running the tests, and its header with the branch, the folder and the linked projects](docs/screenshots/project.png)
+![A project's space: the rail with every project, Claude Code asking before running the tests in a large tile next to two stacked ones, and its header with the branch, the folder and the linked projects](docs/screenshots/project.png)
+
+![Seven terminals in a grid of six tiles: two of them are tabs of one tile](docs/screenshots/six.png)
+
+![Claude Code in full screen, its text larger to keep about as many columns as in its tile; the header offers the way back to the layout](docs/screenshots/zoom.png)
+
+![The Layout menu of the header: main + stack, columns, rows, grid, main on top, even all sizes, and the layout settings](docs/screenshots/menu.png)
+
+![The Settings window: where a new terminal goes, the room the split terminal keeps, larger text in full screen, the smallest tile](docs/screenshots/settings.png)
 
 ![Linking a folder to a new project: the WSL folder browser, git repositories marked](docs/screenshots/folder.png)
 

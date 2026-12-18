@@ -989,7 +989,21 @@ impl TerminalCards {
             let a11y = (t().task_chip_a11y)(&task.reference, &task.title);
             r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &a11y));
         }
-        if let Some(cwd) = cwd.filter(|_| layout.cwd) {
+        if let Some(cwd) = cwd.filter(|_| layout.cwd)
+            && let Some(width) = cwd_room(label_rect.max.x, right, cwd.size().x)
+        {
+            // Elided (whole on hover) rather than over the title, the status or the tabs.
+            let cwd = if width < cwd.size().x {
+                let text = cwd.text().to_string();
+                let mut job = egui::text::LayoutJob::single_section(text.clone(), egui::TextFormat::simple(FontId::proportional(11.0), theme::TEXT_DIM));
+                job.wrap = egui::text::TextWrapping::truncate_at_width(width);
+                let galley = title_painter.layout_job(job);
+                let rect = Rect::from_min_size(pos2(right - galley.size().x, dot.y - galley.size().y / 2.0), galley.size());
+                ui.interact(rect, eid.with("cwd"), Sense::hover()).on_hover_text(text);
+                galley
+            } else {
+                cwd
+            };
             title_painter.galley(pos2(right - cwd.size().x, dot.y - cwd.size().y / 2.0), cwd, theme::TEXT_DIM);
         }
         if let Some((galley, label, w)) = badge
@@ -1692,6 +1706,17 @@ fn extras_layout(title_end: f32, right: f32, cwd_width: Option<f32>, badge_width
     HeaderLayout { cwd: false, badge: None, task: None, prompt: Some(span) }
 }
 
+/// Narrowest the folder is elided to in the title bar: below, it is not shown.
+const CWD_MIN: f32 = 48.0;
+
+/// How wide the folder (`width` wide) may be drawn, right-aligned against `right`, so that it does
+/// not run over what ends at `title_end` (the title, its status, the tabs): whole, elided down to
+/// `CWD_MIN`, or not at all.
+fn cwd_room(title_end: f32, right: f32, width: f32) -> Option<f32> {
+    let room = right - title_end - 14.0;
+    (room >= CWD_MIN.min(width)).then_some(width.min(room))
+}
+
 /// Around the text of the text size chip.
 const SIZE_CHIP_PAD: f32 = 6.0;
 /// A touchpad's Ctrl+scroll worth one text size step.
@@ -2271,6 +2296,11 @@ mod tests {
         // The folder never runs over the chip (it does over a plain title).
         assert_eq!(l(300.0, Some(80.0), None, false), HeaderLayout { cwd: false, badge: None, task: Some((114.0, 264.0)), prompt: None });
         assert!(header_layout(100.0, 300.0, Some(80.0), None, None, false).cwd);
+        // Drawn whole when it fits, elided down to its least width, else not at all.
+        assert_eq!(cwd_room(100.0, 300.0, 80.0), Some(80.0));
+        assert_eq!(cwd_room(100.0, 200.0, 180.0), Some(86.0));
+        assert_eq!(cwd_room(100.0, 150.0, 180.0), None);
+        assert_eq!(cwd_room(100.0, 150.0, 30.0), Some(30.0));
         // The prompt shrinks to its hover target before the chip shrinks.
         assert_eq!(l(300.0, None, None, true), HeaderLayout { cwd: false, badge: None, task: Some((114.0, 264.0)), prompt: Some((278.0, 300.0)) });
         assert_eq!(l(250.0, None, None, true), HeaderLayout { cwd: false, badge: None, task: Some((114.0, 220.0)), prompt: Some((234.0, 250.0)) });
