@@ -1881,6 +1881,7 @@ mod tests {
             agent_prompt_head: None,
             agent_turn_head: None,
             waiting_for: None,
+            background: false,
             message_to: None,
         }
     }
@@ -2239,6 +2240,7 @@ mod tests {
             agent_prompt_head: None,
             agent_turn_head: None,
             waiting_for: None,
+            background: false,
             message_to: None,
         });
         assert!(close_message(&card).1.starts_with("« cargo run » est en cours"));
@@ -2266,6 +2268,7 @@ mod tests {
             agent_prompt_head: None,
             agent_turn_head: None,
             waiting_for: None,
+            background: false,
             message_to: None,
         };
         card.info = Some(info(Some("  ajoute le total TTC ")));

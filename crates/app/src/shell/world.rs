@@ -760,6 +760,7 @@ mod tests {
             agent_prompt_head: None,
             agent_turn_head: None,
             waiting_for: None,
+            background: false,
             message_to: None,
         });
         assert_eq!(c.title(), "python3 -m http.server");

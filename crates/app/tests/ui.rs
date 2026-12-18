@@ -193,6 +193,7 @@ fn card_with_prompt(h: &mut Harness<'_, App>, prompt: &str) -> String {
         agent_prompt_head: None,
         agent_turn_head: None,
         waiting_for: None,
+        background: false,
         message_to: None,
     };
     h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Session(info))]);
@@ -239,6 +240,7 @@ fn the_header_shows_the_last_prompt_elided_with_the_full_text_on_hover() {
         agent_prompt_head: None,
         agent_turn_head: None,
         waiting_for: None,
+        background: false,
         message_to: None,
     };
     h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Session(info))]);
@@ -357,6 +359,7 @@ fn agent_status_changes_raise_a_clickable_toast() {
         agent_prompt_head: None,
         agent_turn_head: None,
         waiting_for: None,
+        background: false,
         message_to: None,
     };
     h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Session(info(TermStatus::Running)))]);
@@ -443,6 +446,7 @@ fn unknown_canvas_sessions_are_adopted() {
         agent_prompt_head: None,
         agent_turn_head: None,
         waiting_for: None,
+        background: false,
         message_to: None,
     };
     h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Session(info))]);
@@ -1231,6 +1235,7 @@ fn set_status(h: &mut Harness<'_, App>, id: &str, status: TermStatus) {
         agent_prompt_head: None,
         agent_turn_head: None,
         waiting_for: None,
+        background: false,
         message_to: None,
     };
     h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Session(info))]);
@@ -3011,6 +3016,7 @@ fn group_with_messages(h: &mut Harness<'_, App>, messages: &[(&str, &str, bool)]
             agent_prompt_head: None,
             agent_turn_head: None,
             waiting_for: None,
+            background: false,
             message_to: None,
         })),
     ]);
@@ -4515,6 +4521,7 @@ fn orphan(session: &str) -> Event {
         agent_prompt_head: None,
         agent_turn_head: None,
         waiting_for: None,
+        background: false,
         message_to: None,
     }))
 }
@@ -5683,6 +5690,7 @@ fn session_info(session: &str, status: TermStatus, prompts: u64, turns: u64) -> 
         agent_prompt_head: (prompts > 0).then(|| "a".repeat(40)),
         agent_turn_head: (turns > 0).then(|| "b".repeat(40)),
         waiting_for: None,
+        background: false,
         message_to: None,
     }))
 }
@@ -7234,6 +7242,7 @@ fn the_merge_button_says_why_it_cannot_merge() {
         agent_prompt_head: None,
         agent_turn_head: None,
         waiting_for: None,
+        background: false,
         message_to: None,
     };
     h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Session(info.clone()))]);
