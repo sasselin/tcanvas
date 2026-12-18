@@ -197,8 +197,10 @@ cargo build --release --target x86_64-pc-windows-gnu -p tcanvas   # Windows cros
 
 - Windows builds need `rustup target add x86_64-pc-windows-gnu x86_64-unknown-linux-musl` and
   `mingw-w64`; `test-windows.sh` extra args go to `cargo test`.
-- The Windows e2e test can occasionally exceed its timeout: rerun it before concluding it
-  fails.
+- An end to end test that times out is a bug to find, not a test to rerun: keep its output (the
+  screens it prints) and look for what differs between runs. Terminals in tests never run the
+  user's real rc files (scratch home through `TCANVAS_TEST_HOME`): a shell's startup can ask
+  something and take the keys a test types (oh-my-zsh's update prompt did, in `e2e_tmux`).
 - Formatting: `rustfmt.toml` keeps the long-line style (`max_width = 200`); run `cargo fmt`
   before committing, CI fails on `cargo fmt --check`.
 
