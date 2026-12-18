@@ -27,7 +27,7 @@ use crate::shell::i18n::t;
 use crate::shell::icons::{self, Icon};
 use crate::shell::theme;
 use crate::shell::widgets::{confirm, icon_button, text_prompt};
-use crate::shell::world::{Card, CardId, CardWorktree, World};
+use crate::shell::world::{Card, CardId, CardWorktree, ProjectId, World};
 pub use clipboard::{ClipboardSource, Fixed as FixedClipboard, FixedImage as FixedImageClipboard};
 use input::{ClipAction, MouseButton};
 use pty::{GridSize, TermRuntime};
@@ -512,6 +512,11 @@ impl TerminalCards {
         self.arrange.pending.is_some()
     }
 
+    /// Where the dragged terminal would land, as shown last frame (tests).
+    pub fn drop_preview(&self) -> Option<Rect> {
+        self.arrange.preview
+    }
+
     /// A terminal is being dragged to another tile.
     pub fn dragging_tile(&self) -> Option<&str> {
         self.arrange.drag.as_ref().map(|d| d.card.as_str())
@@ -822,11 +827,6 @@ impl TerminalCards {
         // Dragged, the title bar moves the terminal to another tile (`arrange`); a double click is
         // left free.
         let title_r = ui.interact(title_rect, eid.with("title"), Sense::click_and_drag());
-        if title_r.drag_started()
-            && let Some(project) = world.cards[i].project.clone()
-        {
-            self.arrange.drag = Some(arrange::TileDrag { card: id.clone(), project });
-        }
         // Close button, above the title bar (registered after: it wins the click).
         let close_rect = Rect::from_min_size(pos2(title_rect.max.x - title_rect.height(), title_rect.min.y), Vec2::splat(title_rect.height()));
         let close_r = ui.interact(close_rect, eid.with("close"), Sense::click()).on_hover_text(t().close_terminal_hint);
@@ -874,10 +874,17 @@ impl TerminalCards {
         let right = close_rect.min.x - 6.0;
         // The tabs of the tile, left to right, before anything else on the bar.
         let strip = tabs::tabs_ui(ui, world, &id, tabs, title_rect, right, events);
-        if let Some(card) = strip.drag
+        // A drag with the main button moves a terminal: its title bar's (not one pressed on the
+        // cross or on "+N") or a tab's. Never while a new terminal waits for its place.
+        let origin = ui.input(|i| i.pointer.press_origin());
+        let on_button = origin.is_some_and(|o| close_rect.contains(o) || strip.more.is_some_and(|m| m.contains(o)));
+        let dragged = strip.drag.or_else(|| (title_r.drag_started_by(PointerButton::Primary) && !on_button).then(|| id.clone()));
+        if let Some(card) = dragged
+            && self.arrange.pending.is_none()
             && let Some(project) = world.cards[i].project.clone()
         {
-            self.arrange.drag = Some(arrange::TileDrag { card, project });
+            let origin = origin.unwrap_or(title_rect.center());
+            self.arrange.drag = Some(arrange::TileDrag { card, project, origin });
         }
         let label_rect = Rect::from_min_max(pos2(title_rect.min.x, dot.y), pos2(strip.end, dot.y));
         let card = &world.cards[i];
@@ -1162,20 +1169,54 @@ impl TerminalCards {
         }
     }
 
+    /// The project a new terminal asked for in `project` is born in: that one, else the open space,
+    /// else the first one (none: a new one is made).
+    fn project_for(world: &World, project: Option<&str>) -> Option<ProjectId> {
+        project.and_then(|p| world.project(p)).or_else(|| world.open_group()).or(world.projects.first()).map(|p| p.id.clone())
+    }
+
+    /// Whether a new terminal in `project` waits for the user to choose its place: only when asked
+    /// to, in the open project and next to tiles, and while no other one waits (a second one is
+    /// placed by the setting: the first is never dropped).
+    fn asks(&self, world: &World, project: &str, place: Place) -> bool {
+        place == Place::Ask && self.arrange.pending.is_none() && world.space.as_deref() == Some(project) && world.project(project).is_some_and(|p| !p.tiles.is_empty())
+    }
+
+    /// How a `NewCard` is placed: it asks with "Choose each time" only when made by hand for the open
+    /// project, the folder left to the project; a terminal opening by itself in a folder (a
+    /// worktree's, a recipe's, a merge's) or in another project is placed by the setting.
+    fn place_of_new_card(world: &World, project: Option<&str>, cwd: Option<&String>) -> Place {
+        let open = Self::project_for(world, project).is_some_and(|p| world.space.as_deref() == Some(p.as_str()));
+        if world.settings.placement == Placement::Ask && cwd.is_none() && open { Place::Ask } else { Place::Setting }
+    }
+
+    /// Whether `ev` creates a terminal by hand right away (not one that waits for its place): the
+    /// app gives it the keyboard, even from a reply (`App::frame`).
+    pub fn creates_by_hand(&self, world: &World, ev: &Event) -> bool {
+        let creates = |project: Option<&str>, place: Place| Self::project_for(world, project).is_none_or(|p| !self.asks(world, &p, place));
+        match ev {
+            Event::NewCard { project, cwd, .. } => creates(project.as_deref(), Self::place_of_new_card(world, project.as_deref(), cwd.as_ref())),
+            Event::NewCardAt(place) => creates(None, *place),
+            Event::NewCardSpot(Some(_)) => self.arrange.pending.is_some(),
+            _ => false,
+        }
+    }
+
     /// A new terminal (`id`: chosen by the caller, else a new one), in `project` (else the open
     /// space), in `cwd` (else the group's folder), running `start` once. Its tile is placed as
-    /// `place` says: by the placement setting (`World::add_card`), at a spot, or, for `Place::Ask` in
-    /// a project that has tiles, once the user chose one (`Event::NewCardSpot`).
+    /// `place` says: by the placement setting (`World::add_card`), at a spot, or, for `Place::Ask`
+    /// (`asks`), once the user chose one (`Event::NewCardSpot`).
     #[allow(clippy::too_many_arguments)]
     fn new_card(&mut self, world: &mut World, id: Option<CardId>, project: Option<&str>, cwd: Option<String>, start: Option<Start>, place: Place, out: &mut Vec<Event>) {
         // With no project given, the terminal is born in the open space; without any project, in
         // a new one.
-        let known = project.and_then(|p| world.project(p)).or_else(|| world.open_group()).or(world.projects.first()).map(|p| p.id.clone());
-        let project = known.unwrap_or_else(|| world.new_project((t().default_project_name)(1)));
+        let project = Self::project_for(world, project).unwrap_or_else(|| world.new_project((t().default_project_name)(1)));
         let p = world.project(&project).expect("known or just created");
         let cwd = cwd.or_else(|| p.cwd.clone());
-        if place == Place::Ask && !p.tiles.is_empty() {
-            let target = world.focused_in(&project).or_else(|| p.tiles.cards().pop());
+        if self.asks(world, &project, place) {
+            // The zones cover the tile in view: the full screen one, else the focused one.
+            let full = p.tiles.full_screen.clone().filter(|f| p.tiles.contains(f));
+            let target = full.or_else(|| world.focused_in(&project)).or_else(|| p.tiles.cards().pop());
             self.arrange.pending = Some(arrange::Pending { project, cwd, start, target });
             return;
         }
@@ -1214,7 +1255,7 @@ impl TerminalCards {
         match ev {
             Event::NewCard { project, command, setup, cwd } => {
                 let start = Start::new(setup.as_deref(), command.as_deref());
-                let place = if world.settings.placement == Placement::Ask { Place::Ask } else { Place::Setting };
+                let place = Self::place_of_new_card(world, project.as_deref(), cwd.as_ref());
                 self.new_card(world, None, project.as_deref(), cwd.clone(), start, place, out);
             }
             Event::NewCardAt(place) => self.new_card(world, None, None, None, None, *place, out),
@@ -1223,7 +1264,9 @@ impl TerminalCards {
                 if let Some(spot) = spot
                     && world.project(&pending.project).is_some()
                 {
-                    let target = pending.target.filter(|t| world.card(t).is_some());
+                    // The zones covered the terminal in view: the full screen one, if any.
+                    let full = world.project(&pending.project).and_then(|p| p.tiles.full_screen.clone());
+                    let target = full.or(pending.target).filter(|t| world.card(t).is_some());
                     self.create_card(world, None, pending.project, pending.cwd, pending.start, Some((*spot, target)), out);
                 }
             }

@@ -141,6 +141,8 @@ pub struct TabsOut {
     pub end: f32,
     /// A tab dragged: its terminal moves.
     pub drag: Option<CardId>,
+    /// Where "+N" is, when shown.
+    pub more: Option<Rect>,
 }
 
 fn name_font() -> FontId {
@@ -174,7 +176,7 @@ pub fn tabs_ui(ui: &mut Ui, world: &World, id: &str, tabs: &[CardId], title: Rec
     let start = title.min.x + LEFT;
     let s = strip(right - start, active, &wants);
     let y = title.center().y;
-    let mut out = TabsOut { end: start + s.end, drag: None };
+    let mut out = TabsOut { end: start + s.end, drag: None, more: None };
     let several = cards.len() > 1;
     let eid = Id::unique(("card", id));
     for (i, (card, fit)) in cards.iter().zip(&s.tabs).enumerate() {
@@ -206,7 +208,7 @@ pub fn tabs_ui(ui: &mut Ui, world: &World, id: &str, tabs: &[CardId], title: Rec
                 if resp.clicked() {
                     events.push(Event::GoToCard(card.id.clone()));
                 }
-                if resp.drag_started() {
+                if resp.drag_started_by(egui::PointerButton::Primary) {
                     out.drag = Some(card.id.clone());
                 }
             }
@@ -215,8 +217,9 @@ pub fn tabs_ui(ui: &mut Ui, world: &World, id: &str, tabs: &[CardId], title: Rec
     if let Some(at) = s.more {
         let rect = Rect::from_min_size(pos2(start + at, y - 10.0), vec2(MORE_W, 20.0)).intersect(title.with_max_x(right));
         let hidden: Vec<usize> = (0..cards.len()).filter(|i| s.tabs[*i].is_none()).collect();
+        out.more = Some(rect);
         let resp = ui.interact(rect, eid.with("more-tabs"), Sense::click());
-        let a11y = (t().more_tabs_a11y)(&names[active], hidden.len());
+        let a11y = cards.get(active).map(|c| (t().more_tabs_a11y)(&world.told_apart(c), hidden.len())).unwrap_or_default();
         let resp = widgets::named(resp, &a11y);
         let fill = if resp.hovered() { theme::SURFACE_HI } else { theme::BG };
         painter.rect_filled(rect, CornerRadius::same(theme::RADIUS), fill);

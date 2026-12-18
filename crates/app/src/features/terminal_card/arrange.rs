@@ -3,7 +3,7 @@
 //! release outside every other tile, cancels); with "Choose each time", a new terminal waits while
 //! zones over the active tile offer its place (Escape or "Cancel": not created).
 
-use egui::{Align2, CornerRadius, CursorIcon, FontId, Id, Key, Rect, Sense, Stroke, StrokeKind, Ui, vec2};
+use egui::{Align2, CornerRadius, CursorIcon, FontId, Id, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, vec2};
 
 use super::pty::Start;
 use crate::features::tiles::{self, Spot, ask, drop};
@@ -19,6 +19,8 @@ use crate::shell::world::{CardId, ProjectId, World};
 pub struct TileDrag {
     pub card: CardId,
     pub project: ProjectId,
+    /// Where the pointer was pressed.
+    pub origin: Pos2,
 }
 
 /// A new terminal waiting for the user to say where it goes.
@@ -34,6 +36,8 @@ pub struct Pending {
 pub struct Arrange {
     pub drag: Option<TileDrag>,
     pub pending: Option<Pending>,
+    /// Where the dragged terminal would land, as last shown.
+    pub preview: Option<Rect>,
 }
 
 impl Arrange {
@@ -49,6 +53,7 @@ impl Arrange {
     }
 
     fn drag_ui(&mut self, ui: &mut Ui, world: &World, events: &mut Vec<Event>) {
+        self.preview = None;
         let Some(drag) = self.drag.clone() else { return };
         let tiles = world.project(&drag.project).map(|p| p.tiles.clone());
         let (escape, down, pointer) = ui.input(|i| (i.key_pressed(Key::Escape), i.pointer.primary_down(), i.pointer.latest_pos()));
@@ -58,7 +63,7 @@ impl Arrange {
             return;
         };
         let screens = tiles::screens(&tiles, world.tiles_room());
-        let target = drop::drop_at(&screens, &drag.card, p);
+        let target = drop::drop_at(&screens, &drag.card, p, drag.origin);
         if !down {
             self.drag = None;
             if let Some(d) = target {
@@ -70,7 +75,8 @@ impl Arrange {
         let painter = ui.painter();
         let name = world.card(&drag.card).map(|c| world.told_apart(c)).unwrap_or_default();
         if let Some(d) = &target {
-            let area = drop::preview(d.tile, d.zone);
+            let area = drop::landing(&tiles, &drag.card, d, world.tiles_room());
+            self.preview = Some(area);
             let radius = CornerRadius::same(theme::RADIUS_CARD);
             painter.rect_filled(area, radius, theme::FOCUS.gamma_multiply(0.18));
             painter.rect_stroke(area, radius, Stroke::new(2.0, theme::FOCUS), StrokeKind::Inside);
@@ -95,7 +101,9 @@ impl Arrange {
             events.push(Event::NewCardSpot(None));
             return;
         };
-        let target = pending.target.clone().filter(|id| tiles.contains(id)).or_else(|| tiles.cards().pop());
+        // Full screen, the zones cover the terminal in view.
+        let full = tiles.full_screen.clone().filter(|id| tiles.contains(id));
+        let target = full.or_else(|| pending.target.clone().filter(|id| tiles.contains(id))).or_else(|| tiles.cards().pop());
         let Some(tile) = target.as_deref().and_then(|id| tiles::tile_rect(tiles, id, world.tiles_room())) else {
             // No tile left: the terminal fills the room.
             events.push(Event::NewCardSpot(Some(Spot::Tab)));
@@ -105,8 +113,8 @@ impl Arrange {
             events.push(Event::NewCardSpot(None));
             return;
         }
-        // The tile is covered: a click there goes to the zones, not to the terminal.
-        ui.interact(tile, Id::unique("ask-zones"), Sense::click());
+        // The tile is covered: a click or a drag there goes to the zones, not to the terminal.
+        ui.interact(tile, Id::unique("ask-zones"), Sense::click_and_drag());
         let painter = ui.painter();
         let radius = CornerRadius::same(theme::RADIUS_CARD);
         painter.rect_filled(tile, radius, theme::BG.gamma_multiply(0.75));
@@ -125,7 +133,7 @@ impl Arrange {
             if c == ask::Choice::Cancel { vec2(w + 16.0, 24.0) } else { vec2(w + 36.0, 40.0) }
         };
         for (choice, rect) in ask::buttons(tile, size) {
-            let resp = ui.interact(rect, Id::unique(("ask-zone", format!("{choice:?}"))), Sense::click());
+            let resp = ui.interact(rect, Id::unique(("ask-zone", format!("{choice:?}"))), Sense::click_and_drag());
             let name = if choice == ask::Choice::Cancel { t().ask_cancel_a11y } else { text(choice) };
             let resp = widgets::named(resp, name);
             let hot = resp.hovered();

@@ -4,12 +4,15 @@
 
 use egui::{Pos2, Rect};
 
-use super::{Arrange, OnScreen, Side};
+use super::{Arrange, OnScreen, Side, Tiles};
+use crate::features::terminal_card::TITLE_H;
 use crate::shell::world::CardId;
 
 /// Half the side of the middle zone, as a share of the tile (the middle fifth around the center,
 /// each way, is 0.2).
 const CENTER: f32 = 0.2;
+/// How far the pointer must go from where it was pressed before a tab can leave its own tile.
+pub const LEAVE: f32 = 24.0;
 
 /// Where in a tile the pointer is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,16 +63,32 @@ impl Drop {
     }
 }
 
-/// Where `moving` would go if dropped at `p`. Nothing outside every tile (between them too), nor on
-/// its own tile; a tab dropped on its own tile's edge leaves it for that side, never in the middle.
-pub fn drop_at(screens: &[OnScreen], moving: &str, p: Pos2) -> Option<Drop> {
+/// Where `moving` would go if dropped at `p`, the drag pressed at `origin`. Nothing outside every
+/// tile (between them too), nor on its own tile; a tab dropped on its own tile's edge leaves it for
+/// that side, never in the middle, and only once the pointer left the title bar and went `LEAVE`
+/// points from where it was pressed (a slow or shaky click on a tab moves nothing).
+pub fn drop_at(screens: &[OnScreen], moving: &str, p: Pos2, origin: Pos2) -> Option<Drop> {
     let tile = screens.iter().find(|s| s.rect.contains(p))?;
     let zone = zone_at(tile.rect, p);
     let own = tile.tabs.iter().any(|t| t == moving);
-    if tile.card == moving || (own && zone == Zone::Center) {
+    let still = p.y < tile.rect.min.y + TITLE_H || p.distance(origin) < LEAVE;
+    if tile.card == moving || (own && (zone == Zone::Center || still)) {
         return None;
     }
     Some(Drop { target: tile.card.clone(), zone, tile: tile.rect })
+}
+
+/// Where `moving` lands if dropped as `d` says: the tile it gets once the tiles changed (a dock
+/// takes it out of its own tile first, which gives its room to the others), the target's for a
+/// swap.
+pub fn landing(tiles: &Tiles, moving: &str, d: &Drop, room: Rect) -> Rect {
+    let mut after = tiles.clone();
+    if super::arrange(&mut after, &d.change(moving))
+        && let Some(rect) = super::tile_rect(&after, moving, room)
+    {
+        return rect;
+    }
+    preview(d.tile, d.zone)
 }
 
 #[cfg(test)]
@@ -102,7 +121,7 @@ mod tests {
         let a = OnScreen { card: "a".into(), rect: rect(), tabs: vec!["a".into(), "t".into()] };
         let b = OnScreen { card: "b".into(), rect: rect().translate(vec2(420.0, 0.0)), tabs: vec!["b".into()] };
         let screens = [a, b];
-        let at = |id: &str, p: Pos2| drop_at(&screens, id, p);
+        let at = |id: &str, p: Pos2| drop_at(&screens, id, p, pos2(150.0, 110.0));
         assert_eq!(at("b", pos2(110.0, 200.0)), Some(Drop { target: "a".into(), zone: Zone::Edge(Side::Left), tile: rect() }));
         assert_eq!(at("b", pos2(300.0, 200.0)).map(|d| d.change("b")), Some(Arrange::Swap("b".into(), "a".into())));
         assert_eq!(at("b", pos2(110.0, 200.0)).map(|d| d.change("b")), Some(Arrange::Dock { moving: "b".into(), target: "a".into(), side: Side::Left }));
@@ -111,5 +130,24 @@ mod tests {
         assert_eq!(at("a", pos2(110.0, 200.0)), None, "on itself, whatever its tabs");
         assert_eq!(at("t", pos2(300.0, 200.0)), None, "a tab in the middle of its own tile");
         assert_eq!(at("t", pos2(110.0, 200.0)).map(|d| d.zone), Some(Zone::Edge(Side::Left)), "a tab to the edge of its own tile: out of it");
+        let from = |p: Pos2, origin: Pos2| drop_at(&screens, "t", p, origin);
+        assert_eq!(from(pos2(110.0, 110.0), pos2(300.0, 110.0)), None, "a tab released in its own title bar");
+        assert_eq!(from(pos2(110.0, 150.0), pos2(120.0, 140.0)), None, "a tab hardly moved");
+        assert!(from(pos2(110.0, 150.0), pos2(150.0, 110.0)).is_some());
+    }
+
+    #[test]
+    fn a_dock_shows_where_the_terminal_lands_once_out_of_its_tile() {
+        use super::super::{Dir, Node, screens};
+        let room = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 600.0));
+        let t = Tiles { root: Some(Node::split(Dir::Row, 0.5, Node::leaf("a"), Node::leaf("b"))), ..Default::default() };
+        let on = screens(&t, room);
+        let a = on[0].rect;
+        let d = drop_at(&on, "b", pos2(a.center().x, a.max.y - 10.0), pos2(900.0, 10.0)).expect("a's bottom");
+        assert_eq!(d.zone, Zone::Edge(Side::Bottom));
+        let lands = landing(&t, "b", &d, room);
+        assert!(lands.width() > 900.0 && lands.min.y > 250.0 && lands.min.y < 350.0, "the bottom half of the room, not a quarter: {lands:?}");
+        let swap = drop_at(&on, "b", a.center(), pos2(900.0, 10.0)).unwrap();
+        assert_eq!(landing(&t, "b", &swap, room), a);
     }
 }

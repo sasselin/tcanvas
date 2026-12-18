@@ -325,7 +325,12 @@ cargo build --release --target x86_64-pc-windows-gnu -p tcanvas   # Windows cros
   (`Event::ArrangeTiles`, applied by `tiles::handle`); Escape or a release outside the other tiles
   cancels, and a double click on a title bar is left free. With "Choose each time" (and "Choose
   where…"), `NewCard`/`NewCardAt` keep the terminal pending until a zone is picked
-  (`Event::NewCardSpot`); a task's terminal never asks. A tab added without going to it stays behind
+  (`Event::NewCardSpot`, which also closes an open reply). Only a terminal asked for by hand in the
+  open project asks (`TerminalCards::asks`): one with its own folder (a worktree's, a recipe's, a
+  merge's), in another project, or asked for while one already waits is placed by the setting
+  (Ask as Split), and a task's terminal never asks. A drag starts with the main button only, never
+  from the cross or "+N", nor while zones are shown; a tab leaves its own tile only once out of the
+  title bar and 24 points away (`drop::drop_at`); the preview is the tile it gets (`drop::landing`). A tab added without going to it stays behind
   the shown one (`Tiles::add_tab_with`). Tabs lay out left to right (`terminal_card/tabs.rs` `strip`:
   words, then names, then "+N"), never over the close button.
 - **The "Keyboard shortcuts" window (`shortcuts/keymap.rs`, `sections()`) and the README tables

@@ -9463,11 +9463,21 @@ fn a_title_bar_dragged_to_an_edge_docks_there_and_to_the_middle_swaps() {
     let (project, ids) = b2a_scene(&mut h, &["api", "web"]);
     let (a, b) = (ids[0].clone(), ids[1].clone());
     let ra = screen_of(&h, &a);
-    // Under the first one: a column, the dragged one below.
-    let from = b2a_title(&h, &b);
-    drag(&mut h, from, pos2(ra.center().x, ra.max.y - 30.0));
+    // Under the first one: a column, the dragged one below. The preview shows where it lands: the
+    // bottom half of the whole room once it left its own tile, not a quarter.
+    let (from, to) = (b2a_title(&h, &b), pos2(ra.center().x, ra.max.y - 30.0));
+    h.drag_at(from);
+    h.step();
+    for k in 1..=10 {
+        h.hover_at(from + (to - from) * (k as f32 / 10.0));
+        h.step();
+    }
+    let preview = h.state().cards.drop_preview().expect("a preview");
+    h.drop_at(to);
+    steps(&mut h, 2);
     assert_eq!(b2a_tiles(&h, &project).root, Some(Node::split(Dir::Column, 0.5, Node::leaf(a.clone()), Node::leaf(b.clone()))));
     let (ra, rb) = (screen_of(&h, &a), screen_of(&h, &b));
+    assert_eq!(preview, rb, "the preview was the tile it got");
     assert!(rb.min.y > ra.max.y && close_enough(ra.min.x, rb.min.x), "stacked: {ra:?} {rb:?}");
     assert!(h.state().cards.dragging_tile().is_none());
     // In the middle of the other one: they trade places.
@@ -9483,6 +9493,9 @@ fn a_title_bar_dragged_to_an_edge_docks_there_and_to_the_middle_swaps() {
     let gap = pos2(ra.center().x, (screen_of(&h, &b).max.y + screen_of(&h, &a).min.y) / 2.0);
     let from = b2a_title(&h, &b);
     drag(&mut h, from, gap);
+    // Pressed on the cross: nothing moves.
+    let (from, to) = (close_button(&h, &b), screen_of(&h, &a).center());
+    drag(&mut h, from, to);
     assert_eq!(b2a_tiles(&h, &project), before);
     // A click on the title bar still gives the keyboard.
     h.state_mut().dispatch(vec![Event::Unfocus]);
@@ -9632,6 +9645,105 @@ fn choose_each_time_creates_the_terminal_only_once_a_zone_is_picked() {
     h.get_by_label("En onglet ici").click();
     steps(&mut h, 3);
     assert_eq!(b2a_tiles(&h, &project).layout(h.state().room()).leaves.len(), 2, "a tab of the active one");
+}
+
+#[test]
+fn choose_each_time_asks_only_for_a_terminal_asked_for_by_hand_in_the_open_project() {
+    use tcanvas::features::settings::Placement;
+    let dir = temp_dir("b2a-ask-only-by-hand");
+    let mut h = harness(&dir);
+    let (project, ids) = b2a_scene(&mut h, &["api"]);
+    let other = add_project(&mut h, "blog", Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0)));
+    h.state_mut().dispatch(vec![Event::NewCard { project: Some(other.clone()), command: None, setup: None, cwd: None }]);
+    steps(&mut h, 2);
+    h.state_mut().dispatch(vec![Event::EnterSpace(project.clone())]);
+    steps(&mut h, 2);
+    h.state_mut().world.settings.placement = Placement::Ask;
+    // Another project's ("New terminal here" in the rail): created there at once.
+    h.state_mut().dispatch(vec![Event::NewCard { project: Some(other.clone()), command: None, setup: None, cwd: None }]);
+    steps(&mut h, 3);
+    assert!(!h.state().cards.asking_place());
+    assert_eq!(b2a_tiles(&h, &other).cards().len(), 2, "created in the other project");
+    h.state_mut().dispatch(vec![Event::EnterSpace(project.clone())]);
+    steps(&mut h, 2);
+    // One asked for by hand waits; a worktree's terminal opening meanwhile is created by the
+    // setting and the first one still waits.
+    h.get_by_label("Terminal").click();
+    steps(&mut h, 3);
+    assert!(h.state().cards.asking_place());
+    h.state_mut().dispatch(vec![Event::NewCard { project: Some(project.clone()), command: Some("claude".into()), setup: None, cwd: Some("/home/me/api-fix".into()) }]);
+    steps(&mut h, 3);
+    assert_eq!(b2a_tiles(&h, &project).cards().len(), 2, "the worktree's terminal is there");
+    assert!(h.state().cards.asking_place(), "the first one still waits");
+    // A second one by hand meanwhile does not replace it either.
+    h.state_mut().dispatch(vec![Event::NewCardAt(tcanvas::features::tiles::Place::Ask)]);
+    steps(&mut h, 3);
+    assert_eq!(b2a_tiles(&h, &project).cards().len(), 3);
+    h.get_by_label("À gauche").click();
+    steps(&mut h, 3);
+    assert!(!h.state().cards.asking_place());
+    assert_eq!(b2a_tiles(&h, &project).cards().len(), 4, "the waiting one created at last");
+    let _ = ids;
+}
+
+#[test]
+fn a_drag_on_the_ask_zones_moves_no_tile_and_full_screen_they_cover_the_terminal_in_view() {
+    use tcanvas::features::settings::Placement;
+    let dir = temp_dir("b2a-ask-drag");
+    let mut h = harness(&dir);
+    let (project, ids) = b2a_scene(&mut h, &["api", "web"]);
+    let (a, b) = (ids[0].clone(), ids[1].clone());
+    h.state_mut().world.settings.placement = Placement::Ask;
+    h.state_mut().dispatch(vec![Event::FocusCard(a.clone())]);
+    steps(&mut h, 2);
+    h.get_by_label("Terminal").click();
+    steps(&mut h, 3);
+    let before = b2a_tiles(&h, &project);
+    let (from, to) = (b2a_title(&h, &a), screen_of(&h, &b).center());
+    drag(&mut h, from, to);
+    assert!(h.state().cards.dragging_tile().is_none() && h.state().cards.drop_preview().is_none());
+    assert_eq!(b2a_tiles(&h, &project), before, "no tile moved under the zones");
+    h.get_by_label("Annuler le nouveau terminal").click();
+    steps(&mut h, 3);
+    // Full screen on the second one: the zones cover it, and the new one goes next to it.
+    h.state_mut().world.tiles_mut(&project).unwrap().full_screen = Some(b.clone());
+    h.state_mut().dispatch(vec![Event::FocusCard(a.clone())]);
+    steps(&mut h, 2);
+    h.get_by_label("Terminal").click();
+    steps(&mut h, 3);
+    let zone = widget_rect(&h, "En onglet ici");
+    assert!(h.state().room().shrink(10.0).contains(zone.center()) && (zone.center().x - h.state().room().center().x).abs() < 10.0, "over the whole room: {zone:?}");
+    h.get_by_label("En onglet ici").click();
+    steps(&mut h, 3);
+    let tiles = b2a_tiles(&h, &project);
+    let c = tiles.cards().into_iter().find(|c| c != &a && c != &b).expect("created");
+    assert_eq!(tiles.layout(h.state().room()).leaf_of(&c).map(|l| l.tabs.clone()), Some(vec![b.clone(), c.clone()]), "a tab of the full screen one");
+}
+
+/// A terminal that waits for its place leaves the reply open; it closes once the terminal exists.
+#[test]
+fn a_terminal_waiting_for_its_place_leaves_the_reply_open_until_created() {
+    let dir = temp_dir("reply-ask");
+    let mut h = harness(&dir);
+    reply_scene(&mut h);
+    h.state_mut().world.settings.placement = tcanvas::features::settings::Placement::Ask;
+    open_reply(&mut h, "shop");
+    steps(&mut h, 40);
+    h.get_by_label("Terminal").click();
+    steps(&mut h, 3);
+    assert!(h.state().cards.asking_place());
+    assert!(h.state().world.replying_to.is_some(), "still open while it waits");
+    h.get_by_label("Annuler le nouveau terminal").click();
+    steps(&mut h, 3);
+    assert!(h.state().world.replying_to.is_some(), "cancelled: the reply is still there");
+    let count = h.state().world.cards.len();
+    h.get_by_label("Terminal").click();
+    steps(&mut h, 3);
+    h.get_by_label("À droite").click();
+    steps(&mut h, 45);
+    assert_eq!(h.state().world.cards.len(), count + 1);
+    assert!(h.state().world.replying_to.is_none(), "created: the reply closed");
+    assert_eq!(h.state().world.focused, h.state().world.cards.last().map(|c| c.id.clone()), "with the keyboard");
 }
 
 #[test]

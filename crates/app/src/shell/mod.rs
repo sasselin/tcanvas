@@ -320,9 +320,10 @@ impl App {
         self.updates.dialogs(&ctx);
         self.shortcuts_help.ui(&ctx);
         self.settings.ui(&ctx, &self.world, &mut events);
-        // A terminal asked for by hand gets the keyboard, even from a reply (its draft is kept); those
-        // that open by themselves (a worktree or a task ready) come from `dispatch`, or as tasks.
-        if events.iter().any(|ev| matches!(ev, Event::NewCard { .. } | Event::NewCardAt(_))) {
+        // A terminal asked for by hand gets the keyboard, even from a reply (its draft is kept), once
+        // it is created (one waiting for its place leaves the reply open); those that open by
+        // themselves (a worktree or a task ready) come from `dispatch`, or as tasks.
+        if events.iter().any(|ev| self.cards.creates_by_hand(&self.world, ev)) {
             self.queue.replies.close();
             (self.world.replying_to, self.world.reply_typing) = (None, false);
         }
