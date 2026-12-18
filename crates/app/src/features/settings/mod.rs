@@ -198,6 +198,19 @@ pub struct SettingsWindow {
     section: Section,
     /// The tallest section seen while the app runs.
     height: f32,
+    /// What the General section shows, read when the window opens: the language `TCANVAS_LANG`
+    /// forces, and the system's.
+    forced: Option<Lang>,
+    system: Option<Lang>,
+}
+
+/// The language the list shows as chosen: the forced one wins, as it does on screen.
+pub fn shown_language(forced: Option<Lang>, chosen: Language) -> Language {
+    match forced {
+        Some(Lang::En) => Language::En,
+        Some(Lang::Fr) => Language::Fr,
+        None => chosen,
+    }
 }
 
 impl SettingsWindow {
@@ -210,6 +223,8 @@ impl SettingsWindow {
             Event::OpenSettings(section) => {
                 self.open = true;
                 self.section = *section;
+                self.forced = i18n::forced();
+                self.system = Some(i18n::system());
             }
             Event::SetSettings(s) => {
                 let s = Settings { keep: clamp_keep(s.keep), ..*s };
@@ -269,7 +284,7 @@ impl SettingsWindow {
                     egui::Sides::new().show(ui, |ui| ui.label(widgets::strong(self.section.title(), 18.0)), |ui| close = widgets::icon_button(ui, Icon::Close, t().settings_close, false).clicked());
                     ui.add_space(6.0);
                     match self.section {
-                        Section::General => general_section(ui, &mut s),
+                        Section::General => general_section(ui, &mut s, self.forced, self.system.unwrap_or(Lang::En)),
                         Section::Layout => layout_section(ui, &mut s),
                     }
                 });
@@ -286,16 +301,10 @@ impl SettingsWindow {
 }
 
 /// The "General" section: the language of the interface.
-fn general_section(ui: &mut Ui, s: &mut Settings) {
+fn general_section(ui: &mut Ui, s: &mut Settings, forced: Option<Lang>, system: Lang) {
     ui.label(widgets::strong(t().settings_language, 14.0));
-    let forced = i18n::forced();
-    let system = i18n::system();
     // What `TCANVAS_LANG` forces shows as chosen, and cannot be changed.
-    let shown = match forced {
-        Some(Lang::En) => Language::En,
-        Some(Lang::Fr) => Language::Fr,
-        None => s.language,
-    };
+    let shown = shown_language(forced, s.language);
     ui.add_enabled_ui(forced.is_none(), |ui| {
         let mut picked = shown;
         ComboBox::from_id_salt("settings-language").selected_text(shown.label(system)).width(ui.available_width() - 8.0).show_ui(ui, |ui| {
@@ -473,6 +482,19 @@ mod tests {
         let rev = w.revision;
         window.handle(&Event::SetSettings(w.settings), &mut w);
         assert_eq!(w.revision, rev, "the same settings: nothing to save");
+    }
+
+    #[test]
+    fn a_forced_language_shows_as_chosen_whatever_was_saved() {
+        for chosen in Language::ALL {
+            assert_eq!(shown_language(None, chosen), chosen);
+            assert_eq!(shown_language(Some(Lang::Fr), chosen), Language::Fr);
+            assert_eq!(shown_language(Some(Lang::En), chosen), Language::En);
+        }
+        let mut w = World::default();
+        let mut window = SettingsWindow::default();
+        window.handle(&Event::OpenSettings(Section::General), &mut w);
+        assert_eq!((window.forced, window.system), (i18n::forced(), Some(i18n::system())), "read once, on opening");
     }
 
     #[test]

@@ -705,6 +705,7 @@ fn settings_general() {
     demo_canvas(&mut h);
     ctrl_shift(&h, Key::Num1);
     steps(&mut h, 45);
+    // Set in the world only: the harness already shows English, so nothing needs `i18n::choose`.
     h.state_mut().world.settings.language = tcanvas::features::settings::Language::En;
     h.get_by_label("Settings").click();
     steps(&mut h, 4);

@@ -9209,7 +9209,7 @@ fn the_gear_opens_the_settings_and_every_change_is_saved() {
 fn the_language_chosen_in_the_settings_shows_at_once_and_after_a_restart() {
     use tcanvas::features::settings::Language;
     if i18n::forced().is_some() {
-        return; // TCANVAS_LANG wins over the setting: covered by the window's own line.
+        return; // TCANVAS_LANG wins over the setting: see `shown_language` and `i18n::resolve`.
     }
     let dir = temp_dir("settings-language");
     let mut h = harness(&dir);
@@ -9256,6 +9256,26 @@ fn the_language_chosen_in_the_settings_shows_at_once_and_after_a_restart() {
     h.get_by_label(&format!("System language ({system})")).click();
     steps(&mut h, 3);
     assert_eq!((settings_of(&h).language, i18n::lang()), (Language::System, i18n::system()));
+}
+
+#[test]
+fn what_loading_says_is_in_the_chosen_language() {
+    if i18n::forced().is_some() {
+        return; // TCANVAS_LANG wins over the setting.
+    }
+    // English chosen, the rest of the file unreadable: the layout is set aside, and says so in English.
+    let dir = temp_dir("settings-language-load");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("layout.json"), r#"{"settings":{"language":"en"},"cards":"not a list"}"#).unwrap();
+    let mut h = harness(&dir);
+    steps(&mut h, 3);
+    assert_eq!(i18n::lang(), Lang::En);
+    // Its detail was written while loading: shown when the pointer is over the warning.
+    h.get_by_label("layout not loaded").hover();
+    steps(&mut h, 60);
+    let shown = |text: &str| h.query_all_by(|n| n.value().is_some_and(|v| v.contains(text)) || n.label().is_some_and(|l| l.contains(text))).next().is_some();
+    assert!(shown("unreadable layout"), "the error, in English");
+    assert!(!shown("layout illisible"));
 }
 
 #[test]

@@ -97,11 +97,12 @@ impl App {
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
         let mut world = World::default();
         let mut persistence = Persistence::new(&config.config_dir);
-        persistence.load(&mut world);
-        // A language chosen in the settings; the system's is already shown (or the one a test set).
-        if let Some(lang) = world.settings.language.lang() {
+        // A language chosen in the settings, before the load says anything; the system's is already
+        // shown (or the one a test set).
+        if let Some(lang) = persistence.saved_language() {
             i18n::choose(Some(lang));
         }
+        persistence.load(&mut world);
         Self {
             world,
             cards: TerminalCards::new(ctx.clone(), config.launcher),

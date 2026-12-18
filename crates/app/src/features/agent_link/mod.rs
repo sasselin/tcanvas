@@ -40,7 +40,9 @@ pub enum LinkState {
 
 enum Msg {
     Event(Box<AgentEvent>),
-    Closed(String),
+    /// The agent stopped: the last line of its stderr, if any (translated on the UI thread, whose
+    /// language is the chosen one).
+    Closed(Option<String>),
     /// End of the self-installation (`Err`: why it failed).
     Installed(Result<(), String>),
 }
@@ -133,7 +135,7 @@ impl AgentLink {
             }
             let mut err = String::new();
             let _ = stderr.read_to_string(&mut err);
-            let last = err.lines().rev().find(|l| !l.trim().is_empty()).map(str::to_string).unwrap_or_else(|| t().agent_stopped.to_string());
+            let last = err.lines().rev().find(|l| !l.trim().is_empty()).map(str::to_string);
             let _ = tx.send(Msg::Closed(last));
             ctx.request_repaint();
         });
@@ -199,7 +201,7 @@ impl AgentLink {
             match msg {
                 Msg::Event(ev) => events.push(Event::Agent(*ev)),
                 Msg::Closed(why) => {
-                    self.fail(why);
+                    self.fail(why.unwrap_or_else(|| t().agent_stopped.to_string()));
                     events.push(Event::AgentLost);
                 }
                 Msg::Installed(Ok(())) => {

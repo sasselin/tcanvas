@@ -52,7 +52,8 @@ pub fn choose(chosen: Option<Lang>) {
 }
 
 thread_local! {
-    // Per thread: the UI runs on a single thread, and each test can pick its language.
+    // Per thread: each test can pick its language. Only the UI thread translates: a worker thread
+    // would not see the language chosen in the settings, so it sends typed values instead.
     static LANG: Cell<Option<Lang>> = const { Cell::new(None) };
 }
 
@@ -1431,7 +1432,7 @@ pub struct Texts {
     /// The gear of the status bar, and the title of the window it opens.
     pub settings_a11y: &'static str,
     pub settings_close: &'static str,
-    /// The window's one section, and what its side list says under it.
+    /// The Layout section: its row in the sidebar and its title.
     pub settings_layout: &'static str,
     /// Where a new terminal goes: the title, then each choice and its help line.
     pub settings_placement: &'static str,
