@@ -144,6 +144,11 @@ impl Persistence {
                 self.saved_revision = world.revision;
             }
             Err(e) => {
+                // The settings it holds are kept, as `saved_language` read them before the load: the
+                // list must show the language on screen, and the next save keep it.
+                if let Some(settings) = serde_json::from_str::<serde_json::Value>(&text).ok().as_ref().and_then(|v| v.get("settings")) {
+                    world.settings = Settings::from_value(settings);
+                }
                 let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
                 let backup = self.path.with_extension(format!("json.corrupt-{stamp}"));
                 let _ = fs::rename(&self.path, &backup);
