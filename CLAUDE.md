@@ -204,6 +204,28 @@ cargo build --release --target x86_64-pc-windows-gnu -p tcanvas   # Windows cros
 - Formatting: `rustfmt.toml` keeps the long-line style (`max_width = 200`); run `cargo fmt`
   before committing, CI fails on `cargo fmt --check`.
 
+## Three checks on every task
+
+Every task the maintainer gives (feature, fix, refactor) gets these, without being asked: once the
+change is committed and before its pull request is called done, three independent agents run in
+parallel (model `opus`). Each gets the commit or the branch and this file, never the
+implementer's conclusions, and reports concrete findings (file:line, scenario, fix):
+
+1. **Security and data safety**: the rules of "tmux safety" and "Git, home and data safety",
+   untrusted input (`layout.json` and other saved files, the agent's messages, task, command and
+   recipe text), what can panic or lose data at startup, and tests touching the real home, the
+   real tmux sockets or the repository being worked on.
+2. **Code review**: correctness, the rules of this file (slices and events, i18n, colors, the
+   language rule, UX decisions), docs that the change makes wrong (README, the shortcuts window,
+   this file), weak or missing tests.
+3. **Tester**: runs the whole "Verification" below (Linux, Windows, screenshots when the look
+   changed), then tries what the tests miss (edge cases, the other language, a narrow window, an
+   older saved file) and adds the tests that were missing. It works in its own worktree
+   (`isolation: "worktree"`), never in a tree where tests already run.
+
+Then fix every finding that holds up, rerun what the fixes touch, and list the findings in the
+pull request with what was done about each (fixed, or why not).
+
 ## Releases
 
 - Never bump versions, tag or edit `CHANGELOG.md` by hand. release-plz (`release-plz.toml`) keeps
