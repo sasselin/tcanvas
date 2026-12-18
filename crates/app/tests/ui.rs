@@ -9155,7 +9155,11 @@ fn the_gear_opens_the_settings_and_every_change_is_saved() {
     h.get_by_label("Réglages").click();
     steps(&mut h, 3);
     assert!(h.state().settings_open());
-    assert_eq!(h.get_all_by_label("Disposition").count(), 2, "its one section, and its title");
+    assert_eq!(h.get_all_by_label("Général").count(), 2, "opens on General: its row, and its title");
+    h.get_by_label("Disposition").click();
+    steps(&mut h, 2);
+    assert_eq!(h.get_all_by_label("Disposition").count(), 2, "its row, and its title");
+    assert_eq!(h.get_all_by_label("Général").count(), 1, "only its row");
     // The window keeps the keyboard from the terminal.
     h.event(egui::Event::Text("x".into()));
     steps(&mut h, 2);
@@ -9184,7 +9188,8 @@ fn the_gear_opens_the_settings_and_every_change_is_saved() {
     h.get_by_label("80 colonnes × 20 lignes").click();
     steps(&mut h, 2);
     assert_eq!(settings_of(&h).min_tile, MinTile::Large);
-    let chosen = Settings { placement: Placement::Ask, keep: 0.70, larger_text_in_full_screen: true, close_drawer_in_full_screen: false, min_tile: MinTile::Large };
+    let chosen =
+        Settings { min_tile: MinTile::Large, ..Settings { placement: Placement::Ask, keep: 0.70, larger_text_in_full_screen: true, close_drawer_in_full_screen: false, ..Settings::default() } };
     assert_eq!(settings_of(&h), chosen);
     // Closed: the terminal has the keyboard again.
     h.get_by_label("Fermer les réglages").click();
@@ -9201,13 +9206,86 @@ fn the_gear_opens_the_settings_and_every_change_is_saved() {
 }
 
 #[test]
+fn the_language_chosen_in_the_settings_shows_at_once_and_after_a_restart() {
+    use tcanvas::features::settings::Language;
+    if i18n::forced().is_some() {
+        return; // TCANVAS_LANG wins over the setting: see `shown_language` and `i18n::resolve`.
+    }
+    let dir = temp_dir("settings-language");
+    let mut h = harness(&dir);
+    steps(&mut h, 2);
+    h.get_by_label("Réglages").click();
+    steps(&mut h, 3);
+    h.get_by_label("Langue de l'interface");
+    let system = i18n::texts(i18n::system()).language_name;
+    combo(&h, &format!("Langue du système ({system})")).click();
+    steps(&mut h, 2);
+    h.get_by_label("Français");
+    h.get_by_label("English").click();
+    steps(&mut h, 3);
+    assert_eq!(settings_of(&h).language, Language::En);
+    // At once, the window and everything behind it.
+    h.get_by_label("Language of the interface");
+    h.get_by_label("Close the settings");
+    assert_eq!(h.get_all_by_label("General").count(), 2);
+    h.get_by_label("Settings");
+    assert!(h.query_by_label("Réglages").is_none());
+    // Each language keeps its own name.
+    combo(&h, "English").click();
+    steps(&mut h, 2);
+    h.get_by_label(&format!("System language ({system})"));
+    h.get_by_label("Français").click();
+    steps(&mut h, 3);
+    h.get_by_label("Langue de l'interface");
+    combo(&h, "Français").click();
+    steps(&mut h, 2);
+    h.get_by_label("English").click();
+    steps(&mut h, 3);
+    // After a restart, whatever the system's.
+    h.state_mut().save_now();
+    drop(h);
+    let mut h = harness(&dir);
+    steps(&mut h, 2);
+    assert_eq!(settings_of(&h).language, Language::En);
+    assert_eq!(i18n::lang(), Lang::En);
+    h.get_by_label("Settings").click();
+    steps(&mut h, 3);
+    // Back to the system's language.
+    combo(&h, "English").click();
+    steps(&mut h, 2);
+    h.get_by_label(&format!("System language ({system})")).click();
+    steps(&mut h, 3);
+    assert_eq!((settings_of(&h).language, i18n::lang()), (Language::System, i18n::system()));
+}
+
+#[test]
+fn what_loading_says_is_in_the_chosen_language() {
+    if i18n::forced().is_some() {
+        return; // TCANVAS_LANG wins over the setting.
+    }
+    // English chosen, the rest of the file unreadable: the layout is set aside, and says so in English.
+    let dir = temp_dir("settings-language-load");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("layout.json"), r#"{"settings":{"language":"en"},"cards":"not a list"}"#).unwrap();
+    let mut h = harness(&dir);
+    steps(&mut h, 3);
+    assert_eq!(i18n::lang(), Lang::En);
+    // Its detail was written while loading: shown when the pointer is over the warning.
+    h.get_by_label("layout not loaded").hover();
+    steps(&mut h, 60);
+    let shown = |text: &str| h.query_all_by(|n| n.value().is_some_and(|v| v.contains(text)) || n.label().is_some_and(|l| l.contains(text))).next().is_some();
+    assert!(shown("unreadable layout"), "the error, in English");
+    assert!(!shown("layout illisible"));
+}
+
+#[test]
 fn escape_closes_the_settings_without_reaching_the_terminal() {
     let dir = temp_dir("settings-escape");
     let mut h = harness(&dir);
     let card = add_card(&mut h, "server", Pos2::ZERO);
     h.state_mut().dispatch(vec![Event::FocusCard(card.clone())]);
     steps(&mut h, 2);
-    h.state_mut().dispatch(vec![Event::OpenSettings]);
+    h.state_mut().dispatch(vec![Event::OpenSettings(tcanvas::features::settings::Section::General)]);
     steps(&mut h, 2);
     assert!(h.state().settings_open());
     h.key_press(Key::Escape);
@@ -9223,6 +9301,9 @@ fn the_settings_window_in_english() {
     let mut h = harness_in(&dir, Lang::En);
     steps(&mut h, 2);
     h.get_by_label("Settings").click();
+    steps(&mut h, 3);
+    h.get_by_label("Language of the interface");
+    h.get_by_label("Layout").click();
     steps(&mut h, 3);
     h.get_by_label("Where a new terminal goes");
     h.get_by_label("Room kept by the terminal that is split: 60 %");
@@ -9845,6 +9926,9 @@ fn the_layout_menu_applies_presets_evens_sizes_and_opens_the_settings() {
     assert_eq!(b2a_tiles(&h, &project).root, even, "the main one and the stack: half each");
     pick(&mut h, "Réglages de disposition…");
     assert!(h.state().settings_open());
+    steps(&mut h, 2);
+    assert_eq!(h.get_all_by_label("Disposition").count(), 2, "opens on its section: the row and the title");
+    h.get_by_label("Où va un nouveau terminal");
 }
 
 #[test]

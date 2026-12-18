@@ -131,9 +131,12 @@ Cargo workspace (`Cargo.toml`, edition 2024, resolver 3):
 - All UI text lives in the `Texts` struct in `crates/app/src/shell/i18n.rs`, with two
   tables: `EN` and `FR`. Adding a field forces both tables to be filled (it will not
   compile otherwise). Never hard-code UI strings in slices; use `t().<field>`.
-- Language: `TCANVAS_LANG=fr|en` overrides; otherwise the OS display language via
-  `sys-locale` (Windows user language, `LANG` on Linux). Any `fr*` locale gives French,
-  everything else falls back to English. Stored per thread so each test can pick one.
+- Language (`i18n::resolve`): `TCANVAS_LANG=fr|en` overrides; then the one chosen in Settings >
+  General (`Settings::language`, applied at once by `i18n::choose` and on load); otherwise the OS
+  display language via `sys-locale` (Windows user language, `LANG` on Linux). Any `fr*` locale
+  gives French, everything else falls back to English. Stored per thread so each test can pick
+  one: a saved "system" choice never overrides it. Each language names itself
+  (`Texts::language_name`), whatever the UI shows.
 - Tests: `crates/app/tests/ui.rs` builds its harness with `Lang::Fr` by default and has at
   least one test using `Lang::En` (`harness_in`); inline slice tests call
   `i18n::set(Lang::Fr)` before asserting on texts. Keep that pattern: assert on FR strings,
@@ -194,10 +197,34 @@ cargo build --release --target x86_64-pc-windows-gnu -p tcanvas   # Windows cros
 
 - Windows builds need `rustup target add x86_64-pc-windows-gnu x86_64-unknown-linux-musl` and
   `mingw-w64`; `test-windows.sh` extra args go to `cargo test`.
-- The Windows e2e test can occasionally exceed its timeout: rerun it before concluding it
-  fails.
+- An end to end test that times out is a bug to find, not a test to rerun: keep its output (the
+  screens it prints) and look for what differs between runs. Terminals in tests never run the
+  user's real rc files (scratch home through `TCANVAS_TEST_HOME`): a shell's startup can ask
+  something and take the keys a test types (oh-my-zsh's update prompt did, in `e2e_tmux`).
 - Formatting: `rustfmt.toml` keeps the long-line style (`max_width = 200`); run `cargo fmt`
   before committing, CI fails on `cargo fmt --check`.
+
+## Three checks on every task
+
+Every task the maintainer gives (feature, fix, refactor) gets these, without being asked: once the
+change is committed and before its pull request is called done, three independent agents run in
+parallel (model `opus`). Each gets the commit or the branch and this file, never the
+implementer's conclusions, and reports concrete findings (file:line, scenario, fix):
+
+1. **Security and data safety**: the rules of "tmux safety" and "Git, home and data safety",
+   untrusted input (`layout.json` and other saved files, the agent's messages, task, command and
+   recipe text), what can panic or lose data at startup, and tests touching the real home, the
+   real tmux sockets or the repository being worked on.
+2. **Code review**: correctness, the rules of this file (slices and events, i18n, colors, the
+   language rule, UX decisions), docs that the change makes wrong (README, the shortcuts window,
+   this file), weak or missing tests.
+3. **Tester**: runs the whole "Verification" below (Linux, Windows, screenshots when the look
+   changed), then tries what the tests miss (edge cases, the other language, a narrow window, an
+   older saved file) and adds the tests that were missing. It works in its own worktree
+   (`isolation: "worktree"`), never in a tree where tests already run.
+
+Then fix every finding that holds up, rerun what the fixes touch, and list the findings in the
+pull request with what was done about each (fixed, or why not).
 
 ## Releases
 

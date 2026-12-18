@@ -20,9 +20,9 @@ also keeps the **worktrees** your agents work in, a **task list** they can read 
   reopen it and everything is still there.
 - A small Linux agent (`tcanvas-agent`) watches the terminals and reports when one is
   "waiting for input", "failed" or "finished", and tracks file changes in linked folders.
-- The interface is in English or French, following the Windows display language
-  (set `TCANVAS_LANG=en` or `TCANVAS_LANG=fr` to override; any language other than French
-  falls back to English).
+- The interface is in English or French: **Settings > General > Language of the interface**
+  picks one, or follows the Windows display language (the default; any language other than
+  French falls back to English). `TCANVAS_LANG=en` or `TCANVAS_LANG=fr` overrides both.
 
 ![Demo: Claude Code at work alone in its project, two new terminals split its tile, Claude asks before running the tests, then its terminal goes full screen and back to the tiles](docs/screenshots/demo.gif)
 
@@ -233,7 +233,7 @@ coding agent hooks), `tcanvas-agent hooks [bash|zsh]` (print the hooks without i
 | **Unified** · **Side by side** in the Changes panel | Show removed and added lines in one column · the old text on the left, the new one on the right (kept after a restart). Both sides scroll together |
 | **Wrap** in the Changes panel | Continue long diff lines on the next row instead of scrolling sideways |
 | Magnifier at the bottom | The text filter (`Ctrl+Shift+F`) |
-| Gear at the right end of the status bar | **Settings**: where a new terminal goes (split, grid, choose each time), the share the split one keeps, larger text in full screen (off by default), closing the bottom panel in full screen (on by default), the smallest tile (also **Layout settings…** in the Layout menu) |
+| Gear at the right end of the status bar | **Settings**: in General, the language of the interface (the system's, English or French, applied at once); in Layout, where a new terminal goes (split, grid, choose each time), the share the split one keeps, larger text in full screen (off by default), closing the bottom panel in full screen (on by default), the smallest tile (also **Layout settings…** in the Layout menu, which opens on Layout) |
 | *n* **waiting**, *n* **idle**... at the bottom · Ctrl+click | Dim the terminals in other statuses · add it to the filter |
 | A project in the rail | **Open that project alone**, its tiles as they were; the other projects are hidden. Amber disc: something waits for you there, green disc: something runs, bell: a long command finished and you have not looked at it yet, pencil: files are being written there |
 | Drag a project in the rail · right-click | Move it (and its `Ctrl+Shift+1`…`9`) · the project's menu, and **sort** them all by name |

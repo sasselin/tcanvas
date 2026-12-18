@@ -689,9 +689,29 @@ fn settings() {
     steps(&mut h, 45);
     h.get_by_label("Settings").click();
     steps(&mut h, 4);
+    h.get_by_label("Layout").click();
+    steps(&mut h, 4);
     assert!(h.query_by_label("Larger text in full screen").is_some(), "the layout section");
     h.event(egui::Event::PointerGone);
     save(&mut h, "settings");
+}
+
+/// The General section of the Settings window, English chosen (the system's language would make the
+/// image depend on the machine). Kept current, not in the README.
+#[test]
+#[ignore = "renders README screenshots; run ./scripts/screenshots.sh"]
+fn settings_general() {
+    let mut h = harness("settings-general");
+    demo_canvas(&mut h);
+    ctrl_shift(&h, Key::Num1);
+    steps(&mut h, 45);
+    // Set in the world only: the harness already shows English, so nothing needs `i18n::choose`.
+    h.state_mut().world.settings.language = tcanvas::features::settings::Language::En;
+    h.get_by_label("Settings").click();
+    steps(&mut h, 4);
+    assert!(h.query_by_label("Language of the interface").is_some(), "the general section");
+    h.event(egui::Event::PointerGone);
+    save(&mut h, "settings-general");
 }
 
 #[test]

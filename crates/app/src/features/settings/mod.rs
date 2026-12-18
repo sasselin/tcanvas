@@ -1,13 +1,14 @@
 //! The app's settings (`Settings`, kept in `World::settings` and saved in `layout.json`) and the
-//! "Settings" window that changes them. Opened by `Event::OpenSettings` (the gear of the status bar);
-//! a change goes through `Event::SetSettings`. One section for now, "Layout": how the tiles take a
-//! new terminal (read by the tiles).
+//! "Settings" window that changes them. Opened by `Event::OpenSettings` (the gear of the status bar
+//! on General, "Layout settings..." of the Layout menu on Layout);
+//! a change goes through `Event::SetSettings`. Two sections: "General" (the language of the
+//! interface, applied at once) and "Layout" (how the tiles take a new terminal, read by the tiles).
 
-use egui::{ComboBox, Frame, Id, Label, Margin, Modal, RichText, Sense, Slider, Stroke, Ui, WidgetInfo};
+use egui::{Button, ComboBox, Frame, Id, Label, Margin, Modal, RichText, Sense, Slider, Stroke, Ui, WidgetInfo};
 use serde::{Deserialize, Serialize};
 
 use crate::shell::event::Event;
-use crate::shell::i18n::t;
+use crate::shell::i18n::{self, Lang, t};
 use crate::shell::icons::Icon;
 use crate::shell::theme;
 use crate::shell::widgets;
@@ -60,6 +61,38 @@ impl MinTile {
     }
 }
 
+/// The language of the interface. Saved by its code ("en", "fr"); "system" follows the system's
+/// language, as the app always did before.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Language {
+    #[default]
+    System,
+    En,
+    Fr,
+}
+
+impl Language {
+    pub const ALL: [Language; 3] = [Language::System, Language::En, Language::Fr];
+
+    /// The language chosen, `None` for the system's.
+    pub fn lang(self) -> Option<Lang> {
+        match self {
+            Language::System => None,
+            Language::En => Some(Lang::En),
+            Language::Fr => Some(Lang::Fr),
+        }
+    }
+
+    /// A language by its own name; the system's says which one it gives (`system`).
+    pub fn label(self, system: Lang) -> String {
+        match self.lang() {
+            Some(lang) => i18n::texts(lang).language_name.to_string(),
+            None => (t().settings_language_system)(i18n::texts(system).language_name),
+        }
+    }
+}
+
 /// Share the split terminal keeps: bounds, step and default.
 pub const KEEP_MIN: f32 = 0.50;
 pub const KEEP_MAX: f32 = 0.75;
@@ -78,11 +111,12 @@ pub struct Settings {
     /// A terminal going full screen closes the drawer (the bottom panel).
     pub close_drawer_in_full_screen: bool,
     pub min_tile: MinTile,
+    pub language: Language,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { placement: Placement::Split, keep: KEEP_DEFAULT, larger_text_in_full_screen: false, close_drawer_in_full_screen: true, min_tile: MinTile::Small }
+        Settings { placement: Placement::Split, keep: KEEP_DEFAULT, larger_text_in_full_screen: false, close_drawer_in_full_screen: true, min_tile: MinTile::Small, language: Language::System }
     }
 }
 
@@ -108,6 +142,7 @@ impl Settings {
             larger_text_in_full_screen: field(value, "larger_text_in_full_screen", d.larger_text_in_full_screen),
             close_drawer_in_full_screen: field(value, "close_drawer_in_full_screen", d.close_drawer_in_full_screen),
             min_tile: field(value, "min_tile", d.min_tile),
+            language: field(value, "language", d.language),
         }
     }
 
@@ -129,15 +164,53 @@ impl<'de> Deserialize<'de> for Settings {
 
 const WIDTH: f32 = 600.0;
 const SIDEBAR: f32 = 160.0;
+/// About the height of the tallest section (Layout), so that the window keeps its size and place
+/// from one section to another; the tallest one seen since grows it.
+const MIN_HEIGHT: f32 = 484.0;
 
 fn gear_button() -> widgets::BarButton<'static> {
     widgets::BarButton { mark: Some(widgets::Mark::Icon(Icon::Gear)), text: "", strong: false, on: false, dim: true }
+}
+
+/// A section of the window, listed in its sidebar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Section {
+    #[default]
+    General,
+    Layout,
+}
+
+impl Section {
+    const ALL: [Section; 2] = [Section::General, Section::Layout];
+
+    fn title(self) -> &'static str {
+        match self {
+            Section::General => t().settings_general,
+            Section::Layout => t().settings_layout,
+        }
+    }
 }
 
 /// The "Settings" window.
 #[derive(Default)]
 pub struct SettingsWindow {
     open: bool,
+    section: Section,
+    /// The tallest section seen while the app runs.
+    height: f32,
+    /// What the General section shows, read when the window opens: the language `TCANVAS_LANG`
+    /// forces, and the system's.
+    forced: Option<Lang>,
+    system: Option<Lang>,
+}
+
+/// The language the list shows as chosen: the forced one wins, as it does on screen.
+pub fn shown_language(forced: Option<Lang>, chosen: Language) -> Language {
+    match forced {
+        Some(Lang::En) => Language::En,
+        Some(Lang::Fr) => Language::Fr,
+        None => chosen,
+    }
 }
 
 impl SettingsWindow {
@@ -147,9 +220,17 @@ impl SettingsWindow {
 
     pub fn handle(&mut self, ev: &Event, world: &mut World) {
         match ev {
-            Event::OpenSettings => self.open = true,
+            Event::OpenSettings(section) => {
+                self.open = true;
+                self.section = *section;
+                self.forced = i18n::forced();
+                self.system = Some(i18n::system());
+            }
             Event::SetSettings(s) => {
                 let s = Settings { keep: clamp_keep(s.keep), ..*s };
+                if world.settings.language != s.language {
+                    i18n::choose(s.language.lang());
+                }
                 if world.settings != s {
                     world.settings = s;
                     world.touch();
@@ -168,7 +249,7 @@ impl SettingsWindow {
     pub fn button_ui(&self, ui: &Ui, rect: egui::Rect, events: &mut Vec<Event>) {
         let button = widgets::BarButton { on: self.open, ..gear_button() };
         if button.show(ui, Id::unique("settings-button"), rect, t().settings_a11y).on_hover_text(t().settings_a11y).clicked() {
-            events.push(Event::OpenSettings);
+            events.push(Event::OpenSettings(Section::General));
         }
     }
 
@@ -183,20 +264,31 @@ impl SettingsWindow {
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
                     ui.set_width(SIDEBAR);
-                    Frame::new().fill(theme::SURFACE_HI).corner_radius(theme::RADIUS).inner_margin(Margin::symmetric(10, 7)).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.label(RichText::new(t().settings_layout).color(theme::TEXT));
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        for section in Section::ALL {
+                            let on = self.section == section;
+                            let fill = if on { theme::SURFACE_HI } else { egui::Color32::TRANSPARENT };
+                            let text = RichText::new(section.title()).color(if on { theme::TEXT } else { theme::TEXT_DIM });
+                            let row = Button::selectable(on, text).fill(fill).frame_when_inactive(on).min_size(egui::vec2(ui.available_width(), 30.0));
+                            if ui.add(row).clicked() {
+                                self.section = section;
+                            }
+                        }
                     });
-                    ui.add_space(8.0);
-                    ui.add(Label::new(RichText::new(t().settings_more_sections).small().color(theme::TEXT_DIM)).wrap());
                 });
                 ui.separator();
-                ui.vertical(|ui| {
+                let content = ui.vertical(|ui| {
+                    ui.set_min_height(self.height.max(MIN_HEIGHT));
                     // `Sides`, not a right-to-left layout in a row: that one grows the modal every frame.
-                    egui::Sides::new().show(ui, |ui| ui.label(widgets::strong(t().settings_layout, 18.0)), |ui| close = widgets::icon_button(ui, Icon::Close, t().settings_close, false).clicked());
+                    egui::Sides::new().show(ui, |ui| ui.label(widgets::strong(self.section.title(), 18.0)), |ui| close = widgets::icon_button(ui, Icon::Close, t().settings_close, false).clicked());
                     ui.add_space(6.0);
-                    layout_section(ui, &mut s);
+                    match self.section {
+                        Section::General => general_section(ui, &mut s, self.forced, self.system.unwrap_or(Lang::En)),
+                        Section::Layout => layout_section(ui, &mut s),
+                    }
                 });
+                self.height = self.height.max(content.response.rect.height());
             });
         });
         if s != world.settings {
@@ -205,6 +297,27 @@ impl SettingsWindow {
         if close || modal.should_close() {
             self.open = false;
         }
+    }
+}
+
+/// The "General" section: the language of the interface.
+fn general_section(ui: &mut Ui, s: &mut Settings, forced: Option<Lang>, system: Lang) {
+    ui.label(widgets::strong(t().settings_language, 14.0));
+    // What `TCANVAS_LANG` forces shows as chosen, and cannot be changed.
+    let shown = shown_language(forced, s.language);
+    ui.add_enabled_ui(forced.is_none(), |ui| {
+        let mut picked = shown;
+        ComboBox::from_id_salt("settings-language").selected_text(shown.label(system)).width(ui.available_width() - 8.0).show_ui(ui, |ui| {
+            for l in Language::ALL {
+                ui.selectable_value(&mut picked, l, l.label(system));
+            }
+        });
+        if picked != shown {
+            s.language = picked;
+        }
+    });
+    if forced.is_some() {
+        ui.add(Label::new(RichText::new(t().settings_language_forced).small().color(theme::TEXT_DIM)).wrap());
     }
 }
 
@@ -279,7 +392,29 @@ mod tests {
         assert!(s.close_drawer_in_full_screen, "on by default");
         assert_eq!(s.min_tile.cells(), (40, 10));
         assert_eq!(s.keep_percent(), 60);
+        assert_eq!(s.language, Language::System, "the system's, as before the setting");
         assert!(s.is_default());
+    }
+
+    #[test]
+    fn the_language_is_saved_by_its_code_and_an_unknown_one_is_the_systems() {
+        for (l, code) in [(Language::System, "system"), (Language::En, "en"), (Language::Fr, "fr")] {
+            assert_eq!(serde_json::to_value(l).unwrap(), serde_json::json!(code));
+            assert_eq!(serde_json::from_str::<Settings>(&format!(r#"{{"language": "{code}"}}"#)).unwrap().language, l);
+        }
+        let s: Settings = serde_json::from_str(r#"{"language": "de", "placement": "grid"}"#).unwrap();
+        assert_eq!((s.language, s.placement), (Language::System, Placement::Grid), "a language this version lacks");
+        assert_eq!((Language::System.lang(), Language::En.lang(), Language::Fr.lang()), (None, Some(Lang::En), Some(Lang::Fr)));
+    }
+
+    #[test]
+    fn each_language_is_named_in_itself_and_the_system_says_which_it_gives() {
+        i18n::set(Lang::En);
+        assert_eq!(Language::Fr.label(Lang::En), "Fran\u{e7}ais");
+        assert_eq!(Language::System.label(Lang::Fr), "System language (Fran\u{e7}ais)");
+        i18n::set(Lang::Fr);
+        assert_eq!(Language::En.label(Lang::Fr), "English");
+        assert_eq!(Language::System.label(Lang::En), "Langue du syst\u{e8}me (English)");
     }
 
     #[test]
@@ -317,7 +452,7 @@ mod tests {
 
     #[test]
     fn settings_survive_a_round_trip() {
-        let s = Settings { placement: Placement::Ask, keep: 0.7, larger_text_in_full_screen: true, close_drawer_in_full_screen: false, min_tile: MinTile::Small };
+        let s = Settings { placement: Placement::Ask, keep: 0.7, larger_text_in_full_screen: true, close_drawer_in_full_screen: false, min_tile: MinTile::Small, language: Language::Fr };
         assert_eq!(serde_json::from_str::<Settings>(&serde_json::to_string(&s).unwrap()).unwrap(), s);
     }
 
@@ -335,8 +470,11 @@ mod tests {
         let mut window = SettingsWindow::default();
         window.handle(&Event::Unfocus, &mut w);
         assert!(!window.is_open());
-        window.handle(&Event::OpenSettings, &mut w);
+        window.handle(&Event::OpenSettings(Section::General), &mut w);
         assert!(window.is_open());
+        assert_eq!(window.section, Section::General);
+        window.handle(&Event::OpenSettings(Section::Layout), &mut w);
+        assert_eq!(window.section, Section::Layout, "the Layout menu opens on its section");
         let rev = w.revision;
         window.handle(&Event::SetSettings(Settings { placement: Placement::Grid, keep: 0.9, ..Settings::default() }), &mut w);
         assert_eq!((w.settings.placement, w.settings.keep), (Placement::Grid, KEEP_MAX));
@@ -344,6 +482,35 @@ mod tests {
         let rev = w.revision;
         window.handle(&Event::SetSettings(w.settings), &mut w);
         assert_eq!(w.revision, rev, "the same settings: nothing to save");
+    }
+
+    #[test]
+    fn a_forced_language_shows_as_chosen_whatever_was_saved() {
+        for chosen in Language::ALL {
+            assert_eq!(shown_language(None, chosen), chosen);
+            assert_eq!(shown_language(Some(Lang::Fr), chosen), Language::Fr);
+            assert_eq!(shown_language(Some(Lang::En), chosen), Language::En);
+        }
+        let mut w = World::default();
+        let mut window = SettingsWindow::default();
+        window.handle(&Event::OpenSettings(Section::General), &mut w);
+        assert_eq!((window.forced, window.system), (i18n::forced(), Some(i18n::system())), "read once, on opening");
+    }
+
+    #[test]
+    fn choosing_a_language_shows_it_at_once() {
+        if i18n::forced().is_some() {
+            return; // TCANVAS_LANG wins over the setting.
+        }
+        let mut w = World::default();
+        let mut window = SettingsWindow::default();
+        i18n::set(Lang::En);
+        window.handle(&Event::SetSettings(Settings { language: Language::Fr, ..Settings::default() }), &mut w);
+        assert_eq!((i18n::lang(), w.settings.language), (Lang::Fr, Language::Fr));
+        window.handle(&Event::SetSettings(Settings { language: Language::En, ..Settings::default() }), &mut w);
+        assert_eq!(i18n::lang(), Lang::En);
+        window.handle(&Event::SetSettings(Settings::default()), &mut w);
+        assert_eq!(i18n::lang(), i18n::system(), "back to the system's");
     }
 
     #[test]

@@ -27,12 +27,33 @@ pub fn from_locale(tag: &str) -> Lang {
 
 /// `TCANVAS_LANG` (`fr` / `en`) wins; otherwise the Windows user's language (or `LANG` on Linux).
 pub fn detect() -> Lang {
-    let forced = std::env::var("TCANVAS_LANG").ok().filter(|v| !v.trim().is_empty());
-    from_locale(&forced.or_else(sys_locale::get_locale).unwrap_or_default())
+    resolve(forced(), None, system)
+}
+
+/// The language `TCANVAS_LANG` forces, if set (tests, development): it wins over the settings.
+pub fn forced() -> Option<Lang> {
+    std::env::var("TCANVAS_LANG").ok().filter(|v| !v.trim().is_empty()).map(|v| from_locale(&v))
+}
+
+/// The system's language: the Windows user's display language, or `LANG` on Linux.
+pub fn system() -> Lang {
+    from_locale(&sys_locale::get_locale().unwrap_or_default())
+}
+
+/// The language to show: the forced one, else the one chosen in the settings, else the system's
+/// (asked only when needed).
+pub fn resolve(forced: Option<Lang>, chosen: Option<Lang>, system: impl FnOnce() -> Lang) -> Lang {
+    forced.or(chosen).unwrap_or_else(system)
+}
+
+/// Shows the language chosen in the settings (`None`: the system's), unless `TCANVAS_LANG` forces one.
+pub fn choose(chosen: Option<Lang>) {
+    set(resolve(forced(), chosen, system));
 }
 
 thread_local! {
-    // Per thread: the UI runs on a single thread, and each test can pick its language.
+    // Per thread: each test can pick its language. Only the UI thread translates: a worker thread
+    // would not see the language chosen in the settings, so it sends typed values instead.
     static LANG: Cell<Option<Lang>> = const { Cell::new(None) };
 }
 
@@ -1411,9 +1432,8 @@ pub struct Texts {
     /// The gear of the status bar, and the title of the window it opens.
     pub settings_a11y: &'static str,
     pub settings_close: &'static str,
-    /// The window's one section, and what its side list says under it.
+    /// The Layout section: its row in the sidebar and its title.
     pub settings_layout: &'static str,
-    pub settings_more_sections: &'static str,
     /// Where a new terminal goes: the title, then each choice and its help line.
     pub settings_placement: &'static str,
     pub settings_split: &'static str,
@@ -1432,6 +1452,13 @@ pub struct Texts {
     pub settings_min_tile: &'static str,
     /// Columns, rows.
     pub settings_min_tile_size: fn(u32, u32) -> String,
+    pub settings_general: &'static str,
+    pub settings_language: &'static str,
+    /// "System language", with the language it gives now (named in its own language).
+    pub settings_language_system: fn(&str) -> String,
+    pub settings_language_forced: &'static str,
+    /// This language's name, in this language: listed as is whatever language the UI shows.
+    pub language_name: &'static str,
     // --- Arranging the tiles ---
     /// A title bar dragged near an edge of a tile: the terminal's name; in the middle: the other's.
     pub drop_here: fn(&str) -> String,
@@ -2451,7 +2478,6 @@ pub const EN: Texts = Texts {
     settings_a11y: "Settings",
     settings_close: "Close the settings",
     settings_layout: "Layout",
-    settings_more_sections: "More sections will come here.",
     settings_placement: "Where a new terminal goes",
     settings_split: "Split the active terminal",
     settings_split_help: "Along its longer side. The other tiles do not move.",
@@ -2467,6 +2493,11 @@ pub const EN: Texts = Texts {
     settings_close_drawer_help: "Opening it again keeps the terminal full screen.",
     settings_min_tile: "Smallest tile before a new terminal becomes a tab",
     settings_min_tile_size: |cols, rows| format!("{cols} columns × {rows} rows"),
+    settings_general: "General",
+    settings_language: "Language of the interface",
+    settings_language_system: |name| format!("System language ({name})"),
+    settings_language_forced: "Set by the TCANVAS_LANG environment variable.",
+    language_name: "English",
     drop_here: |name| format!("Put {name} here"),
     drop_swap: |name| format!("Swap with {name}"),
     key_drag_tile: "Title bar or tab, dragged onto another terminal: put it at that edge, or swap them in the middle",
@@ -3497,7 +3528,6 @@ pub const FR: Texts = Texts {
     settings_a11y: "Réglages",
     settings_close: "Fermer les réglages",
     settings_layout: "Disposition",
-    settings_more_sections: "D'autres sections viendront ici.",
     settings_placement: "Où va un nouveau terminal",
     settings_split: "Diviser le terminal actif",
     settings_split_help: "Le long de son côté le plus long. Les autres tuiles ne bougent pas.",
@@ -3513,6 +3543,11 @@ pub const FR: Texts = Texts {
     settings_close_drawer_help: "Le rouvrir garde le terminal en plein écran.",
     settings_min_tile: "Plus petite tuile avant qu'un nouveau terminal devienne un onglet",
     settings_min_tile_size: |cols, rows| format!("{cols} colonnes × {rows} lignes"),
+    settings_general: "Général",
+    settings_language: "Langue de l'interface",
+    settings_language_system: |name| format!("Langue du système ({name})"),
+    settings_language_forced: "Imposée par la variable d'environnement TCANVAS_LANG.",
+    language_name: "Français",
     drop_here: |name| format!("Mettre {name} ici"),
     drop_swap: |name| format!("Échanger avec {name}"),
     key_drag_tile: "Barre de titre ou onglet, glissé sur un autre terminal : le mettre de ce côté, ou les échanger au milieu",
@@ -3564,6 +3599,22 @@ mod tests {
         for tag in ["en-US", "en_GB.UTF-8", "de-DE", "es", "C", "POSIX", "", "fra", "frisian"] {
             assert_eq!(from_locale(tag), Lang::En, "{tag}");
         }
+    }
+
+    #[test]
+    fn the_forced_language_wins_then_the_chosen_one_then_the_system() {
+        let never = || panic!("the system is asked only when nothing else says");
+        assert_eq!(resolve(Some(Lang::Fr), Some(Lang::En), never), Lang::Fr);
+        assert_eq!(resolve(Some(Lang::En), None, never), Lang::En);
+        assert_eq!(resolve(None, Some(Lang::Fr), never), Lang::Fr);
+        assert_eq!(resolve(None, None, || Lang::Fr), Lang::Fr);
+        assert_eq!(resolve(None, None, || Lang::En), Lang::En);
+    }
+
+    #[test]
+    fn each_language_is_named_in_itself() {
+        assert_eq!((EN.language_name, FR.language_name), ("English", "Fran\u{e7}ais"));
+        assert_eq!((FR.settings_language_system)(EN.language_name), "Langue du syst\u{e8}me (English)");
     }
 
     #[test]

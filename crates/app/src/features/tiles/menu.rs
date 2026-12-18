@@ -85,7 +85,7 @@ pub fn layout_button(ui: &mut Ui, p: &Project, right: f32, show_text: bool, even
             ui.close();
         }
         if widgets::menu_row(ui, None, t().layout_settings).clicked() {
-            events.push(Event::OpenSettings);
+            events.push(Event::OpenSettings(crate::features::settings::Section::Layout));
             ui.close();
         }
     });

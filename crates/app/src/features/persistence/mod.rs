@@ -82,6 +82,15 @@ impl Persistence {
         &self.path
     }
 
+    /// The language chosen in the saved settings, read before the rest of the layout so that what
+    /// loading says (an error, a recovered project's name) is in that language. `None`: the
+    /// system's, or nothing readable.
+    pub fn saved_language(&self) -> Option<crate::shell::i18n::Lang> {
+        let text = fs::read_to_string(&self.path).ok()?;
+        let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+        Settings::from_value(value.get("settings")?).language.lang()
+    }
+
     /// Loads the layout. A missing file gives an empty one; a corrupt file is renamed to
     /// `layout.json.corrupt-<timestamp>` and reported.
     pub fn load(&mut self, world: &mut World) {
@@ -274,7 +283,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::features::settings::{MinTile, Placement};
+    use crate::features::settings::{Language, MinTile, Placement};
     use crate::features::tiles::{Dir, Node};
     use crate::shell::world::{CommandTemplate, QuickMessage, RECOVERED_PROJECT};
 
@@ -348,7 +357,7 @@ mod tests {
         w.changes_list_width = Some(260.0);
         w.changes_wrap = true;
         w.diff_side_by_side = true;
-        w.settings = Settings { placement: Placement::Ask, keep: 0.7, larger_text_in_full_screen: true, close_drawer_in_full_screen: false, min_tile: MinTile::Large };
+        w.settings = Settings { placement: Placement::Ask, keep: 0.7, larger_text_in_full_screen: true, close_drawer_in_full_screen: false, min_tile: MinTile::Large, language: Language::En };
         w
     }
 
@@ -474,6 +483,27 @@ mod tests {
     /// Settings this version cannot read in full (a newer app's choice, a hand edit): what it can
     /// read is kept, the rest takes its default, and the layout loads.
     #[test]
+    fn the_saved_language_is_read_before_the_layout_even_from_an_odd_file() {
+        use crate::shell::i18n::Lang;
+        let dir = temp_dir("saved-language");
+        fs::create_dir_all(&dir).unwrap();
+        let p = Persistence::new(&dir);
+        assert_eq!(p.saved_language(), None, "no file");
+        for (json, lang) in [
+            (r#"{"settings":{"language":"fr"},"cards":"not a list"}"#, Some(Lang::Fr)),
+            (r#"{"settings":{"language":"en"}}"#, Some(Lang::En)),
+            (r#"{"settings":{"language":"system"}}"#, None),
+            (r#"{"settings":{"language":"de"}}"#, None),
+            (r#"{"settings":"odd"}"#, None),
+            ("not json", None),
+        ] {
+            fs::write(dir.join("layout.json"), json).unwrap();
+            assert_eq!(p.saved_language(), lang, "{json}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn settings_it_cannot_read_take_their_defaults_and_the_layout_loads() {
         let dir = temp_dir("odd-settings");
         fs::create_dir_all(&dir).unwrap();
@@ -484,7 +514,10 @@ mod tests {
         let mut p = Persistence::new(&dir);
         p.load(&mut w);
         assert_eq!(p.last_error, None);
-        assert_eq!(w.settings, Settings { placement: Placement::Split, keep: 0.65, larger_text_in_full_screen: true, close_drawer_in_full_screen: false, min_tile: MinTile::Medium });
+        assert_eq!(
+            w.settings,
+            Settings { placement: Placement::Split, keep: 0.65, larger_text_in_full_screen: true, close_drawer_in_full_screen: false, min_tile: MinTile::Medium, language: Language::System }
+        );
         fs::remove_dir_all(dir).unwrap();
     }
 

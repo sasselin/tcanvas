@@ -109,12 +109,21 @@ fn real_terminals_end_to_end() {
         eprintln!("TCANVAS_E2E_AGENT missing: test skipped");
         return;
     };
+    // Never the user's real home: their rc files can ask something at startup and take what the
+    // test types (oh-my-zsh's "Would you like to update? [Y/n]" reads one key, once due), or print
+    // before the prompt. Empty rc files (zsh would run its new user menu without one).
+    let out = in_wsl("mktemp").args(["-d", "/tmp/tcanvas-e2e-home-XXXXXX"]).output().unwrap();
+    let home = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    assert!(out.status.success() && !home.is_empty(), "mktemp in WSL");
+    let rc = r#"cd "$1" && : > .zshrc && : > .bashrc && echo '. ~/.bashrc' > .bash_profile"#;
+    assert!(in_wsl("sh").args(["-c", rc, "rc", &home]).status().unwrap().success(), "scratch rc files");
     // SAFETY: only test in this binary, set before any other app thread exists.
     unsafe {
         std::env::set_var("TCANVAS_TMUX_SOCKET", &socket);
         std::env::set_var("TCANVAS_AGENT", &agent);
+        std::env::set_var("TCANVAS_TEST_HOME", &home);
     }
-    let cleanup = scopeguard(socket.clone(), dir.clone());
+    let cleanup = scopeguard(socket.clone(), dir.clone(), home.clone());
 
     // 1. A new terminal starts a tmux session and shows a shell.
     let mut h = harness(&dir);
@@ -292,11 +301,11 @@ fn wait_closed(h: &mut Harness<'_, App>, socket: &str, session: &str, procs: &[S
     }
 }
 
-/// Cleans up the tmux server and the folder even if the test fails.
-struct Cleanup(String, PathBuf);
+/// Cleans up the tmux server, the folder and the scratch home (in WSL) even if the test fails.
+struct Cleanup(String, PathBuf, String);
 
-fn scopeguard(socket: String, dir: PathBuf) -> Cleanup {
-    Cleanup(socket, dir)
+fn scopeguard(socket: String, dir: PathBuf, home: String) -> Cleanup {
+    Cleanup(socket, dir, home)
 }
 
 impl Drop for Cleanup {
@@ -306,5 +315,6 @@ impl Drop for Cleanup {
         let rm = format!("rm -f \"${{TMUX_TMPDIR:-/tmp}}/tmux-$(id -u)/{}\"", self.0);
         let _ = in_wsl("sh").args(["-c", &rm]).output();
         let _ = std::fs::remove_dir_all(&self.1);
+        let _ = in_wsl("rm").args(["-rf", &self.2]).status();
     }
 }
