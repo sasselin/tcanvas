@@ -12,7 +12,7 @@ pub mod tree;
 pub mod view;
 
 pub use actions::{TextChange, full_screen_target, handle};
-pub use tree::{Branch, Dir, Layout, LeafRect, Node, Path, Placed, Preset, Side, SplitRule, Splitter, Tiles, grid};
+pub use tree::{Branch, Dir, Layout, LeafRect, Node, Path, Preset, Side, SplitRule, Splitter, Tiles, grid};
 
 use egui::{Rect, Vec2, vec2};
 
@@ -75,11 +75,6 @@ pub fn put(tiles: &mut Tiles, id: &str, target: Option<&str>, spot: Spot, keep: 
     }
 }
 
-/// The terminal shown in each tile.
-pub fn shown(tiles: &Tiles) -> Vec<CardId> {
-    tiles.layout(Rect::from_min_size(egui::Pos2::ZERO, Vec2::splat(1000.0))).leaves.into_iter().map(|l| l.active).collect()
-}
-
 /// A change of a project's tiles asked for by the user (`Event::ArrangeTiles`).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Arrange {
@@ -95,7 +90,8 @@ pub enum Arrange {
     Swap(CardId, CardId),
 }
 
-/// Applies a change of the tiles. A layout preset leaves full screen: the user wants to see it.
+/// Applies a change of the tiles. A layout preset and "Even all sizes" leave full screen: the user
+/// wants to see the layout they change.
 pub fn arrange(tiles: &mut Tiles, how: &Arrange) -> bool {
     let before = tiles.clone();
     match how {
@@ -103,7 +99,10 @@ pub fn arrange(tiles: &mut Tiles, how: &Arrange) -> bool {
             tiles.leave_full_screen();
             tiles.apply_preset(*preset);
         }
-        Arrange::EvenAll => tiles.even_all(),
+        Arrange::EvenAll => {
+            tiles.leave_full_screen();
+            tiles.even_all();
+        }
         Arrange::Dock { moving, target, side } => {
             tiles.dock(moving, target, *side);
         }
@@ -170,11 +169,6 @@ pub fn tile_rect(tiles: &Tiles, id: &str, room: Rect) -> Option<Rect> {
     tiles.layout(inner(room)).leaf_of(id).map(|l| l.rect.shrink(TILE_PAD))
 }
 
-/// The lines between tiles (none while a terminal is full screen).
-pub fn splitters(tiles: &Tiles, room: Rect) -> Vec<Splitter> {
-    frame(tiles, room).splitters
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -197,12 +191,12 @@ mod tests {
         assert_eq!(b.min.x - a.max.x, 2.0 * TILE_PAD);
         assert_eq!((a.width(), b.width()), (592.0, 592.0));
         assert_eq!(tile_rect(&t, "b", room()), Some(b));
-        assert_eq!(splitters(&t, room()).len(), 1);
+        assert_eq!(frame(&t, room()).splitters.len(), 1);
         t.full_screen = Some("b".into());
         assert_eq!(screens(&t, room()), alone("b"));
-        assert!(splitters(&t, room()).is_empty());
+        assert!(frame(&t, room()).splitters.is_empty());
         t.full_screen = None;
-        t.add_tab("c", "b");
+        t.add_tab_with("c", "b", true);
         assert_eq!(screens(&t, room())[1].tabs, ["b", "c"], "a tab shows with its tile's others");
         assert_eq!(screens(&t, room())[1].card, "c");
     }
@@ -225,7 +219,15 @@ mod tests {
         assert!(arrange(&mut t, &Arrange::Preset(Preset::Columns)));
         assert_eq!((t.root.clone(), t.full_screen.clone()), (crate::features::tiles::tree::chain(&["c".into(), "b".into(), "a".into()], Dir::Row), None));
         assert!(!arrange(&mut t, &Arrange::EvenAll), "already even");
+        t.full_screen = Some("a".into());
+        assert!(arrange(&mut t, &Arrange::EvenAll), "out of full screen, even when already even");
+        assert_eq!(t.full_screen, None);
         assert!(!arrange(&mut t, &Arrange::Swap("a".into(), "a".into())));
+    }
+
+    /// The terminal shown in each tile.
+    fn shown(t: &Tiles) -> Vec<CardId> {
+        screens(t, room()).into_iter().map(|s| s.card).collect()
     }
 
     #[test]

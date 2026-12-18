@@ -2,7 +2,8 @@
 //! name (and status word while there is room), the shown one underlined. What does not fit gives
 //! way (`strip`): the words of the hidden tabs, then the shown one's, then the names shrink evenly,
 //! then the last hidden tabs go behind a "+N" button that lists them. A click on a hidden tab shows
-//! it; dragged, a tab moves its terminal like its title bar (`arrange`).
+//! it; dragged, a tab moves its terminal like its title bar (`arrange`); a right click opens its
+//! terminal's menu (on "+N": the shown one's, as on the rest of the title bar).
 
 use egui::{Align2, CornerRadius, FontId, Id, Rect, Sense, Ui, pos2, vec2};
 use protocol::TermStatus;
@@ -143,6 +144,9 @@ pub struct TabsOut {
     pub drag: Option<CardId>,
     /// Where "+N" is, when shown.
     pub more: Option<Rect>,
+    /// What a right click on a hidden tab or on "+N" opens the menu of: the tab's terminal, the
+    /// shown one for "+N".
+    pub menus: Vec<(CardId, egui::Response)>,
 }
 
 fn name_font() -> FontId {
@@ -176,7 +180,7 @@ pub fn tabs_ui(ui: &mut Ui, world: &World, id: &str, tabs: &[CardId], title: Rec
     let start = title.min.x + LEFT;
     let s = strip(right - start, active, &wants);
     let y = title.center().y;
-    let mut out = TabsOut { end: start + s.end, drag: None, more: None };
+    let mut out = TabsOut { end: start + s.end, drag: None, more: None, menus: Vec::new() };
     let several = cards.len() > 1;
     let eid = Id::unique(("card", id));
     for (i, (card, fit)) in cards.iter().zip(&s.tabs).enumerate() {
@@ -211,6 +215,7 @@ pub fn tabs_ui(ui: &mut Ui, world: &World, id: &str, tabs: &[CardId], title: Rec
                 if resp.drag_started_by(egui::PointerButton::Primary) {
                     out.drag = Some(card.id.clone());
                 }
+                out.menus.push((card.id.clone(), resp));
             }
         }
     }
@@ -224,6 +229,7 @@ pub fn tabs_ui(ui: &mut Ui, world: &World, id: &str, tabs: &[CardId], title: Rec
         let fill = if resp.hovered() { theme::SURFACE_HI } else { theme::BG };
         painter.rect_filled(rect, CornerRadius::same(theme::RADIUS), fill);
         painter.text(rect.center(), Align2::CENTER_CENTER, format!("+{}", hidden.len()), FontId::proportional(12.0), theme::TEXT);
+        out.menus.push((id.to_string(), resp.clone()));
         widgets::menu(&resp, 220.0, false, |ui| {
             for &i in &hidden {
                 if widgets::menu_row(ui, None, &(t().tab_a11y)(&names[i])).clicked() {

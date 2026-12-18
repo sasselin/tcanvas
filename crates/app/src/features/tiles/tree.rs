@@ -341,17 +341,6 @@ pub fn clamp_ratio(ratio: f32) -> f32 {
     if ratio.is_finite() { ratio.clamp(MIN_RATIO, MAX_RATIO) } else { 0.5 }
 }
 
-/// Where `add_split` put the new terminal.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Placed {
-    /// Alone: the project had no terminal.
-    Alone,
-    Beside(Side),
-    Tab,
-    /// Nowhere: it was in the tree already, nothing changed.
-    Already,
-}
-
 /// What "split the active terminal" needs to know.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SplitRule {
@@ -499,21 +488,17 @@ impl Tiles {
     /// "Split the active terminal": the tile of `target` (or the last one) is split along its
     /// longer side; it keeps `rule.keep` and `new` gets the rest. When that half would be smaller
     /// than `rule.min`, the other direction, else a tab in that tile.
-    pub fn add_split(&mut self, new: &str, target: Option<&str>, room: Rect, rule: SplitRule) -> Placed {
-        self.add_split_around(new, target, room, rule, None)
-    }
-
-    /// `add_split` in the background, around `busy` (a terminal the user is answering): its tile is
-    /// never the one split while there is another (the last other one in tree order is), and when
-    /// it is the only one it is split even below the smallest tile, never covered by a tab. A tab
-    /// added elsewhere does not come to the front.
-    pub fn add_split_around(&mut self, new: &str, target: Option<&str>, room: Rect, rule: SplitRule, busy: Option<&str>) -> Placed {
+    /// With `busy` (a terminal the user is answering), around it: its tile is never the one split
+    /// while there is another (the last other one in tree order is), and when it is the only one it
+    /// is split even below the smallest tile, never covered by a tab. A tab added elsewhere does not
+    /// come to the front then.
+    pub fn add_split_around(&mut self, new: &str, target: Option<&str>, room: Rect, rule: SplitRule, busy: Option<&str>) {
         if self.contains(new) {
-            return Placed::Already;
+            return;
         }
         let Some(mut target) = self.target_or_last(target) else {
             self.root = Some(Node::leaf(new));
-            return Placed::Alone;
+            return;
         };
         let busy_tile = busy.and_then(|b| self.root.as_ref()?.path_of(b));
         let tile_of = |t: &Tiles, id: &str| t.root.as_ref().and_then(|r| r.path_of(id));
@@ -534,14 +519,8 @@ impl Tiles {
         // The only tile, someone answering in it: split anyway, along its longer side.
         let side = side.or(only_tile.then_some(if wide { Side::Right } else { Side::Bottom }));
         match side {
-            Some(side) => {
-                self.add_beside(new, &target, side, rule.keep);
-                Placed::Beside(side)
-            }
-            None => {
-                self.add_tab_with(new, &target, busy.is_none());
-                Placed::Tab
-            }
+            Some(side) => self.add_beside(new, &target, side, rule.keep),
+            None => self.add_tab_with(new, &target, busy.is_none()),
         }
     }
 
@@ -573,11 +552,6 @@ impl Tiles {
         if let Some(root) = &mut self.root {
             root.replace_at(&path, |old| if side.comes_first() { Node::split(side.dir(), 1.0 - keep, node, old) } else { Node::split(side.dir(), keep, old, node) });
         }
-    }
-
-    /// `new` as a tab of the tile of `target` (or the last one), shown.
-    pub fn add_tab(&mut self, new: &str, target: &str) {
-        self.add_tab_with(new, target, true);
     }
 
     /// `new` as a tab of the tile of `target` (or the last one); `show`: in front, else behind the
@@ -989,10 +963,48 @@ mod tests {
         SplitRule { keep: 0.6, min: vec2(400.0, 240.0) }
     }
 
+    /// Where `add_split_around` put a new terminal, read from the tree.
+    #[derive(Debug, PartialEq)]
+    enum Placed {
+        Alone,
+        Beside(Side),
+        Tab,
+        /// Nowhere: it was in the tree already, nothing changed.
+        Already,
+    }
+
+    fn split_around(t: &mut Tiles, new: &str, target: Option<&str>, room: Rect, rule: SplitRule, busy: Option<&str>) -> Placed {
+        let before = t.clone();
+        t.add_split_around(new, target, room, rule, busy);
+        if *t == before {
+            return Placed::Already;
+        }
+        let root = t.root.as_ref().expect("a tree");
+        let path = root.path_of(new).expect("placed");
+        if matches!(root.at(&path), Some(Node::Leaf { tabs, .. }) if tabs.len() > 1) {
+            return Placed::Tab;
+        }
+        let Some((last, parent)) = path.split_last() else { return Placed::Alone };
+        match (root.at(parent), last) {
+            (Some(Node::Split { dir: Dir::Row, .. }), Branch::First) => Placed::Beside(Side::Left),
+            (Some(Node::Split { dir: Dir::Row, .. }), Branch::Second) => Placed::Beside(Side::Right),
+            (Some(Node::Split { dir: Dir::Column, .. }), Branch::First) => Placed::Beside(Side::Top),
+            _ => Placed::Beside(Side::Bottom),
+        }
+    }
+
+    fn split(t: &mut Tiles, new: &str, target: Option<&str>, room: Rect, rule: SplitRule) -> Placed {
+        split_around(t, new, target, room, rule, None)
+    }
+
+    fn tab(t: &mut Tiles, new: &str, target: &str) {
+        t.add_tab_with(new, target, true);
+    }
+
     fn with(names: &[&str]) -> Tiles {
         let mut t = Tiles::default();
         for n in names {
-            t.add_split(n, None, room(), rule());
+            split(&mut t, n, None, room(), rule());
         }
         t
     }
@@ -1020,7 +1032,7 @@ mod tests {
     #[test]
     fn the_first_terminal_fills_the_room() {
         let mut t = Tiles::default();
-        assert_eq!(t.add_split("a", None, room(), rule()), Placed::Alone);
+        assert_eq!(split(&mut t, "a", None, room(), rule()), Placed::Alone);
         let layout = t.layout(room());
         assert_eq!(layout.leaves.len(), 1);
         assert_eq!(layout.leaves[0].rect, room());
@@ -1031,8 +1043,8 @@ mod tests {
     #[test]
     fn a_second_then_a_third_give_one_large_left_and_two_stacked_right() {
         let mut t = with(&["a"]);
-        assert_eq!(t.add_split("b", Some("a"), room(), rule()), Placed::Beside(Side::Right));
-        assert_eq!(t.add_split("c", Some("b"), room(), rule()), Placed::Beside(Side::Bottom));
+        assert_eq!(split(&mut t, "b", Some("a"), room(), rule()), Placed::Beside(Side::Right));
+        assert_eq!(split(&mut t, "c", Some("b"), room(), rule()), Placed::Beside(Side::Bottom));
         let expected = Node::split(Dir::Row, 0.6, Node::leaf("a"), Node::split(Dir::Column, 0.6, Node::leaf("b"), Node::leaf("c")));
         assert_eq!(t.root, Some(expected));
         assert!(close(leaf_rect(&t, "a").width(), 720.0), "the split terminal keeps 60 %");
@@ -1043,7 +1055,7 @@ mod tests {
     #[test]
     fn without_a_target_the_last_tile_is_split() {
         let mut t = with(&["a", "b"]);
-        t.add_split("c", Some("gone"), room(), rule());
+        split(&mut t, "c", Some("gone"), room(), rule());
         assert_eq!(t.root.as_ref().unwrap().path_of("c"), Some(vec![Branch::Second, Branch::Second]));
     }
 
@@ -1052,23 +1064,23 @@ mod tests {
         // Wide but low: no room under it, room on its right.
         let low = Rect::from_min_size(Pos2::ZERO, vec2(2000.0, 400.0));
         let mut t = Tiles::default();
-        t.add_split("a", None, low, rule());
-        assert_eq!(t.add_split("b", Some("a"), low, rule()), Placed::Beside(Side::Right));
+        split(&mut t, "a", None, low, rule());
+        assert_eq!(split(&mut t, "b", Some("a"), low, rule()), Placed::Beside(Side::Right));
         // Narrow and tall: preferred under it, which fits.
         let tall = Rect::from_min_size(Pos2::ZERO, vec2(700.0, 1200.0));
         let mut t = Tiles::default();
-        t.add_split("a", None, tall, rule());
-        assert_eq!(t.add_split("b", Some("a"), tall, rule()), Placed::Beside(Side::Bottom));
+        split(&mut t, "a", None, tall, rule());
+        assert_eq!(split(&mut t, "b", Some("a"), tall, rule()), Placed::Beside(Side::Bottom));
         // Wide enough to prefer the side, too narrow for it: below.
         let wide = Rect::from_min_size(Pos2::ZERO, vec2(900.0, 700.0));
         let mut t = Tiles::default();
-        t.add_split("a", None, wide, rule());
-        assert_eq!(t.add_split("b", Some("a"), wide, rule()), Placed::Beside(Side::Bottom));
+        split(&mut t, "a", None, wide, rule());
+        assert_eq!(split(&mut t, "b", Some("a"), wide, rule()), Placed::Beside(Side::Bottom));
         // Too small both ways: a tab, shown.
         let small = Rect::from_min_size(Pos2::ZERO, vec2(900.0, 500.0));
         let mut t = Tiles::default();
-        t.add_split("a", None, small, rule());
-        assert_eq!(t.add_split("b", Some("a"), small, rule()), Placed::Tab);
+        split(&mut t, "a", None, small, rule());
+        assert_eq!(split(&mut t, "b", Some("a"), small, rule()), Placed::Tab);
         assert_eq!(t.root, Some(Node::Leaf { tabs: ids(&["a", "b"]), active: "b".into() }));
         valid(&t);
     }
@@ -1077,31 +1089,31 @@ mod tests {
     fn a_terminal_added_while_another_is_answered_leaves_its_tile_alone() {
         // Splitting the focused one would split the one answered: the last other tile is.
         let mut t = with(&["a", "b"]);
-        assert_eq!(t.add_split_around("c", Some("a"), room(), rule(), Some("a")), Placed::Beside(Side::Bottom));
+        assert_eq!(split_around(&mut t, "c", Some("a"), room(), rule(), Some("a")), Placed::Beside(Side::Bottom));
         assert_eq!(t.root.as_ref().unwrap().path_of("c"), Some(vec![Branch::Second, Branch::Second]));
         let before = t.layout(room()).leaf_of("a").unwrap().rect;
         // Too small there: a tab behind the one shown.
         let tight = SplitRule { keep: 0.6, min: vec2(700.0, 700.0) };
-        assert_eq!(t.add_split_around("d", Some("a"), room(), tight, Some("a")), Placed::Tab);
+        assert_eq!(split_around(&mut t, "d", Some("a"), room(), tight, Some("a")), Placed::Tab);
         assert_eq!(t.layout(room()).leaf_of("a").unwrap().rect, before, "never resized");
         let leaf = t.layout(room()).leaf_of("d").unwrap().clone();
         assert!(leaf.tabs == ["c", "d"] && leaf.active == "c", "added behind the last other one: {leaf:?}");
         // A tab of the answered tile counts as that tile.
         let mut t = with(&["a"]);
-        t.add_tab("b", "a");
-        t.add_split("c", Some("a"), room(), rule());
-        assert_eq!(t.add_split_around("d", Some("b"), room(), rule(), Some("a")), Placed::Beside(Side::Bottom));
+        tab(&mut t, "b", "a");
+        split(&mut t, "c", Some("a"), room(), rule());
+        assert_eq!(split_around(&mut t, "d", Some("b"), room(), rule(), Some("a")), Placed::Beside(Side::Bottom));
         assert_eq!(t.root.as_ref().unwrap().path_of("d"), Some(vec![Branch::Second, Branch::Second]));
         // The only tile, too small to split: split anyway, never a tab over it.
         let small = Rect::from_min_size(Pos2::ZERO, vec2(500.0, 300.0));
         let mut t = Tiles::default();
-        t.add_split("a", None, small, rule());
-        assert_eq!(t.add_split_around("b", None, small, rule(), Some("a")), Placed::Beside(Side::Right));
+        split(&mut t, "a", None, small, rule());
+        assert_eq!(split_around(&mut t, "b", None, small, rule(), Some("a")), Placed::Beside(Side::Right));
         assert!(t.shows("a") && t.shows("b"));
         // Nobody answered: as before.
         let mut t = Tiles::default();
-        t.add_split("a", None, small, rule());
-        assert_eq!(t.add_split_around("b", None, small, rule(), None), Placed::Tab);
+        split(&mut t, "a", None, small, rule());
+        assert_eq!(split_around(&mut t, "b", None, small, rule(), None), Placed::Tab);
         assert!(t.shows("b"));
         valid(&t);
     }
@@ -1110,10 +1122,10 @@ mod tests {
     fn adding_a_terminal_already_there_changes_nothing() {
         let mut t = with(&["a", "b"]);
         let before = t.clone();
-        assert_eq!(t.add_split("a", None, room(), rule()), Placed::Already);
+        assert_eq!(split(&mut t, "a", None, room(), rule()), Placed::Already);
         t.add_grid("b");
         t.add_beside("a", "b", Side::Left, 0.6);
-        t.add_tab("b", "a");
+        tab(&mut t, "b", "a");
         assert_eq!(t, before);
     }
 
@@ -1159,7 +1171,7 @@ mod tests {
     #[test]
     fn a_tab_goes_in_the_tile_of_its_target() {
         let mut t = with(&["a", "b"]);
-        t.add_tab("n", "a");
+        tab(&mut t, "n", "a");
         assert_eq!(t.root.as_ref().unwrap().at(&[Branch::First]), Some(&Node::Leaf { tabs: ids(&["a", "n"]), active: "n".into() }));
         assert_eq!(t.cards(), ids(&["a", "n", "b"]));
         assert!(t.set_active("a"));
@@ -1183,8 +1195,8 @@ mod tests {
     #[test]
     fn closing_a_tab_shows_another_one_and_keeps_the_tile() {
         let mut t = with(&["a"]);
-        t.add_tab("b", "a");
-        t.add_tab("c", "a");
+        tab(&mut t, "b", "a");
+        tab(&mut t, "c", "a");
         t.remove("c");
         assert_eq!(t.root, Some(Node::Leaf { tabs: ids(&["a", "b"]), active: "a".into() }));
     }
@@ -1210,8 +1222,8 @@ mod tests {
         assert!(!t.swap("a", "a") && !t.swap("a", "zz"));
         // Two tabs of one tile trade their order, the tile goes on showing the same one.
         let mut t = with(&["a"]);
-        t.add_tab("b", "a");
-        t.add_tab("c", "a");
+        tab(&mut t, "b", "a");
+        tab(&mut t, "c", "a");
         t.set_active("b");
         assert!(t.swap("a", "c"));
         assert_eq!(t.root, Some(Node::Leaf { tabs: ids(&["c", "b", "a"]), active: "b".into() }));
@@ -1231,7 +1243,7 @@ mod tests {
         valid(&t);
         // A tab docks out of its own tile.
         let mut t = with(&["a"]);
-        t.add_tab("b", "a");
+        tab(&mut t, "b", "a");
         t.dock("b", "a", Side::Right);
         assert_eq!(t.root, Some(Node::split(Dir::Row, 0.5, Node::leaf("a"), Node::leaf("b"))));
     }
@@ -1305,8 +1317,8 @@ mod tests {
     #[test]
     fn presets_rebuild_in_tree_order_and_take_tabs_apart() {
         let mut t = with(&["a", "b"]);
-        t.add_tab("c", "b");
-        t.add_tab("d", "a");
+        tab(&mut t, "c", "b");
+        tab(&mut t, "d", "a");
         let order = t.cards();
         assert_eq!(order, ids(&["a", "d", "b", "c"]));
         t.apply_preset(Preset::MainStack);
@@ -1361,7 +1373,7 @@ mod tests {
         assert_eq!(t.neighbor("c", Side::Left, room()).as_deref(), Some("b"));
         // A tile with tabs answers with the one it shows.
         let mut t = with(&["a", "b"]);
-        t.add_tab("c", "b");
+        tab(&mut t, "c", "b");
         assert_eq!(t.neighbor("a", Side::Right, room()).as_deref(), Some("c"));
     }
 
@@ -1372,7 +1384,7 @@ mod tests {
         t.full_screen = Some("gone".into());
         let cards = ids(&["a", "b", "new"]);
         let changed = t.ensure(&cards, |t, id| {
-            t.add_split(id, None, room(), rule());
+            split(t, id, None, room(), rule());
         });
         assert!(changed);
         assert_eq!(t.cards(), cards);
@@ -1476,7 +1488,7 @@ mod tests {
     #[test]
     fn full_screen_shows_a_tab_that_was_hidden() {
         let mut t = with(&["a"]);
-        t.add_tab("b", "a");
+        tab(&mut t, "b", "a");
         assert!(t.shows("b") && !t.shows("a"));
         t.enter_full_screen("a", room(), true);
         assert_eq!(t.layout(room()).leaves[0].active, "a");
@@ -1490,7 +1502,7 @@ mod tests {
     #[test]
     fn tiles_survive_a_json_round_trip_and_defaults_stay_out() {
         let mut t = with(&["a", "b", "c"]);
-        t.add_tab("d", "c");
+        tab(&mut t, "d", "c");
         t.set_text_size("b", 130);
         t.enter_full_screen("a", room(), true);
         let json = serde_json::to_string(&t).unwrap();

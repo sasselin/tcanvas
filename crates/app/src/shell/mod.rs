@@ -79,6 +79,9 @@ pub struct App {
     pub updates: Updates,
     shortcuts: Vec<Shortcut>,
     held_key: HeldKey,
+    /// Escape was pressed while a tile was dragged or a new terminal waited for its place: it
+    /// cancels that, and nothing else reads it (`route_input`).
+    arrange_escape: bool,
     /// The window was asked to close while a text was being sent: it closes once that went through.
     closing: bool,
     /// Shown in the rail: `version::current()`, pinned by the screenshot scenes so the README
@@ -116,6 +119,7 @@ impl App {
             persistence,
             shortcuts: Vec::new(),
             held_key: HeldKey::default(),
+            arrange_escape: false,
             closing: false,
             version: version::current(),
         }
@@ -195,6 +199,13 @@ impl App {
     /// `text_field`: a field has the keyboard: what it does with Ctrl+Shift+Z (redo) and
     /// Ctrl+Shift+arrows (select words) stays with it.
     fn route_input(&mut self, events: &mut Vec<egui::Event>, typing_elsewhere: bool, text_field: bool) {
+        // A drag or the zones of a new terminal take Escape for themselves: taken out here, before
+        // egui or any field sees it (an open reply would close too).
+        if self.cards.arranging() {
+            let before = events.len();
+            events.retain(|ev| !matches!(ev, egui::Event::Key { key: egui::Key::Escape, pressed: true, .. }));
+            self.arrange_escape |= events.len() != before;
+        }
         let to = self.world.focused.as_ref().filter(|_| !typing_elsewhere);
         self.held_key.drop_repeats(events, to, Instant::now());
         events.retain(|ev| match shortcut_of(ev) {
@@ -273,6 +284,9 @@ impl App {
 
         self.world.window_focused = ctx.input(|i| i.focused);
         let mut events = Vec::new();
+        if std::mem::take(&mut self.arrange_escape) {
+            self.cards.cancel_arrange();
+        }
         self.run_shortcuts(&ctx, &mut events);
         if give_back {
             events.push(Event::ReturnKeyboard);

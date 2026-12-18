@@ -1,5 +1,6 @@
 //! The header's "Layout" button and its menu: the layout presets (rebuilt from the terminals in tree
-//! order), "Even all sizes" and the way to the layout settings. Disabled under two terminals.
+//! order), "Even all sizes" and the way to the layout settings. Under two terminals, only the way
+//! to the settings works: there is nothing to arrange.
 
 use egui::{CornerRadius, FontId, Id, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 
@@ -52,34 +53,34 @@ pub fn layout_button(ui: &mut Ui, p: &Project, right: f32, show_text: bool, even
     let width = if show_text { full } else { icon };
     let rect = Rect::from_min_size(pos2(right - width, ui.max_rect().center().y - CONTROL_H / 2.0), vec2(width, CONTROL_H));
     let count = p.tiles.cards().len();
-    let enabled = count >= 2;
+    let arrangeable = count >= 2;
     let id = Id::unique(("layout-menu", &p.id));
-    let resp = ui.add_enabled_ui(enabled, |ui| ui.interact(rect, id, Sense::click())).inner;
-    let resp = widgets::named(resp, t().layout_a11y);
+    let resp = widgets::named(ui.interact(rect, id, Sense::click()), t().layout_a11y);
     let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
     let corners = CornerRadius::same(theme::RADIUS);
-    if enabled && (open || resp.hovered()) {
+    if open || resp.hovered() {
         ui.painter().rect_filled(rect, corners, theme::SURFACE_HI);
     }
     ui.painter().rect_stroke(rect, corners, Stroke::new(1.0, if resp.has_focus() { theme::FOCUS } else { theme::LINE }), StrokeKind::Inside);
-    let color = if enabled { theme::TEXT } else { theme::TEXT_DIM };
+    let color = theme::TEXT;
     let (x, y) = (rect.min.x + MENU_PAD, rect.center().y);
     widgets::icon_at(ui, x, y, MENU_ICON, Icon::Layout, color);
     if show_text {
         let galley = widgets::line(ui, t().layout_button, font(), color, full);
         widgets::text_at(ui, x + MENU_ICON + ICON_GAP, y, galley);
     }
-    let resp = resp.on_hover_text(t().layout_hint).on_disabled_hover_text(t().layout_disabled_hint);
+    let resp = resp.on_hover_text(t().layout_hint);
     widgets::menu(&resp, MENU_W, true, |ui| {
-        widgets::menu_title(ui, &(t().layout_title)(count), 7.0, 5.0);
+        let title = if arrangeable { (t().layout_title)(count) } else { t().layout_disabled_hint.to_string() };
+        widgets::menu_title(ui, &title, 7.0, 5.0);
         for preset in Preset::ALL {
-            if widgets::menu_row(ui, Some(preset_icon(preset)), preset_name(preset)).clicked() {
+            if widgets::menu_row_enabled(ui, Some(preset_icon(preset)), preset_name(preset), arrangeable).clicked() {
                 events.push(Event::ArrangeTiles(p.id.clone(), Arrange::Preset(preset)));
                 ui.close();
             }
         }
         widgets::menu_rule(ui);
-        if widgets::menu_row(ui, None, t().even_all_sizes).clicked() {
+        if widgets::menu_row_enabled(ui, None, t().even_all_sizes, arrangeable).clicked() {
             events.push(Event::ArrangeTiles(p.id.clone(), Arrange::EvenAll));
             ui.close();
         }

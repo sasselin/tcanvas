@@ -226,11 +226,14 @@ pub fn sections() -> Vec<Section> {
                 row(vec![Combo::plain(Input::RightClick)], tx.key_card_menu),
                 row(vec![Combo::plain(Input::Click)], tx.key_show_tab),
                 row(vec![Combo::plain(Input::Drag)], tx.key_drag_tile),
+                row(vec![Combo::plain(Input::Click)], tx.key_ask_zone),
                 row(vec![Combo::plain(Input::Key(Key::Escape))], tx.key_drag_cancel),
                 row(vec![Combo::plain(Input::Drag)], tx.key_split_resize),
                 row(vec![Combo::plain(Input::DoubleClick)], tx.key_split_even),
+                row(vec![Combo::plain(Input::Click)], tx.key_full_screen_button),
                 row(vec![Combo::plain(Input::DoubleClick)], tx.key_title_full_screen),
                 row(vec![Combo::ctrl(Input::Wheel)], tx.key_text_size),
+                row(vec![Combo::plain(Input::Click)], tx.key_layout_menu),
             ],
         },
         Section {
@@ -263,6 +266,7 @@ pub fn sections() -> Vec<Section> {
                 row(vec![Combo::plain(Input::DoubleClick)], tx.key_changes_split_reset),
                 row(vec![Combo::plain(Input::RightClick)], tx.key_task_menu),
                 row(vec![Combo::ctrl(Input::Click)], tx.key_filter_combine),
+                row(vec![Combo::plain(Input::Click)], tx.key_settings),
             ],
         },
     ]
@@ -317,6 +321,11 @@ mod tests {
             ("Ctrl+Shift+arrows", "Go to the terminal next to the focused one"),
             ("Ctrl+Shift+Alt+arrows", "Swap the focused terminal with the one next to it"),
             ("double-click", "Title bar of a terminal: full screen, or back to the layout"),
+            ("click", "Full screen button of a title bar: full screen, or back to the layout"),
+            ("click", "Zone over a terminal, when choosing where a new one goes: put it there (left, right, above, below, as a tab)"),
+            ("click", "Layout button, at the top: arrange the terminals, even their sizes, layout settings"),
+            ("click", "Gear, at the right end of the status bar: settings"),
+            ("right-click", "Title bar or tab: terminal menu (on +N: the shown one's)"),
             ("Ctrl+wheel", "Over a terminal: larger or smaller text"),
         ] {
             assert!(rows.iter().any(|(c, a)| c == combo && *a == action), "{combo}: {action}");

@@ -520,6 +520,16 @@ impl TerminalCards {
         self.rename.is_some() || self.confirm_close.is_some() || self.arrange.busy()
     }
 
+    /// A tile is dragged or a new terminal waits for its place: Escape is theirs (`App::route_input`).
+    pub fn arranging(&self) -> bool {
+        self.arrange.busy()
+    }
+
+    /// Escape: the drag or the new terminal waiting for its place is given up.
+    pub fn cancel_arrange(&mut self) {
+        self.arrange.cancel();
+    }
+
     /// A new terminal waits for the user to choose where it goes (`Place::Ask`).
     pub fn asking_place(&self) -> bool {
         self.arrange.pending.is_some()
@@ -918,8 +928,20 @@ impl TerminalCards {
         let icon = Rect::from_center_size(full_rect.center(), Vec2::splat(14.0));
         icons::paint(&title_painter, icon, if full { Icon::Restore } else { Icon::Fit }, if full_r.hovered() { theme::TEXT } else { theme::TEXT_DIM });
         let mut right = full_rect.min.x - 4.0;
+        // Its text size when it is not the normal one, against the buttons: its room is kept before
+        // the tabs are laid out, so that it shows however long the names are (they give way).
+        let chip = (text_size != TEXT_DEFAULT).then(|| title_painter.layout_no_wrap(format!("{text_size} %"), FontId::proportional(11.0), theme::TEXT)).and_then(|galley| {
+            let width = galley.size().x + 2.0 * SIZE_CHIP_PAD;
+            size_chip(title_rect.min.x + tabs::LEFT, right, width).map(|x| (galley, width, x))
+        });
+        let tabs_right = chip.as_ref().map_or(right, |(_, _, x)| x - SIZE_CHIP_GAP);
         // The tabs of the tile, left to right, before anything else on the bar.
-        let strip = tabs::tabs_ui(ui, world, &id, tabs, title_rect, right, events);
+        let strip = tabs::tabs_ui(ui, world, &id, tabs, title_rect, tabs_right, events);
+        for (card, resp) in &strip.menus {
+            if let Some(at) = world.cards.iter().position(|c| &c.id == card) {
+                resp.context_menu(|ui| self.context_menu(ui, world, at, events));
+            }
+        }
         // A drag with the main button moves a terminal: its title bar's (not one pressed on a button
         // or on "+N") or a tab's. Never while a new terminal waits for its place.
         let origin = ui.input(|i| i.pointer.press_origin());
@@ -933,21 +955,15 @@ impl TerminalCards {
             self.arrange.drag = Some(arrange::TileDrag { card, project, origin });
         }
         let label_rect = Rect::from_min_max(pos2(title_rect.min.x, dot.y), pos2(strip.end, dot.y));
-        // Its text size when it is not the normal one, against the buttons.
-        if text_size != TEXT_DEFAULT {
-            let label = format!("{text_size} %");
-            let galley = title_painter.layout_no_wrap(label, FontId::proportional(11.0), theme::TEXT);
+        if let Some((galley, width, x)) = chip {
             let size = galley.size();
-            let width = size.x + 2.0 * SIZE_CHIP_PAD;
-            if let Some(x) = size_chip(label_rect.max.x, right, width) {
-                let rect = Rect::from_min_size(pos2(x, dot.y - size.y / 2.0 - 2.0), vec2(width, size.y + 4.0));
-                title_painter.rect_filled(rect, CornerRadius::same((rect.height() / 2.0).min(255.0) as u8), BADGE_BG);
-                title_painter.galley(pos2(x + SIZE_CHIP_PAD, dot.y - size.y / 2.0), galley, theme::TEXT);
-                let a11y = (t().text_size_a11y)(text_size);
-                let r = ui.interact(rect, eid.with("text-size"), Sense::hover()).on_hover_text(format!("{a11y}  ({})", Combo::ctrl(Input::Wheel).format()));
-                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &a11y));
-                right = x - 8.0;
-            }
+            let rect = Rect::from_min_size(pos2(x, dot.y - size.y / 2.0 - 2.0), vec2(width, size.y + 4.0));
+            title_painter.rect_filled(rect, CornerRadius::same((rect.height() / 2.0).min(255.0) as u8), BADGE_BG);
+            title_painter.galley(pos2(x + SIZE_CHIP_PAD, dot.y - size.y / 2.0), galley, theme::TEXT);
+            let a11y = (t().text_size_a11y)(text_size);
+            let r = ui.interact(rect, eid.with("text-size"), Sense::hover()).on_hover_text(format!("{a11y}  ({})", Combo::ctrl(Input::Wheel).format()));
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &a11y));
+            right = x - 8.0;
         }
         let card = &world.cards[i];
         let prompt = header_prompt(card);
@@ -1318,30 +1334,54 @@ impl TerminalCards {
     /// A new terminal (`id`: chosen by the caller, else a new one), in `project` (else the open
     /// space), in `cwd` (else the group's folder), running `start` once. Its tile is placed as
     /// `place` says: by the placement setting (`World::add_card`), at a spot, or, for `Place::Ask`
-    /// (`asks`), once the user chose one (`Event::NewCardSpot`).
+    /// (`asks`), once the user chose one (`Event::NewCardSpot`). `by_hand`: asked for by the user,
+    /// not opening by itself (`create_card`).
     #[allow(clippy::too_many_arguments)]
-    fn new_card(&mut self, world: &mut World, id: Option<CardId>, project: Option<&str>, cwd: Option<String>, start: Option<Start>, place: Place, out: &mut Vec<Event>) {
+    fn new_card(&mut self, world: &mut World, id: Option<CardId>, project: Option<&str>, cwd: Option<String>, start: Option<Start>, place: Place, by_hand: bool, out: &mut Vec<Event>) {
         // With no project given, the terminal is born in the open space; without any project, in
         // a new one.
         let project = Self::project_for(world, project).unwrap_or_else(|| world.new_project((t().default_project_name)(1)));
         let p = world.project(&project).expect("known or just created");
         let cwd = cwd.or_else(|| p.cwd.clone());
+        // The terminal in view, when one is full screen: the new one goes next to it.
+        let full = p.tiles.full_screen.clone().filter(|f| p.tiles.contains(f));
         if self.asks(world, &project, place) {
             // The zones cover the tile in view: the full screen one, else the focused one.
-            let full = p.tiles.full_screen.clone().filter(|f| p.tiles.contains(f));
             let target = full.or_else(|| world.focused_in(&project)).or_else(|| p.tiles.cards().pop());
             self.arrange.pending = Some(arrange::Pending { project, cwd, start, target });
             return;
         }
         let spot = match place {
-            Place::At(spot) => Some((spot, world.focused_in(&project))),
+            Place::At(spot) => Some((spot, full.or_else(|| world.focused_in(&project)))),
             Place::Setting | Place::Ask => None,
         };
-        self.create_card(world, id, project, cwd, start, spot, out);
+        self.create_card(world, id, project, cwd, start, spot, by_hand, out);
     }
 
+    /// Creates the terminal and places its tile (`spot`: next to a terminal, else by the setting).
+    /// One made by hand (`by_hand`) while its project has a terminal full screen leaves full screen
+    /// first, so that the user sees where it went, and gets the keyboard. One opening by itself (a
+    /// worktree's, a task's) never changes full screen nor takes the keyboard from the terminal full
+    /// screen: it only takes its place in the layout behind it.
     #[allow(clippy::too_many_arguments)]
-    fn create_card(&mut self, world: &mut World, id: Option<CardId>, project: String, cwd: Option<String>, start: Option<Start>, spot: Option<(Spot, Option<CardId>)>, out: &mut Vec<Event>) {
+    fn create_card(
+        &mut self,
+        world: &mut World,
+        id: Option<CardId>,
+        project: String,
+        cwd: Option<String>,
+        start: Option<Start>,
+        spot: Option<(Spot, Option<CardId>)>,
+        by_hand: bool,
+        out: &mut Vec<Event>,
+    ) {
+        let full = world.project(&project).and_then(|p| p.tiles.full_screen.clone().filter(|f| p.tiles.contains(f)));
+        if by_hand
+            && full.is_some()
+            && let Some(t) = world.tiles_mut(&project)
+        {
+            t.leave_full_screen();
+        }
         let mut card = match id {
             Some(id) => Card::with_id(id, cwd),
             None => Card::new(cwd),
@@ -1354,6 +1394,13 @@ impl TerminalCards {
         match spot {
             Some((spot, target)) => world.add_card_at(card, spot, target.as_deref()),
             None => world.add_card(card),
+        }
+        if let Some(full) = full.filter(|_| !by_hand) {
+            // Behind the terminal full screen: a tab it became does not come before it either.
+            if let Some(t) = world.tiles_mut(&project) {
+                t.set_active(&full);
+            }
+            return;
         }
         // Go to the new terminal, ready to type in. Not while a reply is being written, next to the
         // screen it answers: this terminal opened by itself (its worktree is ready), or `App::frame`
@@ -1369,9 +1416,10 @@ impl TerminalCards {
             Event::NewCard { project, command, setup, cwd } => {
                 let start = Start::new(setup.as_deref(), command.as_deref());
                 let place = Self::place_of_new_card(world, project.as_deref(), cwd.as_ref());
-                self.new_card(world, None, project.as_deref(), cwd.clone(), start, place, out);
+                // A folder given: a worktree's, a recipe's, a merge's terminal, opening by itself.
+                self.new_card(world, None, project.as_deref(), cwd.clone(), start, place, cwd.is_none(), out);
             }
-            Event::NewCardAt(place) => self.new_card(world, None, None, None, None, *place, out),
+            Event::NewCardAt(place) => self.new_card(world, None, None, None, None, *place, true, out),
             Event::NewCardSpot(spot) => {
                 let Some(pending) = self.arrange.pending.take() else { return };
                 if let Some(spot) = spot
@@ -1380,27 +1428,21 @@ impl TerminalCards {
                     // The zones covered the terminal in view: the full screen one, if any.
                     let full = world.project(&pending.project).and_then(|p| p.tiles.full_screen.clone());
                     let target = full.or(pending.target).filter(|t| world.card(t).is_some());
-                    self.create_card(world, None, pending.project, pending.cwd, pending.start, Some((*spot, target)), out);
+                    self.create_card(world, None, pending.project, pending.cwd, pending.start, Some((*spot, target)), true, out);
                 }
             }
             // A plain terminal beside the one split, in its project and folder.
             Event::SplitCard { card, side } => {
                 let Some(project) = world.card(card).and_then(|c| c.project.clone()) else { return };
-                // The split is to be seen: out of full screen first.
-                if let Some(t) = world.tiles_mut(&project)
-                    && t.full_screen.is_some()
-                {
-                    t.leave_full_screen();
-                }
                 let cwd = world.project(&project).and_then(|p| p.cwd.clone());
-                self.create_card(world, None, project, cwd, None, Some((Spot::Beside(*side), Some(card.clone()))), out);
+                self.create_card(world, None, project, cwd, None, Some((Spot::Beside(*side), Some(card.clone()))), true, out);
             }
             Event::NewTaskCard(card) => {
                 // Never a second card for the same id (an event handled twice).
                 if world.card(&card.card).is_none() {
                     let start = Start::for_task(card.setup.as_deref(), &card.command, card.task.clone());
                     // Opened by itself: placed by the setting, never by asking.
-                    self.new_card(world, Some(card.card.clone()), Some(&card.project), Some(card.cwd.clone()), start, Place::Setting, out);
+                    self.new_card(world, Some(card.card.clone()), Some(&card.project), Some(card.cwd.clone()), start, Place::Setting, false, out);
                 }
             }
             // A reply keeps the keyboard until the user leaves its field.
@@ -1697,12 +1739,18 @@ const SIZE_CHIP_PAD: f32 = 6.0;
 /// A touchpad's Ctrl+scroll worth one text size step.
 const ZOOM_POINTS: f32 = 50.0;
 
-/// Where the text size chip ("110 %", `width` wide) starts: against the buttons at `right`, when the
-/// title still has room left of it; else it is not shown (the title says more). The other extras
-/// of the title bar take what is left of it.
-fn size_chip(title_end: f32, right: f32, width: f32) -> Option<f32> {
+/// Between the tabs and the text size chip.
+const SIZE_CHIP_GAP: f32 = 14.0;
+/// What the tabs keep at least, next to the text size chip: a mark and a short name.
+const SIZE_CHIP_TABS_MIN: f32 = 60.0;
+
+/// Where the text size chip ("110 %", `width` wide) starts: against the buttons at `right`. Its room
+/// is taken before the tabs' (starting at `tabs_start`), which elide their names to leave it; only a
+/// title bar too narrow for it and the shortest tab hides it. The other extras of the title bar take
+/// what is left after the tabs.
+fn size_chip(tabs_start: f32, right: f32, width: f32) -> Option<f32> {
     let x = right - width;
-    (x - 14.0 >= title_end).then_some(x)
+    (x - SIZE_CHIP_GAP - SIZE_CHIP_TABS_MIN >= tabs_start).then_some(x)
 }
 
 /// Height of a strip at the bottom of a card (screen points).
@@ -2329,10 +2377,10 @@ mod tests {
     }
 
     #[test]
-    fn the_text_size_chip_sits_against_the_buttons_when_the_title_leaves_room() {
+    fn the_text_size_chip_sits_against_the_buttons_unless_the_bar_is_too_narrow() {
         assert_eq!(size_chip(100.0, 500.0, 40.0), Some(460.0));
-        assert_eq!(size_chip(446.0, 500.0, 40.0), Some(460.0), "just enough room");
-        assert_eq!(size_chip(447.0, 500.0, 40.0), None, "the title wins");
+        assert_eq!(size_chip(386.0, 500.0, 40.0), Some(460.0), "just enough room for the shortest tab");
+        assert_eq!(size_chip(387.0, 500.0, 40.0), None, "too narrow even for it");
     }
 
     #[test]
