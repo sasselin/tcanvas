@@ -524,13 +524,18 @@ impl TermRuntime {
         window_size(self.size, self.cell_px)
     }
 
+    /// A new grid, or new cells for the same grid (the text size changed, the tile with it): the
+    /// pty learns both, the emulator only a new grid.
     pub fn resize(&mut self, size: GridSize, cell_px: (u16, u16)) {
-        if size == self.size {
+        if size == self.size && cell_px == self.cell_px {
             return;
         }
+        let grid_changed = size != self.size;
         self.size = size;
         self.cell_px = cell_px;
-        self.term.lock().resize(term_size(size));
+        if grid_changed {
+            self.term.lock().resize(term_size(size));
+        }
         if let Some(notifier) = &mut self.notifier {
             notifier.on_resize(window_size(size, cell_px));
         }
@@ -592,6 +597,9 @@ mod tests {
         rt.write(b"ignored".to_vec());
         rt.resize(GridSize { cols: 30, rows: 4 }, (8, 16));
         assert_eq!(rt.size(), GridSize { cols: 30, rows: 4 });
+        // Larger text, the same grid: the cells change all the same.
+        rt.resize(GridSize { cols: 30, rows: 4 }, (10, 20));
+        assert_eq!((rt.window_size().cell_width, rt.window_size().cell_height, rt.window_size().num_cols), (10, 20, 30));
     }
 
     fn script(l: &Launch) -> &str {

@@ -1,5 +1,5 @@
 //! "Go to" palette (Ctrl+Shift+P): fuzzy search among terminals and projects,
-//! Enter to fly there. Also lists the "Keyboard shortcuts" window. With no query, the first few
+//! Enter to go there. Also lists the "Keyboard shortcuts" window. With no query, the first few
 //! rows of the "Your turn" queue that wait for the user come first (questions, reviews, alerts;
 //! not the ready tasks), in its order (read from `World::queue`, where the `queue` slice
 //! publishes it), then the usual entries.
@@ -78,7 +78,7 @@ pub fn candidates(world: &World) -> Vec<Candidate> {
         let project = world.project_of(c).map(|p| p.name.as_str()).unwrap_or_default();
         let cmd = c.info.as_ref().and_then(|i| i.command.as_deref()).unwrap_or_default();
         let queue = queued(&QueueKey::Card(c.id.clone()));
-        Candidate { target: Target::Card(c.id.clone()), haystack: format!("{} {} {} {}", c.title(), project, c.current_cwd().unwrap_or_default(), cmd), attention: c.attention, z: c.z, queue }
+        Candidate { target: Target::Card(c.id.clone()), haystack: format!("{} {} {} {}", c.title(), project, c.current_cwd().unwrap_or_default(), cmd), attention: c.attention, z: c.recent, queue }
     });
     // Those tasks only: the palette is no task search.
     let tasks = first.iter().enumerate().filter_map(|(at, e)| {
@@ -98,7 +98,7 @@ fn queued_task<'a>(world: &'a World, project: &str, task: &str) -> Option<&'a Qu
 /// What choosing a target does.
 pub fn go_to(world: &World, target: &Target) -> Option<Event> {
     match target {
-        Target::Card(id) => Some(Event::FlyTo(id.clone())),
+        Target::Card(id) => Some(Event::GoToCard(id.clone())),
         Target::Project(id) => world.project(id).map(|p| Event::EnterSpace(p.id.clone())),
         Target::Task(project, task) => world.project(project).map(|_| Event::ShowTask { project: project.clone(), task: task.clone() }),
         Target::Shortcuts => Some(Event::ShowShortcuts),
@@ -242,7 +242,7 @@ mod tests {
             id: "p".into(),
             name: "shop".into(),
             color: [0; 3],
-            rect: egui::Rect::NOTHING,
+            tiles: Default::default(),
             cwd: Some("/srv/shop".into()),
             templates: Vec::new(),
             messages: Vec::new(),
@@ -251,8 +251,8 @@ mod tests {
             merge_strategy: None,
         });
         for (id, z) in [("recent", 9), ("asks", 1), ("alert", 2)] {
-            let mut c = Card::with_id(id.into(), egui::Rect::NOTHING, None);
-            c.z = z;
+            let mut c = Card::with_id(id.into(), None);
+            c.recent = z;
             c.attention = id == "alert";
             w.cards.push(c);
         }

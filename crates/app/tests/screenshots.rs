@@ -15,6 +15,7 @@ use protocol::{
 };
 use tcanvas::features::agent_link::AgentMode;
 use tcanvas::features::terminal_card::Launcher;
+use tcanvas::features::tiles::{Preset, Tiles};
 use tcanvas::shell::event::Event;
 use tcanvas::shell::fonts;
 use tcanvas::shell::i18n::{self, Lang};
@@ -77,6 +78,11 @@ fn screen(lines: Vec<String>) -> String {
     lines.join("\r\n")
 }
 
+/// A full screen program's output (Claude Code): its own input box, no terminal cursor.
+fn tui(lines: Vec<String>) -> String {
+    screen(lines) + "\x1b[?25l"
+}
+
 /// Claude Code's input box and the hint line under it.
 fn claude_input(width: usize, hint: &str) -> Vec<String> {
     let mut v = boxed(width, GRAY, &[format!("{BOLD}>{RESET} ")]);
@@ -102,9 +108,14 @@ const CLAUDE_W: usize = 70;
 
 /// Claude Code in the api project, asking before running the tests.
 fn claude_api() -> String {
+    claude_api_in(CLAUDE_W)
+}
+
+/// `claude_api` in a terminal `width` columns wide: Claude Code draws its boxes to the width.
+fn claude_api_in(width: usize) -> String {
     let mut v = claude_api_steps().concat();
-    v.extend(claude_api_question());
-    screen(v)
+    v.extend(claude_api_question(width));
+    tui(v)
 }
 
 /// Claude Code's work in the api project, one step at a time (the demo shows them one by one).
@@ -124,9 +135,11 @@ fn claude_api_steps() -> [Vec<String>; 4] {
 }
 
 /// Claude Code asking before running the tests.
-fn claude_api_question() -> Vec<String> {
+fn claude_api_question(width: usize) -> Vec<String> {
+    // Claude Code words its answers shorter in a narrow terminal.
+    let (again, no) = if width >= 58 { ("Yes, and don't ask again for cargo test commands", "No, and tell Claude what to do differently") } else { ("Yes, don't ask again", "No, tell Claude") };
     boxed(
-        CLAUDE_W,
+        width,
         CLAUDE,
         &[
             format!("{BOLD}Bash command{RESET}"),
@@ -136,14 +149,14 @@ fn claude_api_question() -> Vec<String> {
             String::new(),
             "Do you want to proceed?".into(),
             format!("{CLAUDE}❯ 1. Yes{RESET}"),
-            "  2. Yes, and don't ask again for cargo test commands".into(),
-            format!("  3. No, and tell Claude what to do differently {GRAY}(esc){RESET}"),
+            format!("  2. {again}"),
+            format!("  3. {no} {GRAY}(esc){RESET}"),
         ],
     )
 }
 
 /// Claude Code in the web project, at work.
-fn claude_web() -> String {
+fn claude_web(width: usize) -> String {
     let mut v = vec![user("show the API's rate-limit error on the login form"), String::new()];
     v.extend(tool("Read", "src/Login.tsx", "Read 112 lines"));
     v.extend(tool("Search", "pattern: \"429\", path: \"src\"", "Found 0 files"));
@@ -155,12 +168,12 @@ fn claude_web() -> String {
     v.push(String::new());
     v.push(format!("{CLAUDE}✻ Checking the error banner...{RESET} {GRAY}(38s · ↓ 2.1k tokens · esc to interrupt){RESET}"));
     v.push(String::new());
-    v.extend(claude_input(CLAUDE_W, "⏵⏵ accept edits on (shift+tab to cycle)"));
-    screen(v)
+    v.extend(claude_input(width, "⏵⏵ accept edits on (shift+tab to cycle)"));
+    tui(v)
 }
 
 /// Claude Code in the infra project, done and waiting for the next request.
-fn claude_infra() -> String {
+fn claude_infra(width: usize) -> String {
     let mut v = vec![user("why does the staging plan want to replace the database?"), String::new()];
     v.push(say("aws_db_instance.main is replaced because engine_version went from"));
     v.push("  15.4 to 16.1 in variables.tf: a major upgrade forces a new instance.".into());
@@ -173,8 +186,46 @@ fn claude_infra() -> String {
     v.push(String::new());
     v.push(say(&format!("The plan is now {GREEN}2 to change, 0 to destroy{RESET}.")));
     v.push(String::new());
-    v.extend(claude_input(CLAUDE_W, "? for shortcuts"));
-    screen(v)
+    v.extend(claude_input(width, "? for shortcuts"));
+    tui(v)
+}
+
+/// A second Claude Code in the api project, done reviewing an endpoint.
+fn claude_review() -> String {
+    let mut v = vec![user("review the orders endpoint for N+1 queries"), String::new()];
+    v.push(say(&format!("Found one: {CYAN}list_orders{RESET} loads the items")));
+    v.push("  of each order in its own query.".into());
+    v.extend(tool("Update", "src/routes/orders.rs", "Updated with 9 additions and 4 removals"));
+    v.push(String::new());
+    v.push(say("Done. One query per page now; tests pass."));
+    v.push(String::new());
+    v.push(format!("{BOLD}>{RESET} "));
+    tui(v)
+}
+
+fn shell_ls() -> String {
+    let p = prompt("shop-api", "main");
+    format!("{p}ls\r\n{BLUE}migrations{RESET}  {BLUE}src{RESET}  {BLUE}tests{RESET}  Cargo.lock  Cargo.toml  README.md\r\n{p}")
+}
+
+fn cargo_watch() -> String {
+    let p = prompt("shop-api", "main");
+    let line = |time: &str, level: &str, text: &str| format!("{DIM}14:02:{time}{RESET}  {level}  {text}\r\n");
+    format!(
+        "{p}cargo watch -x run\r\n{GREEN}{BOLD}    Finished{RESET} `dev` profile in 1.94s\r\n{}{}{}{}{}",
+        line("11", &format!("{GREEN}INFO{RESET}"), "listening on 0.0.0.0:8080"),
+        line("19", &format!("{GREEN}INFO{RESET}"), "GET /health 200 0.4ms"),
+        line("23", &format!("{GREEN}INFO{RESET}"), "POST /login 200 41ms"),
+        line("24", &format!("{YELLOW}WARN{RESET}"), "POST /login 429 rate limited"),
+        line("31", &format!("{GREEN}INFO{RESET}"), "GET /orders?page=2 200 12ms"),
+    )
+}
+
+fn docker_up() -> String {
+    let p = prompt("shop-api", "main");
+    format!(
+        "{p}docker compose up db redis\r\n{CYAN}db-1{RESET}     | database system is ready\r\n{RED}redis-1{RESET}  | Ready to accept connections\r\n{CYAN}db-1{RESET}     | checkpoint starting: time\r\n{CYAN}db-1{RESET}     | checkpoint complete: 42 buffers\r\n"
+    )
 }
 
 fn cargo_test() -> String {
@@ -219,7 +270,7 @@ fn deploy_log() -> String {
 }
 
 /// Claude Code in the blog, done writing a post.
-fn claude_blog() -> String {
+fn claude_blog(width: usize) -> String {
     let mut v = vec![user("draft a post about our move to Postgres 15"), String::new()];
     v.extend(tool("Read", "content/posts/2026-10-sqlite-limits.md", "Read 64 lines"));
     v.extend(tool("Write", "content/posts/2026-11-postgres.md", "Wrote 118 lines to content/posts/2026-11-postgres.md"));
@@ -227,8 +278,8 @@ fn claude_blog() -> String {
     v.push(say("Draft ready: \"Why we moved to Postgres\", 6 min read, with the"));
     v.push("  benchmark table from last month's post. Tagged `draft: true`.".into());
     v.push(String::new());
-    v.extend(claude_input(CLAUDE_W, "? for shortcuts"));
-    screen(v)
+    v.extend(claude_input(width, "? for shortcuts"));
+    tui(v)
 }
 
 fn hugo_server() -> String {
@@ -267,6 +318,8 @@ fn harness(name: &str) -> Harness<'static, App> {
 
 fn harness_sized(name: &str, size: Vec2, pixels_per_point: f32) -> Harness<'static, App> {
     i18n::set(Lang::En);
+    PLACES.with(|p| p.borrow_mut().clear());
+    CANNED.with(|c| c.borrow_mut().clear());
     let dir = std::env::temp_dir().join(format!("tcanvas-shot-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     Harness::builder().with_size(size).with_pixels_per_point(pixels_per_point).with_step_dt(1.0 / 60.0).wgpu().build_eframe(move |cc| {
@@ -312,15 +365,14 @@ fn expects_message(h: &mut Harness<'_, App>, id: &str, prompt: &str) {
     steps(h, 2);
 }
 
-/// A group whose area starts at `at` (it then fits its members).
-fn add_project(h: &mut Harness<'_, App>, name: &str, color: [u8; 3], at: Pos2) -> String {
+/// A group, linked to its folder, without terminals yet.
+fn add_project(h: &mut Harness<'_, App>, name: &str, color: [u8; 3]) -> String {
     let id = format!("p-{name}");
-    let rect = Rect::from_min_size(at, Vec2::splat(100.0));
     h.state_mut().world.projects.push(Project {
         id: id.clone(),
         name: name.into(),
         color,
-        rect,
+        tiles: Default::default(),
         cwd: Some(format!("/home/me/code/{name}")),
         templates: Vec::new(),
         messages: Vec::new(),
@@ -331,7 +383,8 @@ fn add_project(h: &mut Harness<'_, App>, name: &str, color: [u8; 3], at: Pos2) -
     id
 }
 
-/// One terminal of the demo: its name, group, place (world units) and what it shows.
+/// One terminal of the demo: its name, group, place and size as the tiles are cut (`Tiles::from_rects`)
+/// and what it shows.
 struct Term<'a> {
     name: &'a str,
     project: Option<&'a str>,
@@ -339,22 +392,100 @@ struct Term<'a> {
     size: Vec2,
     command: Option<&'a str>,
     status: TermStatus,
-    output: String,
+    output: Output,
+}
+
+/// What a terminal shows: fixed, or drawn to the terminal's width (in columns) as Claude Code does.
+#[derive(Clone)]
+enum Output {
+    Text(String),
+    Sized(fn(usize) -> String),
+}
+
+impl Output {
+    fn at(&self, width: usize) -> String {
+        match self {
+            Output::Text(s) => s.clone(),
+            Output::Sized(f) => f(width.min(CLAUDE_W)),
+        }
+    }
+}
+
+impl From<String> for Output {
+    fn from(s: String) -> Self {
+        Output::Text(s)
+    }
+}
+
+thread_local! {
+    /// Where each terminal added so far goes: (project, card, place).
+    static PLACES: std::cell::RefCell<Vec<(String, String, Rect)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// What each terminal shows: written again once the tiles have their final size (`reshow`).
+    static CANNED: std::cell::RefCell<Vec<(String, Output)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// What `id` shows from now on (written at once, and again by `reshow`).
+fn canned(h: &mut Harness<'_, App>, id: &str, output: impl Into<Output>) {
+    let output = output.into();
+    show(h, id, &output);
+    CANNED.with(|c| {
+        let mut c = c.borrow_mut();
+        c.retain(|(i, _)| i != id);
+        c.push((id.to_string(), output));
+    });
+}
+
+/// Writes `output` into a fresh terminal the size of `id`'s tile, drawn to its width.
+fn show(h: &mut Harness<'_, App>, id: &str, output: &Output) {
+    let app = h.state_mut();
+    app.cards.show_canned(&app.world, id, output.at(CLAUDE_W).as_bytes());
+    if let Output::Sized(_) = output {
+        let cols = app.cards.grid_of(id).map_or(CLAUDE_W, |(cols, _)| cols as usize);
+        app.cards.show_canned(&app.world, id, output.at(cols).as_bytes());
+    }
+}
+
+/// Writes every terminal's output again at the size of its tile now, as a program redraws when its
+/// terminal is resized: text written into a wider terminal would otherwise wrap once it shrank.
+fn reshow(h: &mut Harness<'_, App>) {
+    steps(h, 3);
+    let all = CANNED.with(|c| c.borrow().clone());
+    for (id, output) in all {
+        show(h, &id, &output);
+    }
+    steps(h, 2);
 }
 
 fn add_card(h: &mut Harness<'_, App>, id: &str, t: Term<'_>) {
     let app = h.state_mut();
     let cwd = format!("/home/me/code/{}", t.project.map_or("ops", |p| p.trim_start_matches("p-")));
-    let mut card = Card::with_id(id.into(), Rect::from_min_size(t.at, t.size), Some(cwd));
+    let mut card = Card::with_id(id.into(), Some(cwd));
     card.name = Some(t.name.into());
     card.project = t.project.map(String::from);
-    let session = card.session();
     app.world.add_card(card);
-    app.cards.show_canned(&app.world, id, t.output.as_bytes());
+    // The project's tiles, cut from the places of its terminals so far.
+    if let Some(project) = t.project {
+        let members = PLACES.with(|places| {
+            let mut places = places.borrow_mut();
+            places.push((project.to_string(), id.to_string(), Rect::from_min_size(t.at, t.size)));
+            places.iter().filter(|(p, ..)| p == project).map(|(_, id, r)| (id.clone(), *r)).collect::<Vec<_>>()
+        });
+        if let Some(tiles) = app.world.tiles_mut(project) {
+            *tiles = Tiles::from_rects(&members);
+        }
+    }
+    report(h, id, t.status, t.command);
+    canned(h, id, t.output);
+}
+
+/// The agent reports `id`'s status and the command running in it.
+fn report(h: &mut Harness<'_, App>, id: &str, status: TermStatus, command: Option<&str>) {
+    let app = h.state_mut();
+    let session = app.world.card(id).expect("a card").session();
     let info = SessionInfo {
         session,
-        status: t.status,
-        command: t.command.map(String::from),
+        status,
+        command: command.map(String::from),
         cwd: None,
         last_exit: None,
         last_duration_secs: None,
@@ -395,42 +526,58 @@ fn api_changes() -> ChangeSet {
     }
 }
 
-/// The demo canvas: several unrelated projects, each a group linked to its folder, most with a
-/// Claude Code session. The shop's API is wired to its front end and to the infra; a new group
-/// has no folder yet.
+/// The demo projects: several unrelated projects, each linked to its folder, most with a Claude Code
+/// session next to a terminal or two. The shop's API is linked to its front end and to the infra; a
+/// new project has no folder yet.
 fn demo_canvas(h: &mut Harness<'_, App>) {
-    let api = add_project(h, "shop-api", PROJECT_COLORS[0], pos2(0.0, 0.0));
-    let web = add_project(h, "shop-web", PROJECT_COLORS[1], pos2(1420.0, 0.0));
-    let blog = add_project(h, "blog", PROJECT_COLORS[3], pos2(0.0, 780.0));
-    let ml = add_project(h, "churn-model", PROJECT_COLORS[6], pos2(1420.0, 780.0));
-    let infra = add_project(h, "infra", PROJECT_COLORS[2], pos2(0.0, 1360.0));
+    demo_projects(h, true);
+}
+
+/// `demo_canvas`, with only Claude Code in the shop's API when `api_terminals` is false (the demo
+/// adds the others).
+fn demo_projects(h: &mut Harness<'_, App>, api_terminals: bool) {
+    let api = add_project(h, "shop-api", PROJECT_COLORS[0]);
+    let web = add_project(h, "shop-web", PROJECT_COLORS[1]);
+    let blog = add_project(h, "blog", PROJECT_COLORS[3]);
+    let ml = add_project(h, "churn-model", PROJECT_COLORS[6]);
+    let infra = add_project(h, "infra", PROJECT_COLORS[2]);
     let claude = vec2(640.0, 470.0);
     let terms = [
-        Term { name: "claude", project: Some(&api), at: pos2(0.0, 0.0), size: claude, command: Some("claude"), status: TermStatus::WaitingInput, output: claude_api() },
-        Term { name: "tests", project: Some(&api), at: pos2(680.0, 0.0), size: vec2(540.0, 300.0), command: None, status: TermStatus::Idle, output: cargo_test() },
-        Term { name: "git log", project: Some(&api), at: pos2(680.0, 330.0), size: vec2(540.0, 260.0), command: None, status: TermStatus::Idle, output: git_log() },
-        Term { name: "claude", project: Some(&web), at: pos2(1420.0, 0.0), size: claude, command: Some("claude"), status: TermStatus::Running, output: claude_web() },
-        Term { name: "dev server", project: Some(&web), at: pos2(2100.0, 0.0), size: vec2(520.0, 250.0), command: Some("npm run dev"), status: TermStatus::Running, output: dev_server() },
-        Term { name: "typecheck", project: Some(&web), at: pos2(2100.0, 290.0), size: vec2(520.0, 250.0), command: None, status: TermStatus::Exited(2), output: failed_build() },
-        Term { name: "claude", project: Some(&blog), at: pos2(0.0, 780.0), size: vec2(640.0, 330.0), command: Some("claude"), status: TermStatus::Idle, output: claude_blog() },
-        Term { name: "hugo", project: Some(&blog), at: pos2(680.0, 780.0), size: vec2(540.0, 330.0), command: Some("hugo server -D"), status: TermStatus::Running, output: hugo_server() },
-        Term { name: "training", project: Some(&ml), at: pos2(1420.0, 780.0), size: vec2(600.0, 300.0), command: Some("python train.py"), status: TermStatus::Running, output: training_log() },
-        Term { name: "gpu", project: Some(&ml), at: pos2(2060.0, 780.0), size: vec2(560.0, 200.0), command: None, status: TermStatus::Idle, output: gpu_stats() },
-        Term { name: "claude", project: Some(&infra), at: pos2(0.0, 1360.0), size: vec2(640.0, 420.0), command: Some("claude"), status: TermStatus::Idle, output: claude_infra() },
-        Term { name: "plan", project: Some(&infra), at: pos2(680.0, 1360.0), size: vec2(540.0, 260.0), command: None, status: TermStatus::Idle, output: terraform_plan() },
-        Term { name: "deploy", project: Some(&infra), at: pos2(680.0, 1650.0), size: vec2(540.0, 250.0), command: Some("./deploy.sh staging"), status: TermStatus::Running, output: deploy_log() },
+        Term { name: "claude", project: Some(&api), at: pos2(0.0, 0.0), size: claude, command: Some("claude"), status: TermStatus::WaitingInput, output: Output::Sized(claude_api_in) },
+        Term { name: "tests", project: Some(&api), at: pos2(680.0, 0.0), size: vec2(540.0, 300.0), command: None, status: TermStatus::Idle, output: cargo_test().into() },
+        Term { name: "git log", project: Some(&api), at: pos2(680.0, 330.0), size: vec2(540.0, 260.0), command: None, status: TermStatus::Idle, output: git_log().into() },
+        Term { name: "claude", project: Some(&web), at: pos2(1420.0, 0.0), size: claude, command: Some("claude"), status: TermStatus::Running, output: Output::Sized(claude_web) },
+        Term { name: "dev server", project: Some(&web), at: pos2(2100.0, 0.0), size: vec2(520.0, 250.0), command: Some("npm run dev"), status: TermStatus::Running, output: dev_server().into() },
+        Term { name: "typecheck", project: Some(&web), at: pos2(2100.0, 290.0), size: vec2(520.0, 250.0), command: None, status: TermStatus::Exited(2), output: failed_build().into() },
+        Term { name: "claude", project: Some(&blog), at: pos2(0.0, 780.0), size: vec2(640.0, 330.0), command: Some("claude"), status: TermStatus::Idle, output: Output::Sized(claude_blog) },
+        Term { name: "hugo", project: Some(&blog), at: pos2(680.0, 780.0), size: vec2(540.0, 330.0), command: Some("hugo server -D"), status: TermStatus::Running, output: hugo_server().into() },
+        Term { name: "training", project: Some(&ml), at: pos2(1420.0, 780.0), size: vec2(600.0, 300.0), command: Some("python train.py"), status: TermStatus::Running, output: training_log().into() },
+        Term { name: "gpu", project: Some(&ml), at: pos2(2060.0, 780.0), size: vec2(560.0, 200.0), command: None, status: TermStatus::Idle, output: gpu_stats().into() },
+        Term { name: "claude", project: Some(&infra), at: pos2(0.0, 1360.0), size: vec2(640.0, 420.0), command: Some("claude"), status: TermStatus::Idle, output: Output::Sized(claude_infra) },
+        Term { name: "plan", project: Some(&infra), at: pos2(680.0, 1360.0), size: vec2(540.0, 260.0), command: None, status: TermStatus::Idle, output: terraform_plan().into() },
+        Term {
+            name: "deploy",
+            project: Some(&infra),
+            at: pos2(680.0, 1650.0),
+            size: vec2(540.0, 250.0),
+            command: Some("./deploy.sh staging"),
+            status: TermStatus::Running,
+            output: deploy_log().into(),
+        },
     ];
     for (i, t) in terms.into_iter().enumerate() {
+        if !api_terminals && (i == 1 || i == 2) {
+            continue;
+        }
         // Ids must be unique: the Claude sessions share a name.
         add_card(h, &format!("t{i}"), t);
     }
-    // A group just created: no folder, no terminal yet.
-    let rect = Rect::from_min_size(pos2(1420.0, 1360.0), vec2(560.0, 300.0));
+    // A project just created: no folder, no terminal yet.
     h.state_mut().world.projects.push(Project {
         id: "p-mobile-app".into(),
         name: "mobile-app".into(),
         color: PROJECT_COLORS[4],
-        rect,
+        tiles: Default::default(),
         cwd: None,
         templates: Vec::new(),
         messages: Vec::new(),
@@ -439,7 +586,7 @@ fn demo_canvas(h: &mut Harness<'_, App>) {
         merge_strategy: None,
     });
     h.state_mut().dispatch(vec![Event::AddWire(api.clone(), web), Event::AddWire(api, infra), Event::Agent(AgentEvent::Changes(api_changes()))]);
-    steps(h, 5);
+    reshow(h);
 }
 
 fn save(h: &mut Harness<'_, App>, name: &str) {
@@ -472,6 +619,81 @@ fn project() {
     save(&mut h, "project");
 }
 
+/// The project's Claude Code in full screen, its text at its own size (the default: "Larger text
+/// in full screen" is off); the header says so and offers the way back.
+#[test]
+#[ignore = "renders README screenshots; run ./scripts/screenshots.sh"]
+fn zoom() {
+    let mut h = harness("zoom");
+    demo_canvas(&mut h);
+    ctrl_shift(&h, Key::Num1);
+    steps(&mut h, 3);
+    h.state_mut().dispatch(vec![Event::FocusCard("t0".into()), Event::ToggleFullScreen("t0".into())]);
+    reshow(&mut h);
+    assert!(h.query_by_label("Back to layout from claude").is_some(), "the tile's way back");
+    h.event(egui::Event::PointerGone);
+    save(&mut h, "zoom");
+}
+
+/// Seven terminals in a grid of six tiles, two of them tabs of one tile.
+#[test]
+#[ignore = "renders README screenshots; run ./scripts/screenshots.sh"]
+fn six() {
+    let mut h = harness("six");
+    demo_canvas(&mut h);
+    let api = "p-shop-api";
+    let more = [
+        ("t20", "shell", None, TermStatus::Idle, shell_ls().into()),
+        ("t21", "server", Some("cargo watch -x run"), TermStatus::Running, cargo_watch().into()),
+        ("t22", "claude review", Some("claude"), TermStatus::WaitingInput, claude_review().into()),
+        ("t23", "docker", Some("docker compose up db redis"), TermStatus::Running, docker_up().into()),
+    ];
+    for (id, name, command, status, output) in more {
+        add_card(&mut h, id, Term { name, project: Some(api), at: Pos2::ZERO, size: vec2(400.0, 300.0), command, status, output });
+    }
+    let order = ["t0", "t1", "t21", "t22", "t23", "t2"].map(String::from);
+    let tiles = h.state_mut().world.tiles_mut(api).expect("the project");
+    *tiles = Tiles { root: Preset::Grid.build(&order), ..Default::default() };
+    tiles.add_tab_with("t20", "t1", false);
+    ctrl_shift(&h, Key::Num1);
+    steps(&mut h, 3);
+    h.state_mut().dispatch(vec![Event::FocusCard("t0".into())]);
+    reshow(&mut h);
+    waiting_since(&mut h, &[("t0", 12), ("t22", 3)]);
+    h.event(egui::Event::PointerGone);
+    save(&mut h, "six");
+}
+
+/// The header's Layout menu, over the project's three terminals.
+#[test]
+#[ignore = "renders README screenshots; run ./scripts/screenshots.sh"]
+fn menu() {
+    let mut h = harness("menu");
+    demo_canvas(&mut h);
+    ctrl_shift(&h, Key::Num1);
+    steps(&mut h, 45);
+    h.get_by_label("Layout of the terminals").click();
+    steps(&mut h, 4);
+    assert!(h.query_by_label("Main + stack").is_some() && h.query_by_label("Layout settings…").is_some(), "the presets and the settings");
+    h.event(egui::Event::PointerGone);
+    save(&mut h, "menu");
+}
+
+/// The Settings window, opened from the gear of the status bar.
+#[test]
+#[ignore = "renders README screenshots; run ./scripts/screenshots.sh"]
+fn settings() {
+    let mut h = harness("settings");
+    demo_canvas(&mut h);
+    ctrl_shift(&h, Key::Num1);
+    steps(&mut h, 45);
+    h.get_by_label("Settings").click();
+    steps(&mut h, 4);
+    assert!(h.query_by_label("Larger text in full screen").is_some(), "the layout section");
+    h.event(egui::Event::PointerGone);
+    save(&mut h, "settings");
+}
+
 #[test]
 #[ignore = "renders README screenshots; run ./scripts/screenshots.sh"]
 fn changes() {
@@ -481,8 +703,6 @@ fn changes() {
     steps(&mut h, 45);
     h.get_by_label("Changes 4").click();
     steps(&mut h, 3);
-    // The whole project, in the room the panel leaves.
-    ctrl_shift(&h, Key::Num0);
     steps(&mut h, 45);
     h.event(egui::Event::PointerGone);
     let diff = "diff --git a/src/routes/auth.rs b/src/routes/auth.rs\n--- a/src/routes/auth.rs\n+++ b/src/routes/auth.rs\n@@ -12,7 +12,9 @@ use crate::middleware::RateLimit;\n pub fn router(state: AppState) -> Router {\n+    let limit = RateLimit::per_minute(10);\n     Router::new()\n         .route(\"/health\", get(health))\n-        .route(\"/login\", post(login))\n+        .route(\"/login\", post(login).layer(limit))\n         .route(\"/logout\", post(logout))\n-        .with_state(state)\n+        .with_state(state.clone())\n+        .layer(TraceLayer::new_for_http())\n }\n";
@@ -655,7 +875,6 @@ fn review() {
     steps(&mut h, 3);
     assert!(h.query_by_label("All commits (3)").is_some() && h.query_by_label("5 files changed").is_some(), "the branch's commits and files");
     assert!(h.query_by_label("Merge…").is_some(), "the branch can be merged from its review");
-    ctrl_shift(&h, Key::Num0);
     steps(&mut h, 45);
     h.event(egui::Event::PointerGone);
     save(&mut h, "review");
@@ -733,8 +952,6 @@ fn tasks() {
     h.state_mut().dispatch(vec![Event::Agent(hello), Event::Agent(AgentEvent::Tasks(Box::new(board)))]);
     ctrl_shift(&h, Key::T);
     steps(&mut h, 3);
-    // The panel takes room on the left: frame the group again in what is left.
-    ctrl_shift(&h, Key::Num0);
     steps(&mut h, 45);
     assert!(h.query_by_label("waits for #h4c").is_some() && h.query_by_label("ready").is_some(), "blocked and ready marks shown");
     h.event(egui::Event::PointerGone);
@@ -748,7 +965,7 @@ fn tasks() {
 fn queue() {
     let mut h = harness("queue");
     demo_canvas(&mut h);
-    ctrl_shift(&h, Key::Num0);
+    ctrl_shift(&h, Key::Num1);
     steps(&mut h, 45);
     let board = TaskBoard { key: "p-shop-api".into(), list: Some(api_tasks()), read_only: false, problem: None, found: vec![] };
     let hello = AgentEvent::Hello {
@@ -882,8 +1099,6 @@ fn task_start() {
     };
     h.state_mut().dispatch(vec![Event::Agent(hello), Event::Agent(AgentEvent::Worktrees(list)), Event::Agent(AgentEvent::Tasks(Box::new(board)))]);
     ctrl_shift(&h, Key::T);
-    steps(&mut h, 3);
-    ctrl_shift(&h, Key::Num0);
     steps(&mut h, 45);
     assert!(h.query_by_label("Task #q7m: Rate limit the login route").is_some() && h.query_by_label("Go to").is_some(), "the task's card and its row");
     let y = h.get_by_label("Invoice PDF with taxes").rect().center().y;
@@ -918,7 +1133,7 @@ fn task_start() {
 fn jump() {
     let mut h = harness("jump");
     demo_canvas(&mut h);
-    ctrl_shift(&h, Key::Num0);
+    ctrl_shift(&h, Key::Num1);
     steps(&mut h, 45);
     ctrl_shift(&h, Key::P);
     steps(&mut h, 2);
@@ -932,7 +1147,7 @@ fn jump() {
 fn shortcuts() {
     let mut h = harness("shortcuts");
     demo_canvas(&mut h);
-    ctrl_shift(&h, Key::Num0);
+    ctrl_shift(&h, Key::Num1);
     steps(&mut h, 45);
     ctrl_shift(&h, Key::K);
     steps(&mut h, 3);
@@ -947,7 +1162,7 @@ fn update() {
     use tcanvas::features::updates::release::{self, Asset, Release};
     let mut h = harness("update");
     demo_canvas(&mut h);
-    ctrl_shift(&h, Key::Num0);
+    ctrl_shift(&h, Key::Num1);
     steps(&mut h, 45);
     h.state_mut().version = "1.4.2";
     h.state_mut().updates.pin_running_version("1.4.2");
@@ -961,7 +1176,7 @@ fn update() {
         }
     };
     h.state().updates.offer(vec![
-        make("1.5.0", "### Added\n\n- Update button in the rail, with the release notes before updating\n- Search inside a terminal's scrollback\n\n### Fixed\n\n- Wires no longer flicker while a group is dragged"),
+        make("1.5.0", "### Added\n\n- Update button in the rail, with the release notes before updating\n- Search inside a terminal's scrollback\n\n### Fixed\n\n- Tiles keep their sizes when the window is restored"),
         make("1.4.3", "### Fixed\n\n- Paste with right-click keeps line breaks in bracketed paste mode"),
     ]);
     steps(&mut h, 3);
@@ -1230,10 +1445,11 @@ impl Recorder {
     }
 }
 
-/// Shows `lines` in the api project's Claude Code card, with that status.
-fn api_claude(h: &mut Harness<'_, App>, lines: Vec<String>, status: TermStatus) {
+/// Shows `lines` in the api project's Claude Code card, with that status (`None`: the whole of
+/// `claude_api`, its question drawn to the terminal's width).
+fn api_claude(h: &mut Harness<'_, App>, lines: Option<Vec<String>>, status: TermStatus) {
+    canned(h, "t0", lines.map_or(Output::Sized(claude_api_in), |l| Output::Text(tui(l))));
     let app = h.state_mut();
-    app.cards.show_canned(&app.world, "t0", screen(lines).as_bytes());
     let session = app.world.card("t0").unwrap().session();
     let tail = vec!["Do you want to proceed?".into()];
     let info = SessionInfo {
@@ -1269,54 +1485,79 @@ const RATE_LIMIT_DIFF: &str = "new file mode 100644\n@@ -0,0 +1,48 @@\n+//! Per-
 
 const AUTH_DIFF: &str = "@@ -12,7 +12,8 @@ use crate::middleware::RateLimit;\n pub fn router(state: AppState) -> Router {\n+    let limit = RateLimit::per_minute(10);\n     Router::new()\n         .route(\"/health\", get(health))\n-        .route(\"/login\", post(login))\n+        .route(\"/login\", post(login).layer(limit))\n         .route(\"/logout\", post(logout))\n         .with_state(state)\n }\n";
 
+/// The terminal the last `Ctrl+Shift+N` made, named `name`, showing `output`.
+fn new_terminal(h: &mut Harness<'_, App>, rec: &mut Recorder, name: &str, output: String) -> String {
+    let before: Vec<String> = h.state().world.cards.iter().map(|c| c.id.clone()).collect();
+    ctrl_shift(h, Key::N);
+    h.step();
+    let id = h.state().world.cards.iter().map(|c| c.id.clone()).find(|id| !before.contains(id)).expect("a new terminal");
+    h.state_mut().world.card_mut(&id).expect("just made").name = Some(name.into());
+    report(h, &id, TermStatus::Idle, None);
+    canned(h, &id, output);
+    // The terminals redraw at their new sizes.
+    reshow(h);
+    rec.play(h, 0.1);
+    id
+}
+
 #[test]
 #[ignore = "renders README screenshots; run ./scripts/screenshots.sh"]
 fn demo() {
     let mut h = harness_sized("demo", DEMO_SIZE, DEMO_PIXELS_PER_POINT);
-    demo_canvas(&mut h);
+    demo_projects(&mut h, false);
     let [ask, read, write, update] = claude_api_steps();
-    api_claude(&mut h, ask.clone(), TermStatus::Running);
+    let mut lines = [ask, read].concat();
+    api_claude(&mut h, Some(lines.clone()), TermStatus::Running);
     let mut rec = Recorder::new();
     let cargo = || -> DemoFile { ("Cargo.toml", ChangeKind::Modified, 1, 0, 300) };
     rec.set_files(&mut h, &[cargo()]);
-    ctrl_shift(&h, Key::Num2);
-    steps(&mut h, 45);
-
-    // The shop's front end, then its API.
-    rec.play(&mut h, 1.5);
     ctrl_shift(&h, Key::Num1);
-    rec.play(&mut h, 1.2);
-    h.get_by_label("Changes 1").click();
-    h.step();
-    h.event(egui::Event::PointerGone);
-    rec.play(&mut h, 0.8);
+    steps(&mut h, 45);
+    reshow(&mut h);
 
-    // Claude at work: every file it writes shows up in the panel, with its diff.
-    let mut lines = [ask, read].concat();
-    api_claude(&mut h, lines.clone(), TermStatus::Running);
+    // Claude Code alone in the project, at work.
     rec.play(&mut h, 1.2);
     lines.extend(write);
-    api_claude(&mut h, lines.clone(), TermStatus::Running);
+    api_claude(&mut h, Some(lines.clone()), TermStatus::Running);
     rec.set_files(&mut h, &[("src/middleware/rate_limit.rs", ChangeKind::Untracked, 48, 0, 0), cargo()]);
-    rec.play(&mut h, 2.0);
-    lines.extend(update);
-    api_claude(&mut h, lines.clone(), TermStatus::Running);
-    rec.set_files(&mut h, &[("src/routes/auth.rs", ChangeKind::Modified, 2, 1, 0), ("src/middleware/rate_limit.rs", ChangeKind::Untracked, 48, 0, 3), cargo()]);
-    rec.play(&mut h, 2.0);
+    rec.play(&mut h, 0.8);
 
-    // It asks before running the tests: the card pulses and a notice says so.
-    lines.extend(claude_api_question());
-    api_claude(&mut h, lines, TermStatus::WaitingInput);
-    rec.play(&mut h, 3.5);
+    // A new terminal splits it along its longer side; the next one splits the new one.
+    let p = prompt("shop-api", "main");
+    let tests = new_terminal(&mut h, &mut rec, "tests", format!("{p}cargo test"));
+    rec.play(&mut h, 0.6);
+    canned(&mut h, &tests, cargo_test());
+    rec.play(&mut h, 0.8);
+    new_terminal(&mut h, &mut rec, "git log", git_log());
+    rec.play(&mut h, 0.8);
+    lines.extend(update);
+    api_claude(&mut h, Some(lines.clone()), TermStatus::Running);
+    rec.set_files(&mut h, &[("src/routes/auth.rs", ChangeKind::Modified, 2, 1, 0), ("src/middleware/rate_limit.rs", ChangeKind::Untracked, 48, 0, 3), cargo()]);
+    rec.play(&mut h, 0.8);
+
+    // Claude asks before running the tests: its tile turns amber.
+    api_claude(&mut h, None, TermStatus::WaitingInput);
+    rec.play(&mut h, 1.2);
+
+    // Full screen (Ctrl+Shift+Z), the text size unchanged (the default), then back to the tiles as they were.
+    h.state_mut().dispatch(vec![Event::FocusCard("t0".into())]);
+    ctrl_shift(&h, Key::Z);
+    h.step();
+    reshow(&mut h);
+    rec.play(&mut h, 2.0);
+    ctrl_shift(&h, Key::Z);
+    h.step();
+    reshow(&mut h);
+    rec.play(&mut h, 1.5);
     eprintln!("wrote {} frames to {}", rec.frame, rec.dir.display());
 }
 
 /// Keeps the fixtures honest in the normal test run, without rendering.
 #[test]
 fn claude_boxes_are_aligned() {
-    for text in [claude_api(), claude_web(), claude_infra()] {
+    for (text, width) in [(claude_api(), CLAUDE_W), (claude_web(CLAUDE_W), CLAUDE_W), (claude_infra(CLAUDE_W), CLAUDE_W), (claude_api_in(40), 40)] {
         for line in text.split("\r\n").filter(|l| l.contains('│')) {
-            assert_eq!(visible_len(line), CLAUDE_W, "{line:?}");
+            assert_eq!(visible_len(line), width, "{line:?}");
         }
     }
 }
@@ -1440,18 +1681,18 @@ fn mockup_canvas(name: &str) -> Harness<'static, App> {
     let mut h = harness_sized(name, MOCKUP_SIZE, 1.0);
     h.state_mut().version = "0.1.10";
     for (name, color) in MOCKUP_PROJECTS {
-        add_project(&mut h, name, PROJECT_COLORS[color], Pos2::ZERO);
+        add_project(&mut h, name, PROJECT_COLORS[color]);
     }
     let prompt = format!("{BLUE}~/api{RESET} {MAGENTA}main{RESET} {GREEN}${RESET} ");
     let tests = format!(
         "{prompt}cargo test\r\n{GREEN}   Compiling api v0.4.0{RESET}\r\n{GREEN}    Finished `test` profile in 6.12s{RESET}\r\n\r\nrunning 42 tests\r\ntest auth::login_ok ... ok\r\ntest auth::bad_password ... ok\r\ntest result: ok. 42 passed; 0 failed\r\n\r\n{prompt}"
     );
     let server = format!("{prompt}cargo run\r\nlistening on 0.0.0.0:8080\r\n{GREEN}200 GET /health 1ms{RESET}\r\n{GREEN}200 POST /login 12ms{RESET}\r\n");
-    let elsewhere = |name, project, status| Term { name, project: Some(project), at: Pos2::ZERO, size: vec2(600.0, 400.0), command: Some("claude"), status, output: String::new() };
+    let elsewhere = |name, project, status| Term { name, project: Some(project), at: Pos2::ZERO, size: vec2(600.0, 400.0), command: Some("claude"), status, output: String::new().into() };
     let terms = [
-        Term { name: "claude", project: Some("p-api"), at: pos2(0.0, 0.0), size: vec2(612.0, 582.0), command: Some("claude"), status: TermStatus::WaitingInput, output: mockup_claude() },
-        Term { name: "tests", project: Some("p-api"), at: pos2(636.0, 0.0), size: vec2(460.0, 285.0), command: None, status: TermStatus::Idle, output: tests },
-        Term { name: "server", project: Some("p-api"), at: pos2(636.0, 297.0), size: vec2(460.0, 285.0), command: None, status: TermStatus::Idle, output: server },
+        Term { name: "claude", project: Some("p-api"), at: pos2(0.0, 0.0), size: vec2(612.0, 582.0), command: Some("claude"), status: TermStatus::WaitingInput, output: mockup_claude().into() },
+        Term { name: "tests", project: Some("p-api"), at: pos2(636.0, 0.0), size: vec2(460.0, 285.0), command: None, status: TermStatus::Idle, output: tests.into() },
+        Term { name: "server", project: Some("p-api"), at: pos2(636.0, 297.0), size: vec2(460.0, 285.0), command: None, status: TermStatus::Idle, output: server.into() },
         elsewhere("claude", "p-infra", TermStatus::WaitingInput),
         elsewhere("claude", "p-mobile-app", TermStatus::WaitingInput),
         elsewhere("claude", "p-web", TermStatus::Running),
@@ -1604,8 +1845,6 @@ fn mockup() {
     h.state_mut().world.drawer_height = None;
     h.get_by_label("Tasks 3").click();
     steps(&mut h, 3);
-    let card = h.state_mut().world.card_mut("m4").expect("the mobile app's agent");
-    card.rect = Rect::from_min_size(card.rect.min, vec2(624.0, 432.0));
     let canned = h.state_mut();
     canned.cards.show_canned(&canned.world, "m4", b"Which icon set?");
     h.state_mut().world.projects.iter_mut().find(|p| p.id == "p-mobile-app").expect("the project").cwd = Some("/home/me/mobile-app".into());

@@ -6,8 +6,8 @@
 ![Platforms: Windows (WSL), Linux](https://img.shields.io/badge/platforms-Windows%20(WSL)%20%7C%20Linux-informational)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](#license)
 
-All your WSL terminals on an **infinite canvas**, Figma- or Miro-style. No more tabs: every
-terminal is a card you can move and resize. Group them by project, link related projects, filter them, jump straight to
+All your WSL terminals as **tiles** that share the whole window, project by project, the way a
+tiling window manager or tmux panes do. Group them by project, link related projects, filter them, jump straight to
 the one you need, and get notified when one of them gets stuck.
 A project linked to a folder shows **changed files and their diffs live**, which makes it ideal
 for watching what Claude (or any other AI agent) is doing while it works. For git projects it
@@ -24,25 +24,27 @@ also keeps the **worktrees** your agents work in, a **task list** they can read 
   (set `TCANVAS_LANG=en` or `TCANVAS_LANG=fr` to override; any language other than French
   falls back to English).
 
-![Demo: from a project to a linked one, Claude Code writes files, the Changes panel follows each diff live, then the card pulses when Claude asks before running the tests](docs/screenshots/demo.gif)
+![Demo: Claude Code at work alone in its project, two new terminals split its tile, Claude asks before running the tests, then its terminal goes full screen and back to the tiles](docs/screenshots/demo.gif)
 
 ## Features
 
-- **Infinite canvas**: pan, zoom around the cursor, minimap, smooth camera flights. Zoomed out,
-  cards turn into readable previews (title, status, last lines).
-- **Projects as spaces**: each project is its own canvas, opened in one click from the rail
+- **Tiles**: the open project's terminals share all the room between the header and the status bar.
+  One terminal takes it all; a new one splits the focused tile along its longer side (it keeps 60 %,
+  a setting), or becomes a tab in it when the split would leave a tile smaller than 40 columns by
+  10 rows (a setting too); drag the line between two tiles to share the room again, drag a title
+  bar onto another tile to move or swap terminals, or pick a layout (main + stack, columns, rows,
+  grid, main on top) from **Layout** in the header.
+- **Projects as spaces**: each project has its own tiles, opened in one click from the rail
   on the left or with `Ctrl+Shift+1`…`9`. One of them is always open; closing it goes back to the
   last one visited.
 - **A rail listing every project**, in the order you choose: what waits, runs, finished or is being
   written in each, the terminals of the open one, and chips to keep only the projects with an agent
   at work or with changes. It collapses to the projects where something waits.
-- **Terminals that never overlap**: the one you drop keeps its place, its neighbors move aside.
 - **Linked folder**: new terminals in a project open in its folder, picked with a WSL folder browser.
 - **Live changes**: modified files, their diffs against `HEAD` with line numbers, in one column or
   side by side, and the branch's recent commits, file by file.
-- **A whole canvas per project**: one header above it holds all that is about the open project (its
-  name and menu, branch and worktrees, folder, linked projects, new terminal), and terminals stay
-  in the project wherever they are dropped.
+- **One header per project**: above the tiles, it holds all that is about the open project (its
+  name and menu, branch and worktrees, folder, linked projects, new terminal).
 - **Status and notifications**: waiting for input, failed, long command finished,
   terminal stopped, as in-app toasts, desktop notifications when the window is in the background
   (Windows toasts, D-Bus on Linux) and a pulsing border on the card.
@@ -70,14 +72,22 @@ also keeps the **worktrees** your agents work in, a **task list** they can read 
   from its row.
 - **Review and merge**: review a whole branch against its base, then merge it from the app,
   prepared aside and applied by a fast-forward. Nothing is ever pushed.
-- **Persistent layout**: cards, projects, links, the open project and the view are saved.
+- **Persistent layout**: terminals, projects, links, the open project and every project's tiles are saved.
 - **Updates from the app**: a new release shows a toast and an **Update** button with its
   release notes; one click downloads it, checks it against `SHA256SUMS`, swaps the binaries and
   restarts (terminals keep running). After an update, "What's new" lists the changes. Click the
   version at the bottom of the rail to read them again (development builds show the commits
   since the last release, e.g. `0.1.1+3-gd44468c`). `TCANVAS_NO_UPDATE_CHECK=1` turns the check off.
 
-![A project's space: the rail with every project, Claude Code asking before running the tests, and its header with the branch, the folder and the linked projects](docs/screenshots/project.png)
+![A project's space: the rail with every project, Claude Code asking before running the tests in a large tile next to two stacked ones, and its header with the branch, the folder and the linked projects](docs/screenshots/project.png)
+
+![Seven terminals in a grid of six tiles: two of them are tabs of one tile](docs/screenshots/six.png)
+
+![Claude Code in full screen, its text at its own size; the header offers the way back to the layout](docs/screenshots/zoom.png)
+
+![The Layout menu of the header: main + stack, columns, rows, grid, main on top, even all sizes, and the layout settings](docs/screenshots/menu.png)
+
+![The Settings window: where a new terminal goes, the room the split terminal keeps, larger text in full screen, the smallest tile](docs/screenshots/settings.png)
 
 ![Linking a folder to a new project: the WSL folder browser, git repositories marked](docs/screenshots/folder.png)
 
@@ -194,29 +204,28 @@ coding agent hooks), `tcanvas-agent hooks [bash|zsh]` (print the hooks without i
 
 | Gesture | Effect |
 |---|---|
-| Double-click on empty canvas | New terminal here, in the open project (without any project, one is created for it) |
-| **Terminal** at the right of the header · big button in the middle of an empty project | New terminal in the open project (in its linked folder), placed next to the others (`Ctrl+Shift+N`) |
-| Arrow next to **Terminal** | **Terminal in a worktree…** (git folders), one of the project's commands, **Edit commands…** |
+| **Terminal** at the right of the header · big button in the middle of an empty project | New terminal in the open project (in its linked folder): it splits the focused tile, or becomes a tab in it when that tile is too small (`Ctrl+Shift+N`; without any project, one is created for it). While a terminal is full screen, any terminal made by hand goes back to the layout first, so you see where it went |
+| Arrow next to **Terminal** | For this terminal only: **Split the active one, right** · **down**, **New tab in the active one**, **Choose where…** (zones over the active tile: click left, right, above, below or as a tab to put it there; **Cancel** or `Esc` gives it up); then **Terminal in a worktree…** (git folders), one of the project's commands, **Edit commands…** |
+| **Layout** in the header | Rearrange the project's terminals (two or more): **Main + stack**, **Columns**, **Rows**, **Grid**, **Main on top** (in their order, tabs taken apart), **Even all sizes**; these go back to the layout from full screen. **Layout settings…** is always there |
 | **Project** at the bottom of the rail | New empty project, opened and ready to be named |
-| Drag empty canvas · middle-click drag | Pan the view (closed hand) |
-| **Hold Shift** · Shift + drag | Hand tool: pan from anywhere, even over a terminal |
-| Mouse wheel · Ctrl + wheel | Scroll · zoom around the cursor |
-| Click a card | Give it the keyboard (a zoomed-out preview card flies in so you can type) |
-| Drag the title bar · bottom-right corner | Move · resize (the terminal follows) |
+| Click a terminal | Give it the keyboard |
+| Drag the line between two terminals · **double-click** it | Resize them (the terminals follow, kept after a restart) · the same size for both |
+| A tab in a title bar | Show that terminal, with the keyboard (tabs that do not fit are behind **+N**) |
+| Drag a title bar or a tab onto another terminal | Near an edge: put it on that side, half of that tile (a preview shows where) · in the middle: swap the two. `Esc`, or a release outside the other tiles, cancels |
 | Right-click the title bar → **Move to** | Send the terminal to another project |
-| Double-click the title bar | Center and zoom on the card |
-| Cross on the title bar | Close the terminal after confirmation: the shell and **all** its processes |
-| Right-click the title bar | Rename, center and zoom, move to, **send a message** (the project's quick messages), close |
+| Cross on the title bar | Close the terminal after confirmation: the shell and **all** its processes; its room goes back to its neighbor |
+| Right-click the title bar or a tab (on **+N**: the shown terminal's) | **Split right**, **split down** (a new terminal beside this one), full screen, larger, smaller or normal text, then rename, move to, **send a message** (the project's quick messages), close |
+| Full screen button on the title bar (left of the cross) · **double-click** the title bar | **Full screen**: only that terminal, over all the room, its text keeps its size unless the setting **Larger text in full screen** (off by default) is ticked, which keeps about as many columns as in the tile; the header says so; it closes the bottom panel (the setting **Close the bottom panel in full screen**, on by default; open it again and full screen stays). The same again, or **Back to layout** in the header (`Ctrl+Shift+Z`), shows the tiles as they were. Going to another terminal of the project (Your turn, Go to, the rail, `Ctrl+Shift+arrows`) takes the full screen to it; swapping (`Ctrl+Shift+Alt+arrows`) does nothing meanwhile; a terminal that opens by itself (a worktree's, a task's) takes its place behind, never the full screen nor the keyboard; Esc stays with the terminal |
+| `Ctrl` + wheel over a terminal | Its text larger or smaller, by 10 % (60 to 220 %); the title bar shows its size when it is not 100 %, kept after a restart |
 | Right-click inside a terminal · Alt + right-click | Paste · tmux's own menu |
 | **Branch button** in the header (git folders) | Menu of the repository's worktrees: a worktree shows its changes, a terminal goes to it, **Review** reviews that branch; then **New worktree…** and **Clean up worktrees…**. A blue dot: another worktree has commits to review, or something can be cleaned up |
 | Link button (a plus) after the linked projects in the header | **Link** the open project to another one, picked in a searchable list (arrows, Enter, Esc) |
 | Click a linked project in the header · right-click | Open that project · **remove the link** (for one linked through another, says which) |
 | **+N** after the linked projects | Menu of the others: click one to open it, its cross removes the link |
-| Click the minimap | Go there |
 | Project name in the header: **double-click** · right-click, or the **...** button | **rename in place** (Enter or a click elsewhere confirms, Esc cancels) · menu: new terminal here, new worktree (git folders), rename, linked folder, color, **close the project** and all its terminals, after confirmation (lists the running commands) |
 | Folder in the header | **Link a folder**: a picker that browses WSL (breadcrumb, home and parent folder, recent folders, filter, git marker, editable path), opened on the folder of one of the project's terminals; **Unlink** removes it |
 | **Changes n** · **Tasks n**, at the bottom | Open the panel above the status bar on the changed files, the recent commits and their diffs, live · on the project's tasks (`Ctrl+Shift+T`). One at a time; click again, or **Close**, to close it |
-| The panel's top edge: drag it · **double-click** it | Resize it (kept after a restart) · back to the default size. **Enlarge** gives it most of the room. It always leaves some to the canvas |
+| The panel's top edge: drag it · **double-click** it | Resize it (kept after a restart) · back to the default size. **Enlarge** gives it most of the room. It always leaves some to the tiles |
 | Changes panel: drag the line between the list and the diff · **double-click** it | Resize them · back to the default size (kept after a restart) |
 | A commit in the Changes panel · one of its files | Unfold its message and its files, the first one shown · show the diff of that file |
 | **Show all** *n* in the Changes panel | List every uncommitted file, not only the first five (the one shown is always listed) |
@@ -224,9 +233,9 @@ coding agent hooks), `tcanvas-agent hooks [bash|zsh]` (print the hooks without i
 | **Unified** · **Side by side** in the Changes panel | Show removed and added lines in one column · the old text on the left, the new one on the right (kept after a restart). Both sides scroll together |
 | **Wrap** in the Changes panel | Continue long diff lines on the next row instead of scrolling sideways |
 | Magnifier at the bottom | The text filter (`Ctrl+Shift+F`) |
-| *n* **waiting**, *n* **idle**... at the bottom · Ctrl+click | Show only the terminals in that status · add it to the filter |
-| **Fit** at the bottom | Frame the whole open project, or the filter's matches (`Ctrl+Shift+0`) |
-| A project in the rail | **Open that project alone**, framed and centered in one click (again: frame it again); the other projects are hidden. Amber disc: something waits for you there, green disc: something runs, bell: a long command finished and you have not looked at it yet, pencil: files are being written there |
+| Gear at the right end of the status bar | **Settings**: where a new terminal goes (split, grid, choose each time), the share the split one keeps, larger text in full screen (off by default), closing the bottom panel in full screen (on by default), the smallest tile (also **Layout settings…** in the Layout menu) |
+| *n* **waiting**, *n* **idle**... at the bottom · Ctrl+click | Dim the terminals in other statuses · add it to the filter |
+| A project in the rail | **Open that project alone**, its tiles as they were; the other projects are hidden. Amber disc: something waits for you there, green disc: something runs, bell: a long command finished and you have not looked at it yet, pencil: files are being written there |
 | Drag a project in the rail · right-click | Move it (and its `Ctrl+Shift+1`…`9`) · the project's menu, and **sort** them all by name |
 | A terminal under the open project in the rail | Go to it |
 | **All** · **Agents** · **Modified** in the rail | List every project · those where a coding agent works or waits · those whose linked folder has changes |
@@ -248,37 +257,44 @@ Global shortcuts (they work even when a terminal has the keyboard):
 | `Ctrl+Shift+P` | "Go to" palette: terminals **and projects** from every space (opens the right project) |
 | `Ctrl+Shift+N` | New terminal |
 | `Ctrl+Shift+W` | Close the focused terminal (confirmation: Enter closes, Esc cancels) |
-| `Ctrl+Shift+F` | Filter (Enter: frame the matches, Esc: back to the terminal) |
-| `Ctrl+Shift+0` | Frame the whole open project (or the filter's matches) |
+| `Ctrl+Shift+F` | Filter: the other terminals are dimmed (Enter: show a match hidden behind a tab, Esc: back to the terminal) |
 | `Ctrl+Shift+T` | Open or close the Tasks panel |
 | `Ctrl+Shift+Q` | Show or hide the "Your turn" list, in the rail (expanded if it was collapsed) |
 | `Ctrl+Shift+J` | Go to the next item of the "Your turn" list, even hidden (from a reply: the row after it, the text is kept) |
 | `Ctrl+Shift+K` | Every shortcut and mouse gesture (also the keyboard button at the bottom of the rail, or the "Go to" palette) |
+| `Ctrl+Shift+Z` | Full screen for the focused terminal, or back to the layout |
+| `Ctrl+Shift+arrows` · `Ctrl+Shift+Alt+arrows` | Go to the terminal in the tile on that side · swap the focused terminal with it |
 
 Ctrl+C, Ctrl+K, Ctrl+P, Ctrl+plus/minus, Esc, Tab… go to the terminal. Ctrl+V and `Ctrl+Shift+V` paste (an image pastes the path of a saved PNG).
 A mouse selection (in tmux) is copied to the system clipboard; `Ctrl+Shift+C` never sends ^C.
 
-**Spaces**: each project is a separate canvas. Only one is visible at a time; a terminal created
-while a project is open belongs to it, and stays in it wherever it is dropped. A project
-always opens framed on its whole content; the open project and the view are saved. The header above
-the canvas is all about it. In a narrow window its parts shrink in this order: the folder, the
-branch, the linked projects (into **+N**), the text of **Terminal**, then the name. A tmux session found without a card, or a terminal an older version kept outside
+**Spaces**: each project has its own tiles. Only one is visible at a time; a terminal created
+while a project is open belongs to it. A project opens with its tiles as they were; the open project
+and every project's tiles are saved. The header above the tiles is all about it. In a narrow window its parts shrink in this order: the folder, the
+branch, the linked projects (into **+N**), the text of **Layout**, then of **Terminal**, then the name. A tmux session found without a card, or a terminal an older version kept outside
 any project, goes to a project named **Recovered terminals**.
 
-**Nothing overlaps**: a dropped terminal keeps its place and its neighbors move aside.
+**Tiles**: a split tree per project, each split side by side or stacked, with its share of the
+room. A new terminal splits the focused tile (or the last one) along its longer side: the terminal
+that was there keeps 60 % of it, the new one gets the rest, and the other tiles do not move. When
+the new tile would be smaller than 40 columns by 10 rows, the other direction is tried, else the new
+terminal becomes a tab of that tile, named in its title bar. Closing a terminal gives its room back
+to its neighbor. Dragging the line between two tiles never makes any tile on either side smaller than
+that while there is room for it. The share, the smallest tile and an even grid instead of splits are in **Settings**
+(the gear at the right end of the status bar).
 
 **Mouse wheel**: it scrolls whatever is under the pointer (terminal, even without the keyboard,
-panel, list, menu, window) and only pans the view over empty canvas.
+panel, list, menu, window).
 
 **Status bar**: on the left, what opens the Changes and the Tasks, and the text filter; on the right,
-one chip per status some terminal of the open space has, with its count, then **Fit**. When something is
+one chip per status some terminal of the open space has, with its count. When something is
 wrong with tcanvas itself it says so at the right end, with the button that fixes it: the hooks are
 missing (**Install**), the agent is missing (**Retry**), tmux is missing, the layout could not be saved.
 In a narrow window the texts shrink to their icons and the problems gather behind one button.
 
-**Filter**: a click on a status chip keeps only that status and frames the view on its terminals
-(Ctrl+click: combine); click again, or **Clear filter**, to remove the filter and return to the previous
-view. Other terminals are dimmed, never hidden.
+**Filter**: a click on a status chip keeps only that status (Ctrl+click: combine): the other
+terminals are dimmed, never hidden, and a match hidden behind a tab is shown; click again, or
+**Clear filter**, to remove the filter.
 
 **Links**: a link goes both ways, and the header lists the whole chain: with A linked
 to B and B to C, A offers both B and C. C then depends on the link with B; give A its own link to
@@ -532,15 +548,15 @@ crates/agent      features/{serve, tmux, status, timing, hooks, agent_hooks, kil
                             worktrees, create, recipe, cleanup, review, merge,
                             tasks, task_cli, task_skill}
 crates/app        shell/ (world, event bus, i18n, agent launch, theme, fonts, widgets, version)
-                  features/{canvas, terminal_card, projects, spaces, changes, wires, worktrees,
+                  features/{tiles, terminal_card, projects, spaces, changes, wires, worktrees,
                             tasks, drawer, queue, filters, jump, shortcuts, notifications, agent_link,
-                            persistence, updates}
+                            persistence, settings, updates}
 ```
 
 Slices never call each other: they read the `World` and emit `Event`s that the `shell`
 dispatches to all of them.
 
-The canvas is saved to `%APPDATA%\tcanvas\config\layout.json` (`~/.config/tcanvas/layout.json`
+The layout (projects and their tiles, terminals, settings) is saved to `%APPDATA%\tcanvas\config\layout.json` (`~/.config/tcanvas/layout.json`
 on Linux; atomic writes; an unreadable file
 is set aside, never overwritten). Orphaned tmux sessions (`tc_*`) are adopted again automatically.
 

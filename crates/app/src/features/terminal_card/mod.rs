@@ -1,10 +1,12 @@
-//! Terminal cards: PTY, rendering, keyboard/mouse, moving, resizing.
+//! Terminal cards: PTY, rendering, keyboard/mouse; each drawn in its tile (`features::tiles`).
 
+mod arrange;
 mod clipboard;
 mod input;
 mod paste_image;
 mod pty;
 mod render;
+mod tabs;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -15,36 +17,32 @@ use std::time::{Duration, Instant};
 use alacritty_terminal::event::Event as TermEvent;
 use alacritty_terminal::term::TermMode;
 use alacritty_terminal::vte::ansi::Rgb;
-use egui::{Align2, Color32, CornerRadius, CursorIcon, FontId, Id, Key, Modifiers, MouseWheelUnit, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
+use egui::{Align2, Color32, CornerRadius, FontId, Id, Key, Modifiers, MouseWheelUnit, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 use protocol::{AgentCmd, AgentEvent, Problem, SESSION_PREFIX, TermStatus};
 
+use crate::features::settings::Placement;
+use crate::features::shortcuts::keymap::{Combo, Input, Shortcut, combo_of};
+use crate::features::tiles::tree::TEXT_DEFAULT;
+use crate::features::tiles::{Place, Side, Spot, TextChange};
 use crate::shell::event::{Event, Notice, SendOutcome, SendRefusal};
-use crate::shell::fonts;
 use crate::shell::i18n::t;
 use crate::shell::icons::{self, Icon};
 use crate::shell::theme;
-use crate::shell::widgets::{confirm, icon_button, status_mark, text_prompt};
-use crate::shell::world::{Card, CardId, CardWorktree, World};
+use crate::shell::widgets::{self, confirm, icon_button, text_prompt};
+use crate::shell::world::{Card, CardId, CardWorktree, ProjectId, World};
 pub use clipboard::{ClipboardSource, Fixed as FixedClipboard, FixedImage as FixedImageClipboard};
 use input::{ClipAction, MouseButton};
 use pty::{GridSize, TermRuntime};
 pub use pty::{Launch, Start, attach_command};
 
-/// Dimensions in world units (1 unit = 1 point at zoom 1).
+/// Dimensions of a card, in points.
 pub const TITLE_H: f32 = 28.0;
 pub const PAD: f32 = 6.0;
 /// Background of the branch badge in the title bar.
 const BADGE_BG: Color32 = theme::SURFACE_HI;
 pub const BASE_FONT: f32 = 14.0;
-const GRIP: f32 = 16.0;
-/// Below this, the × button is too small to aim at: use the menu or Ctrl+Shift+W.
-const CLOSE_MIN_ZOOM: f32 = 0.35;
 const MIN_COLS: u16 = 20;
 const MIN_ROWS: u16 = 4;
-const DEFAULT_COLS: f32 = 120.0;
-const DEFAULT_ROWS: f32 = 34.0;
-/// Below this font size (pixels), draw a preview instead of the grid.
-const LOD_FONT_PX: f32 = 5.5;
 
 /// How long the agent gets to answer a `SendText` (it pastes, waits a moment, presses Enter: a
 /// fraction of a second). Past that, the text is reported as maybe not sent, and the keys held
@@ -138,19 +136,20 @@ pub enum Launcher {
 }
 
 pub fn base_cell(ctx: &egui::Context) -> Vec2 {
-    let font = FontId::monospace(BASE_FONT);
+    scaled_cell(ctx, 1.0)
+}
+
+/// Size of a terminal cell at a text scale (1: the normal size).
+pub fn scaled_cell(ctx: &egui::Context, scale: f32) -> Vec2 {
+    let font = FontId::monospace(quantize(BASE_FONT * scale));
     ctx.fonts_mut(|f| vec2(f.glyph_width(&font, 'M'), f.row_height(&font)))
 }
 
-/// Number of columns and rows that fit in a card (world units).
+/// Number of columns and rows that fit in a card (points).
 pub fn grid_for(rect: Rect, cell: Vec2) -> GridSize {
     let cols = ((rect.width() - 2.0 * PAD) / cell.x).floor().max(MIN_COLS as f32) as u16;
     let rows = ((rect.height() - TITLE_H - 2.0 * PAD) / cell.y).floor().max(MIN_ROWS as f32) as u16;
     GridSize { cols, rows }
-}
-
-pub fn card_size(cell: Vec2, cols: f32, rows: f32) -> Vec2 {
-    vec2(cols * cell.x + 2.0 * PAD, rows * cell.y + TITLE_H + 2.0 * PAD)
 }
 
 pub struct TerminalCards {
@@ -189,13 +188,18 @@ pub struct TerminalCards {
     confirm_close: Option<CardId>,
     /// Sessions killed on purpose: no notification, no re-adoption.
     killed: HashSet<String>,
-    viewport: Rect,
     /// Clipboard read for Ctrl+Shift+V and right-click.
     clipboard: Box<dyn ClipboardSource>,
     /// Without a real terminal (tests): what would have been sent to each card.
     written: Vec<(CardId, Vec<u8>)>,
     /// Where pasted images are saved (their path is pasted into the terminal).
     paste_dir: std::path::PathBuf,
+    /// A terminal dragged to another tile, a new one waiting for its place.
+    arrange: arrange::Arrange,
+    /// Ctrl+wheel not yet worth a text size step (a touchpad's points), and the terminal it was over.
+    zoom_acc: (Option<CardId>, f32),
+    /// The last click on a title bar: whose, when. egui's double click counts any two clicks.
+    last_title_click: Option<(CardId, f64)>,
 }
 
 impl TerminalCards {
@@ -223,13 +227,15 @@ impl TerminalCards {
             rename: None,
             confirm_close: None,
             killed: HashSet::new(),
-            viewport: Rect::NOTHING,
             clipboard: match launcher {
                 Launcher::Tmux => Box::new(clipboard::System),
                 Launcher::Disabled => Box::new(clipboard::Fixed(None)),
             },
             written: Vec::new(),
             paste_dir: paste_image::default_dir(),
+            arrange: arrange::Arrange::default(),
+            zoom_acc: (None, 0.0),
+            last_title_click: None,
         }
     }
 
@@ -259,12 +265,17 @@ impl TerminalCards {
     /// Shows fixed terminal output in a card, without a PTY (screenshots, UI tests).
     pub fn show_canned(&mut self, world: &World, id: &str, bytes: &[u8]) {
         let Some(card) = world.card(id) else { return };
-        let cell = base_cell(&self.ctx);
-        let rt = TermRuntime::canned(&card.id, grid_for(card.rect, cell), cell_px(cell), bytes, self.tx.clone(), self.ctx.clone());
+        let cell = scaled_cell(&self.ctx, world.tiles_of(id).map_or(1.0, |t| text_scale(t, id, world.settings.larger_text_in_full_screen)));
+        let rt = TermRuntime::canned(&card.id, grid_for(world.tile_rect(id).unwrap_or(world.tiles_room()), cell), cell_px(cell), bytes, self.tx.clone(), self.ctx.clone());
         self.runtimes.insert(card.id.clone(), rt);
     }
 
     /// Bytes sent to a card without a real terminal (tests, `Launcher::Disabled`).
+    /// Columns and rows of the card's terminal, once it has one.
+    pub fn grid_of(&self, id: &str) -> Option<(u16, u16)> {
+        self.runtimes.get(id).map(|rt| (rt.size().cols, rt.size().rows))
+    }
+
     pub fn written(&self, id: &str) -> Vec<u8> {
         self.written.iter().filter(|(c, _)| c == id).flat_map(|(_, b)| b.clone()).collect()
     }
@@ -506,7 +517,32 @@ impl TerminalCards {
     }
 
     pub fn has_dialog(&self) -> bool {
-        self.rename.is_some() || self.confirm_close.is_some()
+        self.rename.is_some() || self.confirm_close.is_some() || self.arrange.busy()
+    }
+
+    /// A tile is dragged or a new terminal waits for its place: Escape is theirs (`App::route_input`).
+    pub fn arranging(&self) -> bool {
+        self.arrange.busy()
+    }
+
+    /// Escape: the drag or the new terminal waiting for its place is given up.
+    pub fn cancel_arrange(&mut self) {
+        self.arrange.cancel();
+    }
+
+    /// A new terminal waits for the user to choose where it goes (`Place::Ask`).
+    pub fn asking_place(&self) -> bool {
+        self.arrange.pending.is_some()
+    }
+
+    /// Where the dragged terminal would land, as shown last frame (tests).
+    pub fn drop_preview(&self) -> Option<Rect> {
+        self.arrange.preview
+    }
+
+    /// A terminal is being dragged to another tile.
+    pub fn dragging_tile(&self) -> Option<&str> {
+        self.arrange.drag.as_ref().map(|d| d.card.as_str())
     }
 
     /// Removes everything keyboard-related from `events` and sends it to the focused terminal.
@@ -704,7 +740,9 @@ impl TerminalCards {
             if self.runtimes.contains_key(&card.id) || self.spawn_errors.contains_key(&card.id) {
                 continue;
             }
-            let size = grid_for(card.rect, cell);
+            // The size of its tile, at its text size.
+            let scale = world.tiles_of(&card.id).map_or(1.0, |t| text_scale(t, &card.id, world.settings.larger_text_in_full_screen));
+            let size = grid_for(world.tile_rect(&card.id).unwrap_or(world.tiles_room()), if scale == 1.0 { cell } else { scaled_cell(&self.ctx, scale) });
             // A card with a command attaches once it is staged on the Linux side.
             let staged = match self.commands.remove(&card.id) {
                 None => None,
@@ -770,99 +808,96 @@ impl TerminalCards {
         }
     }
 
-    /// Draws all cards. Returns `true` if the wheel was used by a terminal.
-    pub fn ui(&mut self, ui: &mut Ui, world: &mut World, dimmed: &dyn Fn(&World, &Card) -> bool, events: &mut Vec<Event>) -> bool {
-        let vp = ui.max_rect();
-        self.viewport = vp;
+    /// Draws the open project's tiles: each terminal on screen fills its tile, and its terminal grid
+    /// follows the tile's size (tmux resizes with it). `screens`: the open project's, laid out once
+    /// for the frame (`tiles::frame`).
+    pub fn ui(&mut self, ui: &mut Ui, world: &mut World, screens: &[crate::features::tiles::OnScreen], dimmed: &dyn Fn(&World, &Card) -> bool, events: &mut Vec<Event>) {
         let cell = base_cell(ui.ctx());
+        world.cell = cell;
         self.ensure_runtimes(world, cell);
         let focused = world.focused.clone();
         self.write_keys(focused.as_deref());
 
-        let mut wheel_taken = false;
-        for i in world.cards_by_z() {
-            if !world.shows_card(&world.cards[i]) {
-                continue;
-            }
-            let dim = dimmed(world, &world.cards[i]);
-            wheel_taken |= self.card_ui(ui, world, i, cell, dim, events);
+        for c in &mut world.cards {
+            c.screen = None;
         }
-        wheel_taken
+        for tile in screens {
+            let Some(i) = world.cards.iter().position(|c| c.id == tile.card) else { continue };
+            world.cards[i].screen = Some(tile.rect);
+            let dim = dimmed(world, &world.cards[i]);
+            let scale = world.open_group().map_or(1.0, |p| text_scale(&p.tiles, &tile.card, world.settings.larger_text_in_full_screen));
+            self.card_ui(ui, world, i, tile, scale, dim, events);
+        }
+        self.arrange.ui(ui, world, events);
     }
 
-    fn card_ui(&mut self, ui: &mut Ui, world: &mut World, i: usize, cell: Vec2, dim: bool, events: &mut Vec<Event>) -> bool {
-        let vp = self.viewport;
-        let cam = world.camera;
-        let zoom = cam.zoom;
+    #[allow(clippy::too_many_arguments)]
+    fn card_ui(&mut self, ui: &mut Ui, world: &mut World, i: usize, tile: &crate::features::tiles::OnScreen, scale: f32, dim: bool, events: &mut Vec<Event>) {
+        let (screen, tabs) = (tile.rect, &tile.tabs);
         let id = world.cards[i].id.clone();
-        let grid = grid_for(world.cards[i].rect, cell);
+        let font = FontId::monospace(quantize(BASE_FONT * scale));
+        let cell_screen = ui.ctx().fonts_mut(|f| vec2(f.glyph_width(&font, 'M'), f.row_height(&font)));
+        let grid = grid_for(screen, cell_screen);
         if let Some(rt) = self.runtimes.get_mut(&id) {
-            rt.resize(grid, cell_px(cell));
+            rt.resize(grid, cell_px(cell_screen));
         }
 
-        let screen = cam.rect_to_screen(world.cards[i].rect, vp);
-        if !vp.intersects(screen) {
-            return false;
-        }
         let focused = world.focused.as_deref() == Some(id.as_str());
-        let title_rect = Rect::from_min_size(screen.min, vec2(screen.width(), TITLE_H * zoom));
+        let title_rect = Rect::from_min_size(screen.min, vec2(screen.width(), TITLE_H));
         let body = Rect::from_min_max(pos2(screen.min.x, title_rect.max.y), screen.max);
-        let grip_size = (GRIP * zoom).max(8.0);
-        let grip = Rect::from_min_size(screen.max - Vec2::splat(grip_size), Vec2::splat(grip_size));
 
         let eid = Id::unique(("card", &id));
+        // Dragged, the title bar moves the terminal to another tile (`arrange`); a double click on it
+        // goes full screen and back.
         let title_r = ui.interact(title_rect, eid.with("title"), Sense::click_and_drag());
         // Close button, above the title bar (registered after: it wins the click).
         let close_rect = Rect::from_min_size(pos2(title_rect.max.x - title_rect.height(), title_rect.min.y), Vec2::splat(title_rect.height()));
-        let close_r = (zoom >= CLOSE_MIN_ZOOM).then(|| {
-            let r = ui.interact(close_rect, eid.with("close"), Sense::click()).on_hover_text(t().close_terminal_hint);
-            let a11y = (t().close_terminal_a11y)(&world.cards[i].title());
-            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &a11y));
-            r
-        });
-        if close_r.as_ref().is_some_and(|r| r.clicked()) {
+        let close_r = ui.interact(close_rect, eid.with("close"), Sense::click()).on_hover_text(t().close_terminal_hint);
+        let a11y = (t().close_terminal_a11y)(&world.cards[i].title());
+        close_r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &a11y));
+        if close_r.clicked() {
             events.push(Event::RequestClose(id.clone()));
         }
+        // Full screen button, left of it: back to the layout while full screen.
+        let (full, text_size) = world.tiles_of(&id).map_or((false, TEXT_DEFAULT), |t| (t.full_screen.as_deref() == Some(id.as_str()), t.text_size(&id)));
+        let full_rect = close_rect.translate(vec2(-close_rect.width(), 0.0));
+        let full_combo = combo_of(Shortcut::FullScreen).format();
+        let (full_a11y, full_hint) = if full {
+            ((t().back_to_layout_a11y)(&world.told_apart(&world.cards[i])), format!("{}  ({full_combo})", t().back_to_layout))
+        } else {
+            ((t().full_screen_a11y)(&world.told_apart(&world.cards[i])), format!("{}  ({full_combo})", t().full_screen_menu))
+        };
+        let full_r = ui.interact(full_rect, eid.with("full-screen"), Sense::click()).on_hover_text(full_hint);
+        full_r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &full_a11y));
+        if full_r.clicked() {
+            events.push(Event::ToggleFullScreen(id.clone()));
+        }
         let body_r = ui.interact(body, eid.with("body"), Sense::click_and_drag());
-        let grip_r = ui.interact(grip, eid.with("grip"), Sense::drag());
 
         // --- Interactions -------------------------------------------------------------
-        if title_r.dragged_by(PointerButton::Primary) {
-            world.cards[i].rect = world.cards[i].rect.translate(title_r.drag_delta() / zoom);
-            world.raise(&id);
-            world.touch();
-        }
-        if title_r.drag_stopped_by(PointerButton::Primary) {
-            events.push(Event::SettleCard(id.clone()));
-        }
-        if title_r.double_clicked() {
-            events.push(Event::FlyTo(id.clone()));
-        } else if title_r.clicked() {
+        if title_r.clicked() {
             events.push(Event::FocusCard(id.clone()));
+            // A double click only when both clicks were on this title bar.
+            let now = ui.input(|i| i.time);
+            let delay = ui.ctx().options(|o| o.input_options.max_double_click_delay);
+            let previous = self.last_title_click.replace((id.clone(), now));
+            if title_r.double_clicked() && previous.is_some_and(|(card, at)| card == id && now - at <= delay) {
+                events.push(Event::ToggleFullScreen(id.clone()));
+                self.last_title_click = None;
+            }
+        }
+        // Ctrl+wheel over the terminal: its text size, step by step.
+        if title_r.hovered() || body_r.hovered() {
+            for change in self.zoom_steps(ui, &id) {
+                events.push(Event::TextSize(id.clone(), change));
+            }
         }
         title_r.context_menu(|ui| self.context_menu(ui, world, i, events));
 
-        if grip_r.hovered() || grip_r.dragged() {
-            ui.ctx().set_cursor_icon(CursorIcon::ResizeNwSe);
-        }
-        if grip_r.drag_stopped() {
-            events.push(Event::SettleCard(id.clone()));
-        }
-        if grip_r.dragged() {
-            let min = card_size(cell, MIN_COLS as f32, MIN_ROWS as f32);
-            let r = &mut world.cards[i].rect;
-            r.max += grip_r.drag_delta() / zoom;
-            r.max = r.max.max(r.min + min);
-            world.touch();
-        }
-
         let alt = ui.input(|inp| inp.modifiers.alt);
         // Right-click = paste, as in Windows Terminal (Alt+right-click: tmux menu).
-        let paste_click = body_r.secondary_clicked() && !alt && !is_preview(zoom);
-        if body_r.clicked() && is_preview(zoom) {
-            // A preview isn't usable: zoom in on it so the user can type.
-            events.push(Event::FlyTo(id.clone()));
-        } else if !focused && (body_r.clicked() || body_r.drag_started() || paste_click) {
+        let paste_click = body_r.secondary_clicked() && !alt;
+        if !focused && (body_r.clicked() || body_r.drag_started() || paste_click) {
             events.push(Event::FocusCard(id.clone()));
         }
         if paste_click {
@@ -870,59 +905,84 @@ impl TerminalCards {
         }
 
         // --- Drawing ------------------------------------------------------------------
-        let painter = ui.painter_at(vp);
-        let radius = CornerRadius::same((f32::from(theme::RADIUS_CARD) * zoom).clamp(1.0, 12.0) as u8);
-        painter.rect_filled(screen.translate(vec2(0.0, 4.0 * zoom)).expand(2.0 * zoom), radius, Color32::from_black_alpha(90));
+        let painter = ui.painter_at(screen.expand(4.0));
+        let radius = CornerRadius::same(theme::RADIUS_CARD);
         painter.rect_filled(screen, radius, theme::CARD_BG);
         let top_radius = CornerRadius { sw: 0, se: 0, ..radius };
         painter.rect_filled(title_rect, top_radius, theme::TITLE_BG);
 
         let card = &world.cards[i];
         let status = card.status();
-        let title_font = FontId::new(14.0 * zoom, fonts::strong());
-        let title_painter = painter.with_clip_rect(title_rect.intersect(vp));
-        let dot = pos2(title_rect.min.x + 14.0 * zoom, title_rect.center().y);
-        status_mark(&title_painter, dot, 9.0 * zoom, status);
-        let mut label_rect = title_painter.text(pos2(dot.x + 12.0 * zoom, dot.y), Align2::LEFT_CENTER, card.title(), title_font, theme::TEXT);
-        if let Some(s) = status {
-            // In its color when it calls for something, dim otherwise.
-            let (color, family) = match s {
-                TermStatus::WaitingInput => (theme::WAITING, fonts::strong()),
-                TermStatus::Exited(_) | TermStatus::Dead => (theme::FAILED, fonts::strong()),
-                TermStatus::Idle | TermStatus::Running => (theme::TEXT_DIM, egui::FontFamily::Proportional),
-            };
-            let at = pos2(label_rect.max.x + 9.0 * zoom, dot.y);
-            label_rect = label_rect.union(title_painter.text(at, Align2::LEFT_CENTER, t().status(s), FontId::new(13.0 * zoom, family), color));
+        let title_painter = painter.with_clip_rect(title_rect);
+        let dot = pos2(title_rect.min.x + 14.0, title_rect.center().y);
+        let hot = close_r.hovered();
+        if hot {
+            let r = CornerRadius { sw: 0, se: 0, nw: 0, ..top_radius };
+            title_painter.rect_filled(close_rect, r, theme::FAILED);
         }
-        let mut right = title_rect.max.x - 10.0 * zoom;
-        if let Some(close_r) = &close_r {
-            let hot = close_r.hovered();
-            if hot {
-                let r = CornerRadius { sw: 0, se: 0, nw: 0, ..top_radius };
-                title_painter.rect_filled(close_rect, r, theme::FAILED);
+        let icon = Rect::from_center_size(close_rect.center(), Vec2::splat(16.0));
+        icons::paint(&title_painter, icon, Icon::Close, if hot { theme::ON_ACCENT } else { theme::TEXT_DIM });
+        if full_r.hovered() {
+            title_painter.rect_filled(full_rect.shrink(3.0), CornerRadius::same(theme::RADIUS), theme::SURFACE_HI);
+        }
+        let icon = Rect::from_center_size(full_rect.center(), Vec2::splat(14.0));
+        icons::paint(&title_painter, icon, if full { Icon::Restore } else { Icon::Fit }, if full_r.hovered() { theme::TEXT } else { theme::TEXT_DIM });
+        let mut right = full_rect.min.x - 4.0;
+        // Its text size when it is not the normal one, against the buttons: its room is kept before
+        // the tabs are laid out, so that it shows however long the names are (they give way).
+        let chip = (text_size != TEXT_DEFAULT).then(|| title_painter.layout_no_wrap(format!("{text_size} %"), FontId::proportional(11.0), theme::TEXT)).and_then(|galley| {
+            let width = galley.size().x + 2.0 * SIZE_CHIP_PAD;
+            size_chip(title_rect.min.x + tabs::LEFT, right, width).map(|x| (galley, width, x))
+        });
+        let tabs_right = chip.as_ref().map_or(right, |(_, _, x)| x - SIZE_CHIP_GAP);
+        // The tabs of the tile, left to right, before anything else on the bar.
+        let strip = tabs::tabs_ui(ui, world, &id, tabs, title_rect, tabs_right, events);
+        for (card, resp) in &strip.menus {
+            if let Some(at) = world.cards.iter().position(|c| &c.id == card) {
+                resp.context_menu(|ui| self.context_menu(ui, world, at, events));
             }
-            let icon = Rect::from_center_size(close_rect.center(), Vec2::splat(16.0 * zoom));
-            icons::paint(&title_painter, icon, Icon::Close, if hot { theme::ON_ACCENT } else { theme::TEXT_DIM });
-            right = close_rect.min.x - 6.0 * zoom;
         }
+        // A drag with the main button moves a terminal: its title bar's (not one pressed on a button
+        // or on "+N") or a tab's. Never while a new terminal waits for its place.
+        let origin = ui.input(|i| i.pointer.press_origin());
+        let on_button = origin.is_some_and(|o| close_rect.contains(o) || full_rect.contains(o) || strip.more.is_some_and(|m| m.contains(o)));
+        let dragged = strip.drag.or_else(|| (title_r.drag_started_by(PointerButton::Primary) && !on_button).then(|| id.clone()));
+        if let Some(card) = dragged
+            && self.arrange.pending.is_none()
+            && let Some(project) = world.cards[i].project.clone()
+        {
+            let origin = origin.unwrap_or(title_rect.center());
+            self.arrange.drag = Some(arrange::TileDrag { card, project, origin });
+        }
+        let label_rect = Rect::from_min_max(pos2(title_rect.min.x, dot.y), pos2(strip.end, dot.y));
+        if let Some((galley, width, x)) = chip {
+            let size = galley.size();
+            let rect = Rect::from_min_size(pos2(x, dot.y - size.y / 2.0 - 2.0), vec2(width, size.y + 4.0));
+            title_painter.rect_filled(rect, CornerRadius::same((rect.height() / 2.0).min(255.0) as u8), BADGE_BG);
+            title_painter.galley(pos2(x + SIZE_CHIP_PAD, dot.y - size.y / 2.0), galley, theme::TEXT);
+            let a11y = (t().text_size_a11y)(text_size);
+            let r = ui.interact(rect, eid.with("text-size"), Sense::hover()).on_hover_text(format!("{a11y}  ({})", Combo::ctrl(Input::Wheel).format()));
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &a11y));
+            right = x - 8.0;
+        }
+        let card = &world.cards[i];
         let prompt = header_prompt(card);
-        let cwd = card.current_cwd().map(|cwd| title_painter.layout_no_wrap(cwd.to_string(), FontId::proportional(11.0 * zoom), theme::TEXT_DIM));
+        let cwd = card.current_cwd().map(|cwd| title_painter.layout_no_wrap(cwd.to_string(), FontId::proportional(11.0), theme::TEXT_DIM));
         // Branch badge: the git worktree the card's folder is in.
         let worktree = world.card_worktrees.get(&id);
-        let badge_pad = 6.0 * zoom;
+        let badge_pad = 6.0;
         // Its branch icon, with the gap after it.
-        let badge_icon = 14.0 * zoom;
-        let badge = worktree.map(|w| (badge_label(w), w)).map(|(label, w)| (title_painter.layout_no_wrap(label.clone(), FontId::proportional(11.0 * zoom), theme::TEXT), label, w));
+        let badge_icon = 14.0;
+        let badge = worktree.map(|w| (badge_label(w), w)).map(|(label, w)| (title_painter.layout_no_wrap(label.clone(), FontId::proportional(11.0), theme::TEXT), label, w));
         // The task the card was started for: `#ref title`, its title elided first.
         let task = world.card_tasks.get(&id).cloned();
-        let task_font = FontId::proportional(11.0 * zoom);
+        let task_font = FontId::proportional(11.0);
         let task_widths = task.as_ref().map(|task| {
             let reference = title_painter.layout_no_wrap(format!("#{}", task.reference), task_font.clone(), theme::TEXT).size().x;
-            let full = title_painter.layout_no_wrap(task_label(task), task_font.clone(), theme::TEXT).size().x.min(TASK_CHIP_MAX * zoom);
+            let full = title_painter.layout_no_wrap(task_label(task), task_font.clone(), theme::TEXT).size().x.min(TASK_CHIP_MAX);
             (full + 2.0 * badge_pad, reference + 2.0 * badge_pad)
         });
-        let layout =
-            header_layout(label_rect.max.x, right, cwd.as_ref().map(|g| g.size().x), badge.as_ref().map(|(g, ..)| g.size().x + badge_icon + 2.0 * badge_pad), task_widths, prompt.is_some(), zoom);
+        let layout = header_layout(label_rect.max.x, right, cwd.as_ref().map(|g| g.size().x), badge.as_ref().map(|(g, ..)| g.size().x + badge_icon + 2.0 * badge_pad), task_widths, prompt.is_some());
         if let Some(task) = &task
             && let Some((x0, x1)) = layout.task
         {
@@ -931,12 +991,12 @@ impl TerminalCards {
             let reference = format!("#{}", task.reference);
             let reference_w = title_painter.layout_no_wrap(reference.clone(), task_font.clone(), theme::TEXT).size().x;
             let full_w = task_widths.map_or(0.0, |(full, _)| full - 2.0 * badge_pad);
-            let text = if room + 0.5 < full_w && room < reference_w + 40.0 * zoom { reference } else { task_label(task) };
+            let text = if room + 0.5 < full_w && room < reference_w + 40.0 { reference } else { task_label(task) };
             let mut job = egui::text::LayoutJob::single_section(text, egui::TextFormat::simple(task_font.clone(), theme::TEXT));
             job.wrap = egui::text::TextWrapping::truncate_at_width(room.max(reference_w));
             let galley = title_painter.layout_job(job);
             let size = galley.size();
-            let rect = Rect::from_min_max(pos2(x0, dot.y - size.y / 2.0 - 2.0 * zoom), pos2(x1, dot.y + size.y / 2.0 + 2.0 * zoom));
+            let rect = Rect::from_min_max(pos2(x0, dot.y - size.y / 2.0 - 2.0), pos2(x1, dot.y + size.y / 2.0 + 2.0));
             title_painter.rect_filled(rect, CornerRadius::same((rect.height() / 2.0).min(255.0) as u8), TASK_BG);
             title_painter.galley(pos2(x0 + badge_pad, dot.y - size.y / 2.0), galley, theme::TEXT);
             // Hover only: the title bar underneath keeps clicks and drags.
@@ -945,16 +1005,30 @@ impl TerminalCards {
             let a11y = (t().task_chip_a11y)(&task.reference, &task.title);
             r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &a11y));
         }
-        if let Some(cwd) = cwd.filter(|_| layout.cwd) {
+        if let Some(cwd) = cwd.filter(|_| layout.cwd)
+            && let Some(width) = cwd_room(label_rect.max.x, right, cwd.size().x)
+        {
+            // Elided (whole on hover) rather than over the title, the status or the tabs.
+            let cwd = if width < cwd.size().x {
+                let text = cwd.text().to_string();
+                let mut job = egui::text::LayoutJob::single_section(text.clone(), egui::TextFormat::simple(FontId::proportional(11.0), theme::TEXT_DIM));
+                job.wrap = egui::text::TextWrapping::truncate_at_width(width);
+                let galley = title_painter.layout_job(job);
+                let rect = Rect::from_min_size(pos2(right - galley.size().x, dot.y - galley.size().y / 2.0), galley.size());
+                ui.interact(rect, eid.with("cwd"), Sense::hover()).on_hover_text(text);
+                galley
+            } else {
+                cwd
+            };
             title_painter.galley(pos2(right - cwd.size().x, dot.y - cwd.size().y / 2.0), cwd, theme::TEXT_DIM);
         }
         if let Some((galley, label, w)) = badge
             && let Some(x) = layout.badge
         {
             let size = galley.size();
-            let rect = Rect::from_min_size(pos2(x, dot.y - size.y / 2.0 - 2.0 * zoom), vec2(size.x + badge_icon + 2.0 * badge_pad, size.y + 4.0 * zoom));
+            let rect = Rect::from_min_size(pos2(x, dot.y - size.y / 2.0 - 2.0), vec2(size.x + badge_icon + 2.0 * badge_pad, size.y + 4.0));
             title_painter.rect_filled(rect, CornerRadius::same((rect.height() / 2.0).min(255.0) as u8), BADGE_BG);
-            let icon = Rect::from_center_size(pos2(x + badge_pad + 5.5 * zoom, dot.y), Vec2::splat(11.0 * zoom));
+            let icon = Rect::from_center_size(pos2(x + badge_pad + 5.5, dot.y), Vec2::splat(11.0));
             icons::paint(&title_painter, icon, Icon::Branch, theme::TEXT_DIM);
             title_painter.galley(pos2(x + badge_pad + badge_icon, dot.y - size.y / 2.0), galley, theme::TEXT);
             // Hover only, like the prompt: the title bar underneath keeps clicks and drags.
@@ -967,7 +1041,7 @@ impl TerminalCards {
         if let Some(prompt) = prompt
             && let Some((x0, x1)) = layout.prompt
         {
-            let mut job = egui::text::LayoutJob::single_section((t().last_prompt)(prompt), egui::TextFormat::simple(FontId::proportional(12.0 * zoom), theme::TEXT_DIM));
+            let mut job = egui::text::LayoutJob::single_section((t().last_prompt)(prompt), egui::TextFormat::simple(FontId::proportional(12.0), theme::TEXT_DIM));
             job.wrap = egui::text::TextWrapping::truncate_at_width(x1 - x0);
             let galley = title_painter.layout_job(job);
             let rect = Rect::from_min_size(pos2(x0, dot.y - galley.size().y / 2.0), galley.size());
@@ -978,68 +1052,70 @@ impl TerminalCards {
             r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &a11y));
         }
 
-        let font_px = quantize(BASE_FONT * zoom);
-        let body_inner = body.shrink(PAD * zoom);
-        let mut wheel_taken = false;
+        let body_inner = body.shrink(PAD);
         if card.pty_dead || self.spawn_errors.contains_key(&id) {
-            self.dead_overlay(ui, body, &id, zoom, events);
-        } else if is_preview(zoom) || self.launcher == Launcher::Disabled && !self.runtimes.contains_key(&id) {
-            paint_preview(&painter, card, body, zoom);
+            self.dead_overlay(ui, body, &id, events);
         } else if let Some(rt) = self.runtimes.get(&id) {
-            let font = FontId::monospace(font_px);
-            let cell_screen = ui.ctx().fonts_mut(|f| vec2(f.glyph_width(&font, 'M'), f.row_height(&font)));
-            let metrics = render::GridMetrics { origin: body_inner.min, cell: cell_screen, font, clip: body_inner.intersect(vp) };
+            let metrics = render::GridMetrics { origin: body_inner.min, cell: cell_screen, font, clip: body_inner };
             render::paint_grid(&painter, &rt.term.lock(), &metrics, focused);
             // The wheel scrolls the hovered terminal, even without keyboard focus; a click goes to the
             // focused terminal, or to the one it targets (the first drag already selects).
             self.forward_mouse(ui, &id, &body_r, body_inner.min, cell_screen, focused);
+        } else {
+            paint_placeholder(&painter, card, body);
         }
-        if !is_preview(zoom) {
-            let title = world.cards[i].title();
-            self.kept_text_banners(ui, body, &id, &title);
-        }
-        // A readable terminal under the pointer keeps the whole wheel, including the tail of
-        // smoothed scrolling in later frames: the canvas doesn't move behind it.
-        if !is_preview(zoom) && body_r.contains_pointer() {
-            wheel_taken = true;
-        }
+        let title = world.cards[i].title();
+        self.kept_text_banners(ui, body, &id, &title);
 
         // Border: focus, or a status calling for attention (pulsing).
         let card = &world.cards[i];
         if card.attention {
             let t = ui.input(|inp| inp.time) as f32;
             let alpha = 0.55 + 0.45 * (t * 4.0).sin().abs();
-            painter.rect_stroke(screen, radius, Stroke::new(3.0, theme::status_color(status).gamma_multiply(alpha)), StrokeKind::Outside);
+            painter.rect_stroke(screen, radius, Stroke::new(3.0, theme::status_color(status).gamma_multiply(alpha)), StrokeKind::Inside);
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
         } else if focused {
-            painter.rect_stroke(screen, radius, Stroke::new(3.0, theme::FOCUS.gamma_multiply(0.45)), StrokeKind::Outside);
             painter.rect_stroke(screen, radius, Stroke::new(1.5, theme::FOCUS), StrokeKind::Inside);
         } else {
             painter.rect_stroke(screen, radius, Stroke::new(1.0, theme::LINE), StrokeKind::Inside);
         }
         // Waiting shows whatever the border says: the focus ring stays around it.
         if status == Some(TermStatus::WaitingInput) {
-            painter.rect_stroke(screen, radius, Stroke::new(1.5, theme::WAITING), StrokeKind::Inside);
-        }
-        let grip_color = if grip_r.hovered() { theme::TEXT } else { theme::TEXT_DIM };
-        for k in 1..=3 {
-            let o = k as f32 * grip_size / 4.0;
-            painter.line_segment([pos2(screen.max.x - o, screen.max.y - 2.0), pos2(screen.max.x - 2.0, screen.max.y - o)], Stroke::new(1.0, grip_color));
+            painter.rect_stroke(screen.shrink(if focused { 1.5 } else { 0.0 }), radius, Stroke::new(1.5, theme::WAITING), StrokeKind::Inside);
         }
         if dim {
-            painter.rect_filled(screen.expand(3.0), radius, theme::BG.gamma_multiply(0.8));
+            painter.rect_filled(screen, radius, theme::BG.gamma_multiply(0.8));
         }
-        wheel_taken
     }
 
     fn context_menu(&mut self, ui: &mut Ui, world: &World, i: usize, events: &mut Vec<Event>) {
         let card = &world.cards[i];
+        let id = &card.id;
+        let tiles = world.tiles_of(id);
+        let mut item = |ui: &mut Ui, text: &str, hint: Option<String>, on: bool, ev: Event| {
+            let button = egui::Button::selectable(on, text);
+            let button = match hint {
+                Some(hint) => button.shortcut_text(hint),
+                None => button,
+            };
+            // Named by its text alone, without its shortcut.
+            if widgets::named(ui.add(button), text).clicked() {
+                events.push(ev);
+                ui.close();
+            }
+        };
+        item(ui, t().split_right, None, false, Event::SplitCard { card: id.clone(), side: Side::Right });
+        item(ui, t().split_down, None, false, Event::SplitCard { card: id.clone(), side: Side::Bottom });
+        // Checked while full screen: a click goes back to the layout.
+        let full = tiles.is_some_and(|t| t.full_screen.as_deref() == Some(id.as_str()));
+        item(ui, t().full_screen_menu, Some(combo_of(Shortcut::FullScreen).format()), full, Event::ToggleFullScreen(id.clone()));
+        ui.separator();
+        item(ui, t().larger_text, Some(Combo::ctrl(Input::Wheel).format()), false, Event::TextSize(id.clone(), TextChange::Larger));
+        item(ui, t().smaller_text, None, false, Event::TextSize(id.clone(), TextChange::Smaller));
+        item(ui, t().normal_text, None, false, Event::TextSize(id.clone(), TextChange::Normal));
+        ui.separator();
         if ui.button(t().rename_menu).clicked() {
             self.rename = Some((card.id.clone(), card.name.clone().unwrap_or_default()));
-            ui.close();
-        }
-        if ui.button(t().center_and_zoom).clicked() {
-            events.push(Event::FlyTo(card.id.clone()));
             ui.close();
         }
         ui.menu_button(t().send_message_menu, |ui| quick_messages_menu(ui, world, card, events));
@@ -1060,17 +1136,13 @@ impl TerminalCards {
         }
     }
 
-    fn dead_overlay(&mut self, ui: &mut Ui, body: Rect, id: &CardId, zoom: f32, events: &mut Vec<Event>) {
+    fn dead_overlay(&mut self, ui: &mut Ui, body: Rect, id: &CardId, events: &mut Vec<Event>) {
         let painter = ui.painter_at(body);
         let msg = self.spawn_errors.get(id).cloned().unwrap_or_else(|| t().session_ended.into());
-        let font = FontId::proportional((14.0 * zoom).max(6.0));
-        painter.text(body.center() - vec2(0.0, 24.0 * zoom), Align2::CENTER_CENTER, msg, font, theme::TEXT_DIM);
-        if zoom < 0.3 {
-            return;
-        }
+        painter.text(body.center() - vec2(0.0, 24.0), Align2::CENTER_CENTER, msg, FontId::proportional(14.0), theme::TEXT_DIM);
         let size = vec2(110.0, 26.0);
-        let left = Rect::from_center_size(body.center() + vec2(-60.0, 12.0 * zoom), size);
-        let right = Rect::from_center_size(body.center() + vec2(60.0, 12.0 * zoom), size);
+        let left = Rect::from_center_size(body.center() + vec2(-60.0, 12.0), size);
+        let right = Rect::from_center_size(body.center() + vec2(60.0, 12.0), size);
         if ui.put(left, egui::Button::new(t().respawn)).clicked() {
             events.push(Event::RespawnCard(id.clone()));
         }
@@ -1104,6 +1176,33 @@ impl TerminalCards {
         }
     }
 
+    /// The text size steps the frame's Ctrl+wheel asks for: one per notch of a mouse wheel, one per
+    /// `ZOOM_POINTS` of a touchpad. Wheel up: larger.
+    fn zoom_steps(&mut self, ui: &Ui, id: &str) -> Vec<TextChange> {
+        // What was left over another terminal does not count here.
+        if self.zoom_acc.0.as_deref() != Some(id) {
+            self.zoom_acc = (Some(id.to_string()), 0.0);
+        }
+        let mut steps = Vec::new();
+        for ev in ui.input(|i| i.events.clone()) {
+            let egui::Event::MouseWheel { unit, delta, modifiers, .. } = ev else { continue };
+            if !modifiers.ctrl {
+                continue;
+            }
+            let amount = delta.y + delta.x;
+            let acc = &mut self.zoom_acc.1;
+            *acc += match unit {
+                MouseWheelUnit::Line | MouseWheelUnit::Page => amount,
+                MouseWheelUnit::Point => amount / ZOOM_POINTS,
+            };
+            let n = acc.trunc() as i32;
+            *acc -= n as f32;
+            let change = if n > 0 { TextChange::Larger } else { TextChange::Smaller };
+            steps.extend(std::iter::repeat_n(change, n.unsigned_abs() as usize));
+        }
+        steps
+    }
+
     /// Mouse → terminal (xterm reports if the application requests them, otherwise scrolling).
     fn forward_mouse(&mut self, ui: &Ui, id: &str, body: &egui::Response, origin: Pos2, cell: Vec2, focused: bool) {
         let Some(rt) = self.runtimes.get_mut(id) else { return };
@@ -1131,9 +1230,8 @@ impl TerminalCards {
                     if pressed && ours {
                         continue;
                     }
-                    // Shift + click belongs to the hand tool (panning the view), not to the terminal.
                     let aimed = focused || body.hovered();
-                    if pressed && aimed && body.rect.contains(pos) && !modifiers.shift {
+                    if pressed && aimed && body.rect.contains(pos) {
                         let (col, line) = cell_at(pos);
                         out.extend(input::mouse_report(b, modifiers, col, line, true, false, sgr));
                         rt.mouse_down = Some((b, col, line));
@@ -1214,56 +1312,151 @@ impl TerminalCards {
         }
     }
 
+    /// The project a new terminal asked for in `project` is born in: that one, else the open space,
+    /// else the first one (none: a new one is made).
+    fn project_for(world: &World, project: Option<&str>) -> Option<ProjectId> {
+        project.and_then(|p| world.project(p)).or_else(|| world.open_group()).or(world.projects.first()).map(|p| p.id.clone())
+    }
+
+    /// Whether a new terminal in `project` waits for the user to choose its place: only when asked
+    /// to, in the open project and next to tiles, and while no other one waits (a second one is
+    /// placed by the setting: the first is never dropped).
+    fn asks(&self, world: &World, project: &str, place: Place) -> bool {
+        place == Place::Ask && self.arrange.pending.is_none() && world.space.as_deref() == Some(project) && world.project(project).is_some_and(|p| !p.tiles.is_empty())
+    }
+
+    /// How a `NewCard` is placed: it asks with "Choose each time" only when made by hand for the open
+    /// project, the folder left to the project; a terminal opening by itself in a folder (a
+    /// worktree's, a recipe's, a merge's) or in another project is placed by the setting.
+    fn place_of_new_card(world: &World, project: Option<&str>, cwd: Option<&String>) -> Place {
+        let open = Self::project_for(world, project).is_some_and(|p| world.space.as_deref() == Some(p.as_str()));
+        if world.settings.placement == Placement::Ask && cwd.is_none() && open { Place::Ask } else { Place::Setting }
+    }
+
+    /// Whether `ev` creates a terminal by hand right away (not one that waits for its place): the
+    /// app gives it the keyboard, even from a reply (`App::frame`).
+    pub fn creates_by_hand(&self, world: &World, ev: &Event) -> bool {
+        let creates = |project: Option<&str>, place: Place| Self::project_for(world, project).is_none_or(|p| !self.asks(world, &p, place));
+        match ev {
+            Event::NewCard { project, cwd, .. } => creates(project.as_deref(), Self::place_of_new_card(world, project.as_deref(), cwd.as_ref())),
+            Event::NewCardAt(place) => creates(None, *place),
+            Event::NewCardSpot(Some(_)) => self.arrange.pending.is_some(),
+            _ => false,
+        }
+    }
+
     /// A new terminal (`id`: chosen by the caller, else a new one), in `project` (else the open
-    /// space), at `at` (else right of the group's terminals), in `cwd` (else the group's folder),
-    /// running `start` once.
+    /// space), in `cwd` (else the group's folder), running `start` once. Its tile is placed as
+    /// `place` says: by the placement setting (`World::add_card`), at a spot, or, for `Place::Ask`
+    /// (`asks`), once the user chose one (`Event::NewCardSpot`). `by_hand`: asked for by the user,
+    /// not opening by itself (`create_card`).
     #[allow(clippy::too_many_arguments)]
-    fn new_card(&mut self, world: &mut World, id: Option<CardId>, at: Option<Pos2>, project: Option<&str>, cwd: Option<String>, start: Option<Start>, out: &mut Vec<Event>) {
-        let cell = base_cell(&self.ctx);
-        let size = card_size(cell, DEFAULT_COLS, DEFAULT_ROWS);
+    fn new_card(&mut self, world: &mut World, id: Option<CardId>, project: Option<&str>, cwd: Option<String>, start: Option<Start>, place: Place, by_hand: bool, out: &mut Vec<Event>) {
         // With no project given, the terminal is born in the open space; without any project, in
         // a new one.
-        let known = project.and_then(|p| world.project(p)).or_else(|| world.open_group()).or(world.projects.first()).map(|p| p.id.clone());
-        let project = known.unwrap_or_else(|| world.new_project((t().default_project_name)(1)));
+        let project = Self::project_for(world, project).unwrap_or_else(|| world.new_project((t().default_project_name)(1)));
         let p = world.project(&project).expect("known or just created");
-        // With no position: right of the group's terminals (or in the center of an empty group).
-        let beside = match world.members(&project).map(|c| c.rect).reduce(|a, b| a.union(b)) {
-            Some(r) => pos2(r.max.x + crate::shell::world::CARD_GAP + size.x / 2.0, r.min.y + size.y / 2.0),
-            None => p.rect.center(),
-        };
         let cwd = cwd.or_else(|| p.cwd.clone());
-        let rect = world.free_spot(&project, at.unwrap_or(beside), size);
-        let mut card = match id {
-            Some(id) => Card::with_id(id, rect, cwd),
-            None => Card::new(rect, cwd),
+        // The terminal in view, when one is full screen: the new one goes next to it.
+        let full = p.tiles.full_screen.clone().filter(|f| p.tiles.contains(f));
+        if self.asks(world, &project, place) {
+            // The zones cover the tile in view: the full screen one, else the focused one.
+            let target = full.or_else(|| world.focused_in(&project)).or_else(|| p.tiles.cards().pop());
+            self.arrange.pending = Some(arrange::Pending { project, cwd, start, target });
+            return;
+        }
+        let spot = match place {
+            Place::At(spot) => Some((spot, full.or_else(|| world.focused_in(&project)))),
+            Place::Setting | Place::Ask => None,
         };
-        card.project = Some(project);
+        self.create_card(world, id, project, cwd, start, spot, by_hand, out);
+    }
+
+    /// Creates the terminal and places its tile (`spot`: next to a terminal, else by the setting).
+    /// One made by hand (`by_hand`) while its project has a terminal full screen leaves full screen
+    /// first, so that the user sees where it went, and gets the keyboard. One opening by itself (a
+    /// worktree's, a task's) never changes full screen nor takes the keyboard from the terminal full
+    /// screen: it only takes its place in the layout behind it.
+    #[allow(clippy::too_many_arguments)]
+    fn create_card(
+        &mut self,
+        world: &mut World,
+        id: Option<CardId>,
+        project: String,
+        cwd: Option<String>,
+        start: Option<Start>,
+        spot: Option<(Spot, Option<CardId>)>,
+        by_hand: bool,
+        out: &mut Vec<Event>,
+    ) {
+        let full = world.project(&project).and_then(|p| p.tiles.full_screen.clone().filter(|f| p.tiles.contains(f)));
+        if by_hand
+            && full.is_some()
+            && let Some(t) = world.tiles_mut(&project)
+        {
+            t.leave_full_screen();
+        }
+        let mut card = match id {
+            Some(id) => Card::with_id(id, cwd),
+            None => Card::new(cwd),
+        };
+        card.project = Some(project.clone());
         let id = card.id.clone();
         if let Some(start) = start {
             self.commands.insert(id.clone(), CommandRun::Pending(start));
         }
-        world.add_card(card);
-        // Always fly to the new terminal: visible and large enough to type in. First make room
-        // (nothing overlaps), then fly there. Not while a reply is being written, next to the screen
-        // it answers: this terminal opened by itself (its worktree is ready), or `App::frame` would
-        // have closed the reply.
-        out.push(Event::SettleCard(id.clone()));
+        match spot {
+            Some((spot, target)) => world.add_card_at(card, spot, target.as_deref()),
+            None => world.add_card(card),
+        }
+        if let Some(full) = full.filter(|_| !by_hand) {
+            // Behind the terminal full screen: a tab it became does not come before it either.
+            if let Some(t) = world.tiles_mut(&project) {
+                t.set_active(&full);
+            }
+            return;
+        }
+        // Go to the new terminal, ready to type in. Not while a reply is being written, next to the
+        // screen it answers: this terminal opened by itself (its worktree is ready), or `App::frame`
+        // would have closed the reply. Then a tab it became stays behind the one shown (`World`'s
+        // `add_card` and `add_card_at`).
         if world.replying_to.is_none() {
-            out.push(Event::FlyTo(id));
+            out.push(Event::GoToCard(id));
         }
     }
 
     pub fn handle(&mut self, ev: &Event, world: &mut World, out: &mut Vec<Event>) {
         match ev {
-            Event::NewCard { at, project, command, setup, cwd } => {
+            Event::NewCard { project, command, setup, cwd } => {
                 let start = Start::new(setup.as_deref(), command.as_deref());
-                self.new_card(world, None, *at, project.as_deref(), cwd.clone(), start, out);
+                let place = Self::place_of_new_card(world, project.as_deref(), cwd.as_ref());
+                // A folder given: a worktree's, a recipe's, a merge's terminal, opening by itself.
+                self.new_card(world, None, project.as_deref(), cwd.clone(), start, place, cwd.is_none(), out);
+            }
+            Event::NewCardAt(place) => self.new_card(world, None, None, None, None, *place, true, out),
+            Event::NewCardSpot(spot) => {
+                let Some(pending) = self.arrange.pending.take() else { return };
+                if let Some(spot) = spot
+                    && world.project(&pending.project).is_some()
+                {
+                    // The zones covered the terminal in view: the full screen one, if any.
+                    let full = world.project(&pending.project).and_then(|p| p.tiles.full_screen.clone());
+                    let target = full.or(pending.target).filter(|t| world.card(t).is_some());
+                    self.create_card(world, None, pending.project, pending.cwd, pending.start, Some((*spot, target)), true, out);
+                }
+            }
+            // A plain terminal beside the one split, in its project and folder.
+            Event::SplitCard { card, side } => {
+                let Some(project) = world.card(card).and_then(|c| c.project.clone()) else { return };
+                let cwd = world.project(&project).and_then(|p| p.cwd.clone());
+                self.create_card(world, None, project, cwd, None, Some((Spot::Beside(*side), Some(card.clone()))), true, out);
             }
             Event::NewTaskCard(card) => {
                 // Never a second card for the same id (an event handled twice).
                 if world.card(&card.card).is_none() {
                     let start = Start::for_task(card.setup.as_deref(), &card.command, card.task.clone());
-                    self.new_card(world, Some(card.card.clone()), None, Some(&card.project), Some(card.cwd.clone()), start, out);
+                    // Opened by itself: placed by the setting, never by asking.
+                    self.new_card(world, Some(card.card.clone()), Some(&card.project), Some(card.cwd.clone()), start, Place::Setting, false, out);
                 }
             }
             // A reply keeps the keyboard until the user leaves its field.
@@ -1279,16 +1472,25 @@ impl TerminalCards {
                     card.attention = false;
                     world.focused = Some(id.clone());
                     world.keyboard_owner = None;
-                    world.raise(id);
+                    world.note_focus(id);
                 }
             }
+            // Shown in its tile here; `spaces` handles the event next and opens its project, before
+            // the `FocusCard` pushed here gives it the keyboard.
+            Event::GoToCard(id) => {
+                if world.card(id).is_some() {
+                    world.show_in_tile(id);
+                    out.push(Event::FocusCard(id.clone()));
+                }
+            }
+            Event::ShowCard(id) => world.show_in_tile(id),
             Event::Unfocus => (world.focused, world.keyboard_owner) = (None, None),
             Event::BorrowKeyboard => {
                 // Borrowed again meanwhile: it still goes back to the first one.
                 world.keyboard_owner = world.focused.take().or(world.keyboard_owner.take());
             }
             Event::ReturnKeyboard => {
-                let owner = world.keyboard_owner.take().filter(|id| world.focused.is_none() && world.card(id).is_some_and(|c| world.shows_card(c)));
+                let owner = world.keyboard_owner.take().filter(|id| world.focused.is_none() && world.visible_in_tile(id));
                 out.extend(owner.map(Event::FocusCard));
             }
             Event::RenameCard(id, name) => {
@@ -1375,9 +1577,7 @@ impl TerminalCards {
                     card.info = Some(info.clone());
                 } else if let Some(id) = info.session.strip_prefix(SESSION_PREFIX).filter(|_| !self.killed.contains(&info.session)) {
                     // tmux session without a card (lost layout, created by hand…): adopt it.
-                    let cell = base_cell(&self.ctx);
-                    let rect = Rect::from_center_size(Pos2::ZERO, card_size(cell, DEFAULT_COLS, DEFAULT_ROWS));
-                    let mut card = Card::with_id(id.to_string(), rect, info.cwd.clone());
+                    let mut card = Card::with_id(id.to_string(), info.cwd.clone());
                     card.info = Some(info.clone());
                     world.add_card(card);
                     world.recover_cards();
@@ -1446,7 +1646,7 @@ pub fn task_label(task: &crate::shell::world::CardTask) -> String {
     format!("#{} {}", task.reference, task.title)
 }
 
-/// Widest task chip, at zoom 1 (its title is elided past it).
+/// Widest task chip (its title is elided past it).
 const TASK_CHIP_MAX: f32 = 260.0;
 /// Background of the task chip in the title bar.
 const TASK_BG: Color32 = theme::SURFACE_HI;
@@ -1488,10 +1688,10 @@ struct HeaderLayout {
 /// (down to its hover target) give way first; then the chip shrinks (its title elided), and below
 /// its reference it goes, the other extras with it. Narrowing never brings anything back. Without
 /// a task, see `extras_layout`.
-fn header_layout(title_end: f32, right: f32, cwd_width: Option<f32>, badge_width: Option<f32>, task: Option<(f32, f32)>, has_prompt: bool, zoom: f32) -> HeaderLayout {
-    let Some((full, least)) = task else { return extras_layout(title_end, right, cwd_width, badge_width, has_prompt, zoom, true) };
-    let gap = 14.0 * zoom;
-    let min_target = 16.0 * zoom;
+fn header_layout(title_end: f32, right: f32, cwd_width: Option<f32>, badge_width: Option<f32>, task: Option<(f32, f32)>, has_prompt: bool) -> HeaderLayout {
+    let Some((full, least)) = task else { return extras_layout(title_end, right, cwd_width, badge_width, has_prompt, true) };
+    let gap = 14.0;
+    let min_target = 16.0;
     let x0 = title_end + gap;
     // The prompt keeps its hover target against the close button.
     let reserve = if has_prompt { min_target + gap } else { 0.0 };
@@ -1502,7 +1702,7 @@ fn header_layout(title_end: f32, right: f32, cwd_width: Option<f32>, badge_width
     }
     let end = x0 + full.min(room);
     // The folder no longer runs over what is left of it: the chip is there.
-    HeaderLayout { task: Some((x0, end)), ..extras_layout(end, right, cwd_width, badge_width, has_prompt, zoom, false) }
+    HeaderLayout { task: Some((x0, end)), ..extras_layout(end, right, cwd_width, badge_width, has_prompt, false) }
 }
 
 /// Lays out the folder, the branch badge and the prompt between the end of the title and
@@ -1511,13 +1711,13 @@ fn header_layout(title_end: f32, right: f32, cwd_width: Option<f32>, badge_width
 /// otherwise it takes the whole room, down to a small hover target (an ellipsis) so its full text
 /// stays reachable. `cwd_over_title`: without a badge nor a prompt, the folder stays even over a
 /// long title (as before badges); otherwise only where it fits.
-fn extras_layout(title_end: f32, right: f32, cwd_width: Option<f32>, badge_width: Option<f32>, has_prompt: bool, zoom: f32, cwd_over_title: bool) -> HeaderLayout {
-    let gap = 14.0 * zoom;
+fn extras_layout(title_end: f32, right: f32, cwd_width: Option<f32>, badge_width: Option<f32>, has_prompt: bool, cwd_over_title: bool) -> HeaderLayout {
+    let gap = 14.0;
     // Between the badge and the folder.
-    let inner = 8.0 * zoom;
+    let inner = 8.0;
     let x0 = title_end + gap;
     // Room left of `left` (the leftmost extra): what the prompt (or nothing) needs.
-    let need = if has_prompt { 120.0 * zoom + gap } else { 0.0 };
+    let need = if has_prompt { 120.0 + gap } else { 0.0 };
     let fits = |left: f32| left - x0 >= need;
     let prompt = |left: f32| has_prompt.then_some((x0, left - gap));
     if let Some(b) = badge_width {
@@ -1543,9 +1743,39 @@ fn extras_layout(title_end: f32, right: f32, cwd_width: Option<f32>, badge_width
     {
         return HeaderLayout { cwd: true, badge: None, task: None, prompt: prompt(right - c) };
     }
-    let min_target = 16.0 * zoom;
+    let min_target = 16.0;
     let span = if right - x0 >= min_target { (x0, right) } else { (right - min_target, right) };
     HeaderLayout { cwd: false, badge: None, task: None, prompt: Some(span) }
+}
+
+/// Narrowest the folder is elided to in the title bar: below, it is not shown.
+const CWD_MIN: f32 = 48.0;
+
+/// How wide the folder (`width` wide) may be drawn, right-aligned against `right`, so that it does
+/// not run over what ends at `title_end` (the title, its status, the tabs): whole, elided down to
+/// `CWD_MIN`, or not at all.
+fn cwd_room(title_end: f32, right: f32, width: f32) -> Option<f32> {
+    let room = right - title_end - 14.0;
+    (room >= CWD_MIN.min(width)).then_some(width.min(room))
+}
+
+/// Around the text of the text size chip.
+const SIZE_CHIP_PAD: f32 = 6.0;
+/// A touchpad's Ctrl+scroll worth one text size step.
+const ZOOM_POINTS: f32 = 50.0;
+
+/// Between the tabs and the text size chip.
+const SIZE_CHIP_GAP: f32 = 14.0;
+/// What the tabs keep at least, next to the text size chip: a mark and a short name.
+const SIZE_CHIP_TABS_MIN: f32 = 60.0;
+
+/// Where the text size chip ("110 %", `width` wide) starts: against the buttons at `right`. Its room
+/// is taken before the tabs' (starting at `tabs_start`), which elide their names to leave it; only a
+/// title bar too narrow for it and the shortest tab hides it. The other extras of the title bar take
+/// what is left after the tabs.
+fn size_chip(tabs_start: f32, right: f32, width: f32) -> Option<f32> {
+    let x = right - width;
+    (x - SIZE_CHIP_GAP - SIZE_CHIP_TABS_MIN >= tabs_start).then_some(x)
 }
 
 /// Height of a strip at the bottom of a card (screen points).
@@ -1575,18 +1805,21 @@ fn cell_px(cell: Vec2) -> (u16, u16) {
     (cell.x.round().max(1.0) as u16, cell.y.round().max(1.0) as u16)
 }
 
-/// At this zoom, the card is drawn as a preview (title + status) instead of the terminal.
-pub fn is_preview(zoom: f32) -> bool {
-    quantize(BASE_FONT * zoom) < LOD_FONT_PX
-}
-
 /// Font sizes in quarter points: limits the number of variants in the glyph atlas.
 fn quantize(px: f32) -> f32 {
     (px * 4.0).round() / 4.0
 }
 
-/// Zoomed-out view: large title, status and last lines.
-fn paint_preview(painter: &egui::Painter, card: &Card, body: Rect, zoom: f32) {
+/// How large a terminal's text is drawn, 1 being the normal size: its text size, times the full
+/// screen factor while it is full screen and `larger_in_full_screen` (the setting) says so.
+pub fn text_scale(tiles: &crate::features::tiles::Tiles, id: &str, larger_in_full_screen: bool) -> f32 {
+    let full = if larger_in_full_screen && tiles.full_screen.as_deref() == Some(id) { tiles.full_screen_factor } else { 1.0 };
+    tiles.text_size(id) as f32 / 100.0 * full
+}
+
+/// A card without a terminal to draw (none started: tests, screenshots): its title, its status and
+/// the last lines the agent reported.
+fn paint_placeholder(painter: &egui::Painter, card: &Card, body: Rect) {
     let painter = painter.with_clip_rect(body);
     let status = card.status();
     let big = (body.height() * 0.16).clamp(6.0, 48.0);
@@ -1594,13 +1827,11 @@ fn paint_preview(painter: &egui::Painter, card: &Card, body: Rect, zoom: f32) {
     if let Some(s) = status {
         painter.text(body.center() + vec2(0.0, big * 0.5), Align2::CENTER_CENTER, t().status(s), FontId::proportional(big * 0.6), theme::status_color(status));
     }
-    let tail_px = 11.0 * zoom.max(0.0) * 2.0;
-    if tail_px >= 6.0
-        && let Some(info) = &card.info
-    {
-        let font = FontId::monospace(tail_px.min(14.0));
+    if let Some(info) = &card.info {
+        let px = 12.0;
+        let font = FontId::monospace(px);
         for (k, line) in info.tail.iter().rev().enumerate() {
-            let y = body.max.y - 6.0 - (k as f32 + 1.0) * tail_px * 1.3;
+            let y = body.max.y - 6.0 - (k as f32 + 1.0) * px * 1.3;
             painter.text(pos2(body.min.x + 8.0, y), Align2::LEFT_TOP, line, font.clone(), theme::TEXT_DIM);
         }
     }
@@ -1659,8 +1890,8 @@ mod tests {
         let mut cards = TerminalCards::new(egui::Context::default(), Launcher::Disabled);
         let mut world = World::default();
         let mut ids = Vec::new();
-        for x in [0.0, 500.0] {
-            let mut card = Card::new(Rect::from_min_size(pos2(x, 0.0), Vec2::splat(100.0)), None);
+        for _ in 0..2 {
+            let mut card = Card::new(None);
             card.info = Some(session_info(&card));
             ids.push(card.id.clone());
             world.add_card(card);
@@ -1972,13 +2203,6 @@ mod tests {
     }
 
     #[test]
-    fn default_card_holds_default_grid() {
-        let size = card_size(CELL, DEFAULT_COLS, DEFAULT_ROWS);
-        let g = grid_for(Rect::from_min_size(Pos2::ZERO, size), CELL);
-        assert_eq!(g, GridSize { cols: 120, rows: 34 });
-    }
-
-    #[test]
     fn grid_never_below_minimum() {
         let g = grid_for(Rect::from_min_size(Pos2::ZERO, Vec2::splat(10.0)), CELL);
         assert_eq!(g, GridSize { cols: MIN_COLS, rows: MIN_ROWS });
@@ -1986,7 +2210,7 @@ mod tests {
 
     #[test]
     fn grid_ignores_partial_cells() {
-        let size = card_size(CELL, 80.0, 24.0) + vec2(7.9, 15.9);
+        let size = vec2(80.0 * CELL.x + 2.0 * PAD, 24.0 * CELL.y + TITLE_H + 2.0 * PAD) + vec2(7.9, 15.9);
         let g = grid_for(Rect::from_min_size(pos2(-500.0, 300.0), size), CELL);
         assert_eq!(g, GridSize { cols: 80, rows: 24 });
     }
@@ -1994,7 +2218,7 @@ mod tests {
     #[test]
     fn close_message_names_the_running_command() {
         crate::shell::i18n::set(crate::shell::i18n::Lang::Fr);
-        let mut card = Card::new(Rect::from_min_size(Pos2::ZERO, Vec2::splat(100.0)), None);
+        let mut card = Card::new(None);
         card.name = Some("api".into());
         let (title, body) = close_message(&card);
         assert_eq!(title, "Fermer « api » ?");
@@ -2023,7 +2247,7 @@ mod tests {
     #[test]
     fn the_header_prompt_comes_from_the_agent_while_the_terminal_lives() {
         crate::shell::i18n::set(crate::shell::i18n::Lang::Fr);
-        let mut card = Card::new(Rect::from_min_size(Pos2::ZERO, Vec2::splat(100.0)), None);
+        let mut card = Card::new(None);
         assert_eq!(header_prompt(&card), None);
         let session = card.session();
         let info = |prompt: Option<&str>| protocol::SessionInfo {
@@ -2058,38 +2282,35 @@ mod tests {
     fn the_prompt_wins_over_the_folder_when_space_is_short() {
         let layout = |cwd, prompt| HeaderLayout { cwd, badge: None, task: None, prompt };
         // No prompt: the folder, as before.
-        assert_eq!(header_layout(100.0, 500.0, Some(80.0), None, None, false, 1.0), layout(true, None));
+        assert_eq!(header_layout(100.0, 500.0, Some(80.0), None, None, false), layout(true, None));
         // Room for both: the prompt sits between the title and the folder.
-        assert_eq!(header_layout(100.0, 500.0, Some(80.0), None, None, true, 1.0), layout(true, Some((114.0, 406.0))));
-        assert_eq!(header_layout(100.0, 500.0, None, None, None, true, 1.0), layout(false, Some((114.0, 500.0))));
+        assert_eq!(header_layout(100.0, 500.0, Some(80.0), None, None, true), layout(true, Some((114.0, 406.0))));
+        assert_eq!(header_layout(100.0, 500.0, None, None, None, true), layout(false, Some((114.0, 500.0))));
         // Short: the folder goes, the prompt takes its room.
-        assert_eq!(header_layout(100.0, 300.0, Some(80.0), None, None, true, 1.0), layout(false, Some((114.0, 300.0))));
+        assert_eq!(header_layout(100.0, 300.0, Some(80.0), None, None, true), layout(false, Some((114.0, 300.0))));
         // No room at all: still a small hover target against the close button.
-        assert_eq!(header_layout(290.0, 300.0, Some(80.0), None, None, true, 1.0), layout(false, Some((284.0, 300.0))));
-        assert_eq!(header_layout(290.0, 300.0, Some(80.0), None, None, true, 0.5), layout(false, Some((292.0, 300.0))));
+        assert_eq!(header_layout(290.0, 300.0, Some(80.0), None, None, true), layout(false, Some((284.0, 300.0))));
     }
 
     #[test]
     fn the_branch_badge_sits_left_of_the_folder_and_gives_way_to_the_prompt() {
         let at = |cwd, badge: Option<f32>, prompt| HeaderLayout { cwd, badge, task: None, prompt };
         // Wide card, no prompt: badge then folder against the close button.
-        assert_eq!(header_layout(100.0, 600.0, Some(80.0), Some(60.0), None, false, 1.0), at(true, Some(452.0), None));
+        assert_eq!(header_layout(100.0, 600.0, Some(80.0), Some(60.0), None, false), at(true, Some(452.0), None));
         // With a prompt: prompt | badge | folder.
-        assert_eq!(header_layout(100.0, 600.0, Some(80.0), Some(60.0), None, true, 1.0), at(true, Some(452.0), Some((114.0, 438.0))));
-        // Twice the zoom: every gap doubles.
-        assert_eq!(header_layout(100.0, 1200.0, Some(160.0), Some(120.0), None, true, 2.0), at(true, Some(904.0), Some((128.0, 876.0))));
+        assert_eq!(header_layout(100.0, 600.0, Some(80.0), Some(60.0), None, true), at(true, Some(452.0), Some((114.0, 438.0))));
         // Less room: the folder goes first, the badge moves against the close button.
-        assert_eq!(header_layout(100.0, 380.0, Some(80.0), Some(60.0), None, true, 1.0), at(false, Some(320.0), Some((114.0, 306.0))));
-        assert_eq!(header_layout(100.0, 220.0, Some(80.0), Some(60.0), None, false, 1.0), at(false, Some(160.0), None));
+        assert_eq!(header_layout(100.0, 380.0, Some(80.0), Some(60.0), None, true), at(false, Some(320.0), Some((114.0, 306.0))));
+        assert_eq!(header_layout(100.0, 220.0, Some(80.0), Some(60.0), None, false), at(false, Some(160.0), None));
         // Narrow card: no badge; the prompt keeps its hover target.
-        assert_eq!(header_layout(100.0, 300.0, Some(80.0), Some(60.0), None, true, 1.0), at(false, None, Some((114.0, 300.0))));
-        assert_eq!(header_layout(290.0, 300.0, Some(80.0), Some(60.0), None, true, 1.0), at(false, None, Some((284.0, 300.0))));
+        assert_eq!(header_layout(100.0, 300.0, Some(80.0), Some(60.0), None, true), at(false, None, Some((114.0, 300.0))));
+        assert_eq!(header_layout(290.0, 300.0, Some(80.0), Some(60.0), None, true), at(false, None, Some((284.0, 300.0))));
         // Narrow card without a prompt: neither, the folder does not come back once the badge went.
-        assert_eq!(header_layout(100.0, 160.0, Some(80.0), Some(60.0), None, false, 1.0), at(false, None, None));
+        assert_eq!(header_layout(100.0, 160.0, Some(80.0), Some(60.0), None, false), at(false, None, None));
         // No badge (cwd outside any known worktree): the folder as before badges.
-        assert_eq!(header_layout(100.0, 160.0, Some(80.0), None, None, false, 1.0), at(true, None, None));
+        assert_eq!(header_layout(100.0, 160.0, Some(80.0), None, None, false), at(true, None, None));
         // No folder known: the badge alone.
-        assert_eq!(header_layout(100.0, 600.0, None, Some(60.0), None, true, 1.0), at(false, Some(540.0), Some((114.0, 526.0))));
+        assert_eq!(header_layout(100.0, 600.0, None, Some(60.0), None, true), at(false, Some(540.0), Some((114.0, 526.0))));
     }
 
     #[test]
@@ -2099,7 +2320,7 @@ mod tests {
             for prompt in [false, true] {
                 let mut shown = (true, true);
                 for right in (110..=700).rev().step_by(5) {
-                    let l = header_layout(100.0, right as f32, Some(cwd), Some(badge), None, prompt, 1.0);
+                    let l = header_layout(100.0, right as f32, Some(cwd), Some(badge), None, prompt);
                     let now = (l.cwd, l.badge.is_some());
                     assert!((now.0 <= shown.0) && (now.1 <= shown.1), "came back at right={right} (cwd {cwd}, badge {badge}, prompt {prompt}): {shown:?} -> {now:?}");
                     shown = now;
@@ -2112,7 +2333,7 @@ mod tests {
     #[test]
     fn the_task_chip_follows_the_title_and_gives_way_last() {
         let task = Some((150.0, 40.0));
-        let l = |right, cwd, badge, prompt| header_layout(100.0, right, cwd, badge, task, prompt, 1.0);
+        let l = |right, cwd, badge, prompt| header_layout(100.0, right, cwd, badge, task, prompt);
         // Wide card: chip | prompt | badge | folder.
         assert_eq!(l(900.0, Some(80.0), Some(60.0), true), HeaderLayout { cwd: true, badge: Some(752.0), task: Some((114.0, 264.0)), prompt: Some((278.0, 738.0)) });
         // Without a prompt: the chip, then the badge and the folder against the close button.
@@ -2122,7 +2343,12 @@ mod tests {
         assert_eq!(l(300.0, Some(80.0), Some(60.0), false), HeaderLayout { cwd: false, badge: None, task: Some((114.0, 264.0)), prompt: None });
         // The folder never runs over the chip (it does over a plain title).
         assert_eq!(l(300.0, Some(80.0), None, false), HeaderLayout { cwd: false, badge: None, task: Some((114.0, 264.0)), prompt: None });
-        assert!(header_layout(100.0, 300.0, Some(80.0), None, None, false, 1.0).cwd);
+        assert!(header_layout(100.0, 300.0, Some(80.0), None, None, false).cwd);
+        // Drawn whole when it fits, elided down to its least width, else not at all.
+        assert_eq!(cwd_room(100.0, 300.0, 80.0), Some(80.0));
+        assert_eq!(cwd_room(100.0, 200.0, 180.0), Some(86.0));
+        assert_eq!(cwd_room(100.0, 150.0, 180.0), None);
+        assert_eq!(cwd_room(100.0, 150.0, 30.0), Some(30.0));
         // The prompt shrinks to its hover target before the chip shrinks.
         assert_eq!(l(300.0, None, None, true), HeaderLayout { cwd: false, badge: None, task: Some((114.0, 264.0)), prompt: Some((278.0, 300.0)) });
         assert_eq!(l(250.0, None, None, true), HeaderLayout { cwd: false, badge: None, task: Some((114.0, 220.0)), prompt: Some((234.0, 250.0)) });
@@ -2130,9 +2356,6 @@ mod tests {
         assert_eq!(l(184.0, Some(80.0), Some(60.0), true), HeaderLayout { cwd: false, badge: None, task: Some((114.0, 154.0)), prompt: Some((168.0, 184.0)) });
         assert_eq!(l(180.0, Some(80.0), Some(60.0), true), HeaderLayout { cwd: false, badge: None, task: None, prompt: Some((164.0, 180.0)) });
         assert_eq!(l(150.0, Some(80.0), Some(60.0), false), HeaderLayout { cwd: false, badge: None, task: None, prompt: None });
-        // Twice the zoom: every gap doubles.
-        let zoomed = header_layout(200.0, 1800.0, Some(160.0), Some(120.0), Some((300.0, 80.0)), true, 2.0);
-        assert_eq!(zoomed, HeaderLayout { cwd: true, badge: Some(1504.0), task: Some((228.0, 528.0)), prompt: Some((556.0, 1476.0)) });
     }
 
     #[test]
@@ -2141,7 +2364,7 @@ mod tests {
             for prompt in [false, true] {
                 let mut shown = (true, true, f32::INFINITY);
                 for right in (110..=900).rev().step_by(3) {
-                    let l = header_layout(100.0, right as f32, Some(cwd), Some(badge), Some((150.0, 40.0)), prompt, 1.0);
+                    let l = header_layout(100.0, right as f32, Some(cwd), Some(badge), Some((150.0, 40.0)), prompt);
                     let chip = l.task.map_or(0.0, |(a, b)| b - a);
                     let now = (l.cwd, l.badge.is_some(), chip);
                     assert!(now.0 <= shown.0 && now.1 <= shown.1 && now.2 <= shown.2, "came back at right={right} (cwd {cwd}, badge {badge}, prompt {prompt}): {shown:?} -> {now:?}");
@@ -2184,10 +2407,10 @@ mod tests {
     }
 
     #[test]
-    fn preview_threshold() {
-        assert!(is_preview(0.369));
-        assert!(!is_preview(0.6));
-        assert!(!is_preview(1.0));
+    fn the_text_size_chip_sits_against_the_buttons_unless_the_bar_is_too_narrow() {
+        assert_eq!(size_chip(100.0, 500.0, 40.0), Some(460.0));
+        assert_eq!(size_chip(386.0, 500.0, 40.0), Some(460.0), "just enough room for the shortest tab");
+        assert_eq!(size_chip(387.0, 500.0, 40.0), None, "too narrow even for it");
     }
 
     #[test]

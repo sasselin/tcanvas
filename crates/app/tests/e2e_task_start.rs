@@ -241,7 +241,7 @@ fn a_task_started_from_the_panel() {
         id: "shop".into(),
         name: "shop".into(),
         color: [94, 129, 244],
-        rect: egui::Rect::from_min_size(egui::pos2(0.0, 0.0), Vec2::new(3000.0, 1500.0)),
+        tiles: Default::default(),
         cwd: Some(repo.clone()),
         templates: vec![tcanvas::shell::world::CommandTemplate { name: "Fake agent".into(), command, task: true }],
         messages: Vec::new(),

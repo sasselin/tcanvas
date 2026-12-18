@@ -1,9 +1,12 @@
-//! Data shared by all slices: cards, projects, wires between projects, camera.
+//! Data shared by all slices: cards, projects (with their tiles), wires between projects.
 //! Every slice reads the world; cross-cutting changes go through `Event`.
 
 use std::collections::BTreeMap;
 
 use egui::{Pos2, Rect, Vec2};
+
+use crate::features::settings::Placement;
+use crate::features::tiles::{self, Tiles};
 use protocol::{Priority, SESSION_PREFIX, SessionInfo, TaskList, TermStatus};
 use serde::{Deserialize, Serialize};
 
@@ -21,31 +24,21 @@ pub fn new_id() -> String {
     uuid::Uuid::new_v4().simple().to_string()[..8].to_string()
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Camera {
-    /// World point shown at the center of the screen.
-    pub center: Pos2,
-    pub zoom: f32,
-}
-
-impl Default for Camera {
-    fn default() -> Self {
-        Self { center: Pos2::ZERO, zoom: 1.0 }
-    }
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Card {
     pub id: CardId,
     /// Name chosen by the user; otherwise the title is derived from the command or folder.
     pub name: Option<String>,
-    pub rect: Rect,
     /// Starting folder (updated from the agent for restoring).
     pub cwd: Option<String>,
     /// Group (project) the terminal belongs to: always set once in the `World`, missing only from
     /// older layouts (see `World::recover_cards`).
     #[serde(default)]
     pub project: Option<ProjectId>,
+    /// Where its tile was drawn at the last frame: `None` when it is not on screen (another
+    /// project, a tab behind another one, another terminal full screen).
+    #[serde(skip)]
+    pub screen: Option<Rect>,
     #[serde(skip)]
     pub info: Option<SessionInfo>,
     /// A notification is waiting for the user to look at this terminal.
@@ -54,17 +47,18 @@ pub struct Card {
     /// This card's tmux client has exited (session killed, `exit`…).
     #[serde(skip)]
     pub pty_dead: bool,
+    /// When it last got the keyboard (`World::note_focus`): the jump palette lists the latest first.
     #[serde(skip)]
-    pub z: u64,
+    pub recent: u64,
 }
 
 impl Card {
-    pub fn new(rect: Rect, cwd: Option<String>) -> Self {
-        Self::with_id(new_id(), rect, cwd)
+    pub fn new(cwd: Option<String>) -> Self {
+        Self::with_id(new_id(), cwd)
     }
 
-    pub fn with_id(id: CardId, rect: Rect, cwd: Option<String>) -> Self {
-        Self { id, name: None, rect, cwd, project: None, info: None, attention: false, pty_dead: false, z: 0 }
+    pub fn with_id(id: CardId, cwd: Option<String>) -> Self {
+        Self { id, name: None, cwd, project: None, screen: None, info: None, attention: false, pty_dead: false, recent: 0 }
     }
 
     pub fn session(&self) -> String {
@@ -116,8 +110,10 @@ pub struct Project {
     pub id: ProjectId,
     pub name: String,
     pub color: [u8; 3],
-    /// Area of the canvas its terminals cover (`World::refit_projects`), what the view frames.
-    pub rect: Rect,
+    /// Its terminals as tiles: each of its cards exactly once (`World::sync_tiles`). Missing from
+    /// older layouts: rebuilt from the cards' old rectangles (see `persistence`).
+    #[serde(default)]
+    pub tiles: Tiles,
     /// Linked folder: the project's new terminals open there, and its changes are tracked.
     pub cwd: Option<String>,
     /// Commands offered when adding a terminal to the group (missing from older layouts).
@@ -306,7 +302,12 @@ pub struct World {
     pub cards: Vec<Card>,
     pub projects: Vec<Project>,
     pub wires: Vec<Wire>,
-    pub camera: Camera,
+    /// The room the open project's tiles share (between the header, the rail, the drawer and the
+    /// status bar), measured at each frame. `None` until the first one (`tiles_room`).
+    pub room: Option<Rect>,
+    /// Size of a terminal cell at the normal text size, measured at each frame (zero until the
+    /// first one): it turns the smallest tile of the settings into points.
+    pub cell: Vec2,
     /// The open project, the only one displayed. `None` only without any project (and until the
     /// first frame, see `Spaces::keep_open`).
     pub space: Option<ProjectId>,
@@ -338,6 +339,8 @@ pub struct World {
     pub changes_wrap: bool,
     /// Diffs show the old text next to the new one, where the drawer is wide enough (saved).
     pub diff_side_by_side: bool,
+    /// The app's settings (saved; only the `settings` slice changes them).
+    pub settings: crate::features::settings::Settings,
     /// Last file modification seen in each project's linked folder (Unix seconds).
     pub file_activity: BTreeMap<ProjectId, u64>,
     /// Number of uncommitted files in each project's linked folder.
@@ -367,7 +370,10 @@ pub struct World {
     pub window_focused: bool,
     /// Incremented on every change that needs saving.
     pub revision: u64,
-    next_z: u64,
+    next_focus: u64,
+    /// The revision and the numbers of cards and projects at the last `recover_cards`: nothing to
+    /// check again while they stay the same.
+    recovered_at: Option<(u64, usize, usize)>,
 }
 
 impl World {
@@ -391,28 +397,181 @@ impl World {
         self.projects.iter().find(|p| p.id == id)
     }
 
-    /// Brings the card to the front.
-    pub fn raise(&mut self, id: &str) {
-        self.next_z += 1;
-        let z = self.next_z;
+    /// The card just got the keyboard.
+    pub fn note_focus(&mut self, id: &str) {
+        self.next_focus += 1;
+        let at = self.next_focus;
         if let Some(c) = self.card_mut(id) {
-            c.z = z;
+            c.recent = at;
         }
     }
 
+    /// Adds a card; in a project, its tile is placed at once (`place_tile`).
+    /// It counts as the latest one used (`Card::recent`), even opened in the background: the jump
+    /// palette lists it first.
     pub fn add_card(&mut self, card: Card) {
         let id = card.id.clone();
+        let placed = card.project.is_some();
         self.cards.push(card);
-        self.raise(&id);
+        self.note_focus(&id);
+        if placed {
+            self.place_tile(&id);
+        }
         self.touch();
     }
 
+    /// Adds a card in its project at `spot` of the tile of `target` (else the last one), as the user
+    /// said: the placement setting is not asked. Beside a tile whose new half would be smaller than
+    /// the smallest tile, it becomes a tab of it instead ("Split right" in a small tile). Like
+    /// `add_card`, it counts as the latest one used, and a tab it makes while a reply is open stays
+    /// behind the shown one.
+    pub fn add_card_at(&mut self, card: Card, spot: tiles::Spot, target: Option<&str>) {
+        let (id, project, keep) = (card.id.clone(), card.project.clone(), self.settings.keep);
+        let (show, room, rule) = (self.replying_to.is_none(), self.tiles_room(), self.split_rule());
+        self.cards.push(card);
+        self.note_focus(&id);
+        if let Some(p) = project.and_then(|project| self.projects.iter_mut().find(|p| p.id == project)) {
+            let spot = match spot {
+                tiles::Spot::Beside(side) => match p.tiles.target_or_last(target) {
+                    Some(t) if !tiles::fits_beside(&p.tiles, &t, side, room, rule) => tiles::Spot::Tab,
+                    _ => spot,
+                },
+                tiles::Spot::Tab => spot,
+            };
+            tiles::put(&mut p.tiles, &id, target, spot, keep, show);
+        }
+        self.touch();
+    }
+
+    /// The focused terminal, when it is in `project`: the tile a new terminal goes next to.
+    pub fn focused_in(&self, project: &str) -> Option<CardId> {
+        self.focused.clone().filter(|f| self.card(f).is_some_and(|c| c.project.as_deref() == Some(project)))
+    }
+
+    /// Removes a card and its tile: its tile's room goes to its neighbor (in Grid mode, the grid
+    /// is rebuilt).
     pub fn remove_card(&mut self, id: &str) {
+        self.take_tile(id);
         self.cards.retain(|c| c.id != id);
         if self.focused.as_deref() == Some(id) {
             self.focused = None;
         }
         self.touch();
+    }
+
+    /// Moves a card to another project: out of its tiles, into the other's, by the placement rule.
+    pub fn move_card(&mut self, id: &str, project: &str) {
+        if self.project(project).is_none() || self.card(id).is_none_or(|c| c.project.as_deref() == Some(project)) {
+            return;
+        }
+        // Its text size goes with it.
+        let size = self.tiles_of(id).map(|t| t.text_size(id));
+        self.take_tile(id);
+        if let Some(c) = self.card_mut(id) {
+            c.project = Some(project.to_string());
+        }
+        self.place_tile(id);
+        if let (Some(size), Some(t)) = (size, self.tiles_mut(project)) {
+            t.set_text_size(id, size);
+        }
+        self.touch();
+    }
+
+    /// The room the tiles are laid out in: the measured one, or a usual window's until the first
+    /// frame.
+    pub fn tiles_room(&self) -> Rect {
+        self.room.filter(|r| r.is_positive()).unwrap_or(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0)))
+    }
+
+    /// How a new terminal splits the active one, from the settings.
+    pub fn split_rule(&self) -> tiles::SplitRule {
+        tiles::SplitRule { keep: self.settings.keep, min: tiles::min_tile(self.settings.min_tile, self.cell) }
+    }
+
+    /// Puts the card in its project's tiles by the placement setting, next to the focused terminal
+    /// when that one is in the same project (else the last tile). Nothing when it is already there.
+    fn place_tile(&mut self, id: &str) {
+        let Some(project) = self.card(id).and_then(|c| c.project.clone()) else { return };
+        let target = self.focused_in(&project).filter(|f| f != id);
+        let (room, rule, placement) = (self.tiles_room(), self.split_rule(), self.settings.placement);
+        let busy = self.replying_to.clone();
+        if let Some(p) = self.projects.iter_mut().find(|p| p.id == project) {
+            tiles::place(&mut p.tiles, id, target.as_deref(), room, rule, placement, busy.as_deref());
+        }
+    }
+
+    /// Takes the card out of its project's tiles (the grid rebuilt in Grid mode).
+    fn take_tile(&mut self, id: &str) {
+        let Some(project) = self.card(id).and_then(|c| c.project.clone()) else { return };
+        let grid = self.settings.placement == Placement::Grid;
+        if let Some(p) = self.projects.iter_mut().find(|p| p.id == project)
+            && p.tiles.remove(id)
+            && grid
+        {
+            p.tiles.rebuild_grid();
+        }
+    }
+
+    /// Makes every project's tiles hold exactly its cards, each once: the missing ones are placed
+    /// by the placement setting, the unknown ones go. Returns whether anything changed.
+    pub fn sync_tiles(&mut self) -> bool {
+        let (room, rule, placement) = (self.tiles_room(), self.split_rule(), self.settings.placement);
+        let busy = self.replying_to.as_deref();
+        let mut changed = false;
+        for p in &mut self.projects {
+            let ids: Vec<CardId> = self.cards.iter().filter(|c| c.project.as_deref() == Some(p.id.as_str())).map(|c| c.id.clone()).collect();
+            changed |= p.tiles.ensure(&ids, |t, id| tiles::place(t, id, None, room, rule, placement, busy));
+        }
+        if changed {
+            self.touch();
+        }
+        changed
+    }
+
+    /// The tiles of the card's project.
+    pub fn tiles_of(&self, card: &str) -> Option<&Tiles> {
+        self.card(card).and_then(|c| self.project_of(c)).map(|p| &p.tiles)
+    }
+
+    /// The tiles of a project, to change them.
+    pub fn tiles_mut(&mut self, project: &str) -> Option<&mut Tiles> {
+        self.projects.iter_mut().find(|p| p.id == project).map(|p| &mut p.tiles)
+    }
+
+    /// Where the card's tile is when its project is open (its tile's, for a tab behind another).
+    pub fn tile_rect(&self, card: &str) -> Option<Rect> {
+        let tiles = self.tiles_of(card)?;
+        tiles::tile_rect(tiles, card, self.tiles_room())
+    }
+
+    /// Shows the card in its tile (its tab in front) and, when another terminal of its project is
+    /// full screen, moves full screen to it: going to a terminal on purpose.
+    /// A terminal it hides keeps no keyboard: the focused one loses it, the one waiting to get it
+    /// back no longer does, so that nothing is typed into a terminal out of sight.
+    pub fn show_in_tile(&mut self, card: &str) {
+        let Some(project) = self.card(card).and_then(|c| c.project.clone()) else { return };
+        let room = self.tiles_room();
+        if let Some(t) = self.tiles_mut(&project) {
+            let before = t.clone();
+            t.set_active(card);
+            // The factor is always measured; the setting applies when drawing (`text_scale`).
+            t.follow_to(card, room, true);
+            if *t != before {
+                self.touch();
+            }
+        }
+        if self.focused.as_deref().is_some_and(|f| !self.visible_in_tile(f)) {
+            self.focused = None;
+        }
+        if self.keyboard_owner.as_deref().is_some_and(|f| !self.visible_in_tile(f)) {
+            self.keyboard_owner = None;
+        }
+    }
+
+    /// The card is on screen: its project open, and its tile shows it (no other tab in front, no
+    /// other terminal full screen). Unlike `Card::screen`, true as soon as the tree says so.
+    pub fn visible_in_tile(&self, card: &str) -> bool {
+        self.card(card).is_some_and(|c| self.shows_card(c)) && self.tiles_of(card).is_some_and(|t| t.shows(card))
     }
 
     /// Group the card belongs to.
@@ -478,7 +637,7 @@ impl World {
             id: id.clone(),
             name,
             color: PROJECT_COLORS[self.projects.len() % PROJECT_COLORS.len()],
-            rect: Rect::from_center_size(Pos2::ZERO, EMPTY_PROJECT),
+            tiles: Tiles::default(),
             cwd: None,
             templates: Vec::new(),
             messages: Vec::new(),
@@ -491,22 +650,26 @@ impl World {
     }
 
     /// Puts the terminals without a group in the group of recovered terminals, created when there
-    /// is none: a terminal outside every group could not be reached.
+    /// is none (a terminal outside every group could not be reached), then makes every project's
+    /// tiles hold exactly its cards (`sync_tiles`).
+    /// Runs after every dispatch: nothing is done while no change was made since the last time (the
+    /// revision, the numbers of cards and projects).
     pub fn recover_cards(&mut self) {
-        if self.cards.iter().all(|c| c.project.is_some()) {
+        let mark = |w: &World| (w.revision, w.cards.len(), w.projects.len());
+        if self.recovered_at == Some(mark(self)) {
             return;
         }
-        if self.project(RECOVERED_PROJECT).is_none() {
-            self.add_project(RECOVERED_PROJECT.into(), t().recovered_project.into());
-        }
-        for i in 0..self.cards.len() {
-            if self.cards[i].project.is_none() {
-                let rect = self.cards[i].rect;
-                self.cards[i].rect = self.free_spot(RECOVERED_PROJECT, rect.center(), rect.size());
-                self.cards[i].project = Some(RECOVERED_PROJECT.into());
+        if self.cards.iter().any(|c| c.project.is_none()) {
+            if self.project(RECOVERED_PROJECT).is_none() {
+                self.add_project(RECOVERED_PROJECT.into(), t().recovered_project.into());
             }
+            for c in self.cards.iter_mut().filter(|c| c.project.is_none()) {
+                c.project = Some(RECOVERED_PROJECT.into());
+            }
+            self.touch();
         }
-        self.touch();
+        self.sync_tiles();
+        self.recovered_at = Some(mark(self));
     }
 
     /// The card is part of the open group.
@@ -514,130 +677,18 @@ impl World {
         card.project.is_some() && card.project.as_deref() == self.open_group().map(|p| p.id.as_str())
     }
 
-    /// The terminal `anchor` was just placed (or resized): it keeps its spot and the other
-    /// members of its group that overlap it move aside, cascading, along the shortest axis.
-    /// Nothing outside the group moves. Returns `true` if a card moved.
-    pub fn settle(&mut self, anchor: &str) -> bool {
-        let Some(project) = self.card(anchor).and_then(|c| c.project.clone()) else { return false };
-        let members: Vec<usize> = (0..self.cards.len()).filter(|&i| self.cards[i].project.as_ref() == Some(&project)).collect();
-        let Some(&a) = members.iter().find(|&&i| self.cards[i].id == anchor) else { return false };
-        let mut queue = std::collections::VecDeque::from([a]);
-        let mut moved = false;
-        // Safety net: a pathological layout must never freeze the UI.
-        let mut budget = 50 * members.len();
-        while let Some(c) = queue.pop_front() {
-            for &m in &members {
-                if m == c || budget == 0 {
-                    continue;
-                }
-                let (fixed, mobile) = if m == a { (m, c) } else { (c, m) };
-                if fixed == mobile {
-                    continue;
-                }
-                let push = separation(self.cards[fixed].rect, self.cards[mobile].rect, CARD_GAP);
-                if push != Vec2::ZERO {
-                    budget -= 1;
-                    self.cards[mobile].rect = self.cards[mobile].rect.translate(push);
-                    moved = true;
-                    queue.push_back(mobile);
-                }
-            }
-        }
-        if moved {
-            self.touch();
-        }
-        moved
-    }
-
-    /// The open group: it is the whole canvas. `None` only without any group.
+    /// The open group: the only one shown. `None` only without any group.
     pub fn open_group(&self) -> Option<&Project> {
         self.space.as_deref().and_then(|id| self.project(id))
     }
-
-    /// Fits each group's area to its terminals (plus a margin). An empty group keeps a minimum
-    /// size around its last center. Groups are never shown together: their areas may overlap.
-    pub fn refit_projects(&mut self) {
-        let mut changed = false;
-        for p in &mut self.projects {
-            let fit = self
-                .cards
-                .iter()
-                .filter(|c| c.project.as_ref() == Some(&p.id))
-                .map(|c| c.rect)
-                .reduce(|a, b| a.union(b))
-                .map(|r| r.expand(PROJECT_PAD))
-                .unwrap_or_else(|| Rect::from_center_size(p.rect.center(), EMPTY_PROJECT));
-            if fit != p.rect {
-                p.rect = fit;
-                changed = true;
-            }
-        }
-        if changed {
-            self.touch();
-        }
-    }
-
-    /// Draw order: from back to front.
-    pub fn cards_by_z(&self) -> Vec<usize> {
-        let mut order: Vec<usize> = (0..self.cards.len()).collect();
-        order.sort_by_key(|&i| self.cards[i].z);
-        order
-    }
-
-    /// A free spot near `near` for a card of size `size` in this group (step-by-step spiral).
-    pub fn free_spot(&self, project: &str, near: Pos2, size: Vec2) -> Rect {
-        let step = 40.0;
-        for ring in 0..60 {
-            for i in 0..(ring * 8).max(1) {
-                let angle = i as f32 / (ring * 8).max(1) as f32 * std::f32::consts::TAU;
-                let offset = Vec2::angled(angle) * ring as f32 * step;
-                let r = Rect::from_center_size(near + offset, size);
-                if !self.members(project).any(|c| c.rect.expand(16.0).intersects(r)) {
-                    return r;
-                }
-            }
-        }
-        Rect::from_center_size(near, size)
-    }
-}
-
-/// Minimum spacing between two terminals of the same group.
-pub const CARD_GAP: f32 = 24.0;
-
-/// Offset to apply to `mobile` so it no longer overlaps `fixed` (`gap` included):
-/// along the axis needing the least movement, away from the center of `fixed`.
-pub fn separation(fixed: Rect, mobile: Rect, gap: f32) -> Vec2 {
-    let f = fixed.expand(gap / 2.0);
-    let m = mobile.expand(gap / 2.0);
-    if !f.intersects(m) || f.max.x <= m.min.x || m.max.x <= f.min.x || f.max.y <= m.min.y || m.max.y <= f.min.y {
-        return Vec2::ZERO;
-    }
-    let right = f.max.x - m.min.x;
-    let left = m.max.x - f.min.x;
-    let down = f.max.y - m.min.y;
-    let up = m.max.y - f.min.y;
-    let dx = if mobile.center().x >= fixed.center().x { right } else { -left };
-    let dy = if mobile.center().y >= fixed.center().y { down } else { -up };
-    if dx.abs() <= dy.abs() { Vec2::new(dx, 0.0) } else { Vec2::new(0.0, dy) }
-}
-
-/// Margin between the terminals and the edge of their group's area.
-pub const PROJECT_PAD: f32 = 40.0;
-/// Size of a group with no terminal.
-pub const EMPTY_PROJECT: Vec2 = Vec2::new(600.0, 400.0);
-
-/// Smallest area containing the point (migration of old layouts).
-pub fn project_at(projects: &[Project], p: Pos2) -> Option<&Project> {
-    projects.iter().filter(|pr| pr.rect.contains(p)).min_by(|a, b| a.rect.area().total_cmp(&b.rect.area()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui::{pos2, vec2};
 
-    fn card_at(x: f32, y: f32) -> Card {
-        Card::new(Rect::from_min_size(pos2(x, y), Vec2::new(100.0, 60.0)), None)
+    fn card() -> Card {
+        Card::new(None)
     }
 
     fn linked_names(w: &World, id: &str) -> Vec<String> {
@@ -652,7 +703,7 @@ mod tests {
                 id: id.into(),
                 name: name.into(),
                 color: [0; 3],
-                rect: Rect::ZERO,
+                tiles: Tiles::default(),
                 cwd: None,
                 templates: Vec::new(),
                 messages: Vec::new(),
@@ -689,7 +740,7 @@ mod tests {
 
     #[test]
     fn titles_fall_back_from_name_to_command_to_cwd() {
-        let mut c = card_at(0.0, 0.0);
+        let mut c = card();
         assert_eq!(c.title(), "terminal");
         c.cwd = Some("/home/me/project/".into());
         assert_eq!(c.title(), "project");
@@ -723,12 +774,12 @@ mod tests {
         assert!(t.ends_with('…'));
     }
 
-    fn project(id: &str, rect: Rect) -> Project {
+    fn project(id: &str) -> Project {
         Project {
             id: id.into(),
             name: id.into(),
             color: [0; 3],
-            rect,
+            tiles: Tiles::default(),
             cwd: None,
             templates: Vec::new(),
             messages: Vec::new(),
@@ -738,24 +789,17 @@ mod tests {
         }
     }
 
-    fn member(x: f32, y: f32, project: &str) -> Card {
-        let mut c = card_at(x, y);
+    fn member(project: &str) -> Card {
+        let mut c = card();
         c.project = Some(project.into());
         c
     }
 
     #[test]
-    fn smallest_containing_project_wins() {
-        let projects = [project("big", Rect::from_min_size(Pos2::ZERO, Vec2::splat(1000.0))), project("small", Rect::from_min_size(pos2(100.0, 100.0), Vec2::splat(300.0)))];
-        let at = |x, y| project_at(&projects, pos2(x, y)).map(|p| p.id.as_str());
-        assert_eq!((at(150.0, 150.0), at(700.0, 700.0), at(5000.0, 0.0)), (Some("small"), Some("big"), None));
-    }
-
-    #[test]
     fn membership_decides_the_group_not_geometry() {
-        let mut w = World { projects: vec![project("api", Rect::from_min_size(Pos2::ZERO, Vec2::splat(1000.0)))], ..Default::default() };
-        w.add_card(member(5000.0, 0.0, "api"));
-        w.add_card(card_at(100.0, 100.0));
+        let mut w = World { projects: vec![project("api")], ..Default::default() };
+        w.add_card(member("api"));
+        w.add_card(card());
         let groups: Vec<Option<&str>> = w.cards.iter().map(|c| w.project_of(c).map(|p| p.id.as_str())).collect();
         assert_eq!(groups, vec![Some("api"), None]);
         assert_eq!(w.members("api").count(), 1);
@@ -763,13 +807,10 @@ mod tests {
 
     #[test]
     fn a_project_space_shows_only_its_members() {
-        let mut w = World {
-            projects: vec![project("api", Rect::from_min_size(Pos2::ZERO, Vec2::splat(1000.0))), project("web", Rect::from_min_size(pos2(5000.0, 0.0), Vec2::splat(1000.0)))],
-            ..Default::default()
-        };
-        w.add_card(member(150.0, 150.0, "api"));
-        w.add_card(member(5100.0, 100.0, "web"));
-        w.add_card(card_at(-9000.0, 0.0));
+        let mut w = World { projects: vec![project("api"), project("web")], ..Default::default() };
+        w.add_card(member("api"));
+        w.add_card(member("web"));
+        w.add_card(card());
         let shown = |w: &World| w.cards.iter().map(|c| w.shows_card(c)).collect::<Vec<_>>();
         assert_eq!(shown(&w), vec![false; 3], "no open group: nothing");
         w.space = Some("api".into());
@@ -781,93 +822,29 @@ mod tests {
     }
 
     #[test]
-    fn refit_hugs_members_growing_and_shrinking() {
-        let mut w = World { projects: vec![project("api", Rect::from_min_size(Pos2::ZERO, Vec2::splat(5000.0)))], ..Default::default() };
-        w.add_card(member(100.0, 100.0, "api"));
-        w.add_card(member(400.0, 100.0, "api"));
-        w.refit_projects();
-        let expected = Rect::from_min_max(pos2(100.0, 100.0), pos2(500.0, 160.0)).expand(PROJECT_PAD);
-        assert_eq!(w.projects[0].rect, expected, "shrinks around the members");
-        w.cards[1].rect = w.cards[1].rect.translate(vec2(1000.0, 0.0));
-        w.refit_projects();
-        assert_eq!(w.projects[0].rect.max.x, 1500.0 + PROJECT_PAD, "grows with them");
-        let rev = w.revision;
-        w.refit_projects();
-        assert_eq!(w.revision, rev, "stable: nothing to save");
-    }
-
-    #[test]
-    fn an_empty_group_keeps_a_minimum_area() {
-        let mut w = World::default();
-        let id = w.new_project("api".into());
-        w.add_card(member(0.0, 0.0, &id));
-        w.refit_projects();
-        let center = w.projects[0].rect.center();
-        w.cards.clear();
-        w.refit_projects();
-        assert_eq!(w.projects[0].rect, Rect::from_center_size(center, EMPTY_PROJECT));
-    }
-
-    #[test]
     fn terminals_without_a_group_are_recovered_in_one_group() {
         crate::shell::i18n::set(crate::shell::i18n::Lang::Fr);
         let mut w = World::default();
         w.new_project("api".into());
         w.recover_cards();
         assert_eq!(w.projects.len(), 1, "nothing to recover: no group");
-        // Two at the same spot: the second one moves aside.
-        w.add_card(card_at(50.0, 50.0));
-        w.add_card(card_at(50.0, 50.0));
+        w.add_card(card());
+        w.add_card(card());
         w.recover_cards();
         assert_eq!((w.projects.len(), w.projects[1].name.as_str()), (2, "Terminaux retrouvés"));
         assert_eq!(w.members(RECOVERED_PROJECT).count(), 2);
-        assert_eq!(w.cards[0].rect, card_at(50.0, 50.0).rect, "stays where it was when there is room");
-        assert!(!w.cards[0].rect.intersects(w.cards[1].rect));
+        let ids: Vec<CardId> = w.cards.iter().map(|c| c.id.clone()).collect();
+        assert_eq!(w.projects[1].tiles.cards(), ids, "each in a tile of the group");
         w.projects[1].name = "Misc".into();
-        w.add_card(card_at(0.0, 0.0));
+        w.add_card(card());
         w.recover_cards();
         assert_eq!((w.projects.len(), w.members(RECOVERED_PROJECT).count()), (2, 3), "reused, even renamed");
     }
 
     #[test]
-    fn a_dropped_card_keeps_its_place_and_pushes_its_neighbours_aside() {
-        let mut w = World::default();
-        // a and b side by side; c dropped right on top of a.
-        let (a, b, c) = (member(0.0, 0.0, "api"), member(130.0, 0.0, "api"), member(30.0, 20.0, "api"));
-        let outsider = card_at(40.0, 10.0);
-        let (ia, ic, io) = (a.id.clone(), c.id.clone(), outsider.id.clone());
-        for card in [a, b, c, outsider] {
-            w.add_card(card);
-        }
-        let dropped = w.card(&ic).unwrap().rect;
-        assert!(w.settle(&ic));
-        assert_eq!(w.card(&ic).unwrap().rect, dropped, "the dropped card keeps its spot");
-        let rects: Vec<Rect> = w.members("api").map(|c| c.rect).collect();
-        for i in 0..rects.len() {
-            for j in i + 1..rects.len() {
-                assert!(!rects[i].expand(CARD_GAP / 2.0 - 0.01).intersects(rects[j].expand(CARD_GAP / 2.0 - 0.01)), "overlap {i}/{j}: {rects:?}");
-            }
-        }
-        assert_eq!(w.card(&io).unwrap().rect.min, pos2(40.0, 10.0), "outside the group: untouched");
-        assert!(w.card(&ia).unwrap().rect.min != pos2(0.0, 0.0), "a moved aside");
-        let rev = w.revision;
-        assert!(!w.settle(&ic), "already settled: nothing moves");
-        assert_eq!(w.revision, rev);
-    }
-
-    #[test]
-    fn separation_moves_along_the_shortest_axis_away_from_the_fixed_card() {
-        let fixed = Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0, 60.0));
-        assert_eq!(separation(fixed, Rect::from_min_size(pos2(90.0, 0.0), Vec2::new(100.0, 60.0)), 0.0), vec2(10.0, 0.0));
-        assert_eq!(separation(fixed, Rect::from_min_size(pos2(0.0, -50.0), Vec2::new(100.0, 60.0)), 0.0), vec2(0.0, -10.0));
-        assert_eq!(separation(fixed, Rect::from_min_size(pos2(105.0, 0.0), Vec2::new(100.0, 60.0)), 10.0), vec2(5.0, 0.0), "the gap counts");
-        assert_eq!(separation(fixed, Rect::from_min_size(pos2(300.0, 0.0), Vec2::new(100.0, 60.0)), 10.0), Vec2::ZERO);
-    }
-
-    #[test]
     fn removing_a_card_drops_its_focus() {
         let mut w = World::default();
-        let (a, b) = (card_at(0.0, 0.0), card_at(500.0, 0.0));
+        let (a, b) = (card(), card());
         let ia = a.id.clone();
         w.add_card(a);
         w.add_card(b);
@@ -878,28 +855,140 @@ mod tests {
     }
 
     #[test]
-    fn raise_orders_cards() {
-        let mut w = World::default();
-        let (a, b) = (card_at(0.0, 0.0), card_at(10.0, 0.0));
-        let ia = a.id.clone();
+    fn showing_a_terminal_that_hides_the_focused_one_takes_its_keyboard() {
+        let mut w = World { projects: vec![project("api")], space: Some("api".into()), ..Default::default() };
+        let (a, b, c) = (member("api"), member("api"), member("api"));
+        let (ia, ib, ic) = (a.id.clone(), b.id.clone(), c.id.clone());
         w.add_card(a);
         w.add_card(b);
-        w.raise(&ia);
-        assert_eq!(w.cards[*w.cards_by_z().last().unwrap()].id, ia);
+        w.add_card(c);
+        // a and b tabs of one tile, b shown and focused; c in a tile of its own.
+        w.projects[0].tiles = Tiles {
+            root: Some(tiles::Node::split(tiles::Dir::Row, 0.5, tiles::Node::Leaf { tabs: vec![ia.clone(), ib.clone()], active: ib.clone() }, tiles::Node::leaf(ic.clone()))),
+            ..Default::default()
+        };
+        w.focused = Some(ib.clone());
+        assert!(w.visible_in_tile(&ib) && !w.visible_in_tile(&ia));
+        w.show_in_tile(&ia);
+        assert!(w.visible_in_tile(&ia) && !w.visible_in_tile(&ib));
+        assert_eq!(w.focused, None, "nothing typed into a terminal out of sight");
+        // Another tile shown: the focused one stays.
+        w.focused = Some(ic.clone());
+        w.show_in_tile(&ib);
+        assert_eq!(w.focused.as_deref(), Some(ic.as_str()));
+        // The one waiting to get the keyboard back, hidden: it no longer will.
+        (w.focused, w.keyboard_owner) = (None, Some(ib.clone()));
+        w.show_in_tile(&ia);
+        assert_eq!(w.keyboard_owner, None);
+        // Full screen moved to another one hides the focused one too.
+        w.focused = Some(ic.clone());
+        w.projects[0].tiles.full_screen = Some(ic.clone());
+        w.show_in_tile(&ia);
+        assert_eq!((w.projects[0].tiles.full_screen.as_deref(), w.focused.as_deref()), (Some(ia.as_str()), None));
     }
 
     #[test]
-    fn free_spot_avoids_overlap() {
+    fn a_terminal_opened_during_a_reply_leaves_the_answered_one_as_it_is() {
+        let mut w = World { projects: vec![project("api")], space: Some("api".into()), ..Default::default() };
+        w.room = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 900.0)));
+        w.cell = Vec2::new(7.0, 14.0);
+        let (a, b) = (member("api"), member("api"));
+        let (ia, ib) = (a.id.clone(), b.id.clone());
+        w.add_card(a);
+        w.add_card(b);
+        let rect_of = |w: &World, id: &str| w.projects[0].tiles.layout(w.tiles_room()).leaf_of(id).unwrap().rect;
+        let before = rect_of(&w, &ib);
+        // Answering the last one, focused before: the other tile is split.
+        (w.focused, w.replying_to) = (Some(ib.clone()), Some(ib.clone()));
+        let c = member("api");
+        let ic = c.id.clone();
+        w.add_card(c);
+        assert_eq!(rect_of(&w, &ib), before, "not resized while typing");
+        assert!(w.visible_in_tile(&ib) && w.visible_in_tile(&ia) && w.visible_in_tile(&ic));
+    }
+
+    #[test]
+    fn a_terminal_opened_in_the_background_counts_as_the_latest_used() {
         let mut w = World::default();
-        let size = Vec2::new(100.0, 60.0);
-        w.add_card(member(-50.0, -30.0, "web"));
-        assert_eq!(w.free_spot("api", Pos2::ZERO, size).center(), Pos2::ZERO, "another group's terminals do not count");
-        for _ in 0..5 {
-            let r = w.free_spot("api", Pos2::ZERO, size);
-            assert!(w.members("api").all(|c| !c.rect.intersects(r)));
-            let mut c = Card::new(r, None);
-            c.project = Some("api".into());
-            w.add_card(c);
+        let (a, b) = (card(), card());
+        let (ia, ib) = (a.id.clone(), b.id.clone());
+        w.add_card(a);
+        w.note_focus(&ia);
+        w.add_card(b);
+        let recent = |w: &World, id: &str| w.card(id).unwrap().recent;
+        assert!(recent(&w, &ib) > recent(&w, &ia), "never focused, still ahead");
+    }
+
+    #[test]
+    fn recovering_is_skipped_while_nothing_changed() {
+        let mut w = World { projects: vec![project("api")], ..Default::default() };
+        w.add_card(member("api"));
+        w.recover_cards();
+        let rev = w.revision;
+        // Changed behind its back, without a revision: not looked at again.
+        let tree = w.projects[0].tiles.clone();
+        w.projects[0].tiles = Tiles::default();
+        w.recover_cards();
+        assert!(w.projects[0].tiles.is_empty() && w.revision == rev, "skipped");
+        // Any change: checked again, and put right.
+        w.touch();
+        w.recover_cards();
+        assert_eq!(w.projects[0].tiles, tree);
+        // A card pushed without a revision counts too.
+        w.cards.push(member("api"));
+        w.recover_cards();
+        assert_eq!(w.projects[0].tiles.cards().len(), 2);
+    }
+
+    fn ids(w: &World, project: &str) -> Vec<CardId> {
+        w.project(project).map(|p| p.tiles.cards()).unwrap_or_default()
+    }
+
+    #[test]
+    fn every_path_keeps_each_project_s_tiles_holding_exactly_its_cards() {
+        let mut w = World { projects: vec![project("api"), project("web")], ..Default::default() };
+        w.room = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 900.0)));
+        w.cell = Vec2::new(7.0, 14.0);
+        let (a, b, c) = (member("api"), member("api"), member("web"));
+        let (ia, ib, ic) = (a.id.clone(), b.id.clone(), c.id.clone());
+        for card in [a, b, c] {
+            w.add_card(card);
         }
+        assert_eq!((ids(&w, "api"), ids(&w, "web")), (vec![ia.clone(), ib.clone()], vec![ic.clone()]));
+        let layout = w.projects[0].tiles.layout(w.tiles_room());
+        let (ra, rb) = (layout.leaf_of(&ia).unwrap().rect, layout.leaf_of(&ib).unwrap().rect);
+        assert!((ra.width() - 960.0).abs() < 0.5 && (rb.width() - 640.0).abs() < 0.5, "side by side, 60/40: {ra:?} {rb:?}");
+        w.move_card(&ib, "web");
+        assert_eq!((ids(&w, "api"), ids(&w, "web")), (vec![ia.clone()], vec![ic.clone(), ib.clone()]));
+        w.remove_card(&ic);
+        assert_eq!(ids(&w, "web"), vec![ib.clone()], "the room goes back to the other one");
+        // A tree that went astray (a hand-edited file): put right.
+        w.projects[0].tiles = Tiles::from_rects(&[("gone".into(), Rect::ZERO)]);
+        assert!(w.sync_tiles());
+        assert_eq!(ids(&w, "api"), vec![ia]);
+        assert!(!w.sync_tiles(), "stable");
+    }
+
+    #[test]
+    fn a_new_terminal_splits_the_focused_one_and_closing_rebuilds_the_grid_in_grid_mode() {
+        let mut w = World { projects: vec![project("api")], ..Default::default() };
+        w.room = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 900.0)));
+        w.cell = Vec2::new(7.0, 14.0);
+        let cards: Vec<Card> = (0..3).map(|_| member("api")).collect();
+        let id: Vec<CardId> = cards.iter().map(|c| c.id.clone()).collect();
+        let mut cards = cards.into_iter();
+        w.add_card(cards.next().unwrap());
+        w.add_card(cards.next().unwrap());
+        w.focused = Some(id[0].clone());
+        w.add_card(cards.next().unwrap());
+        let layout = w.projects[0].tiles.layout(w.tiles_room());
+        let (r0, r2) = (layout.leaf_of(&id[0]).unwrap().rect, layout.leaf_of(&id[2]).unwrap().rect);
+        assert_eq!(r0.min.x, r2.min.x, "the focused one was split, stacked: {r0:?} {r2:?}");
+        w.settings.placement = Placement::Grid;
+        let extra = member("api");
+        let ie = extra.id.clone();
+        w.add_card(extra);
+        w.remove_card(&ie);
+        assert_eq!(w.projects[0].tiles.root, tiles::grid(&w.projects[0].tiles.cards()), "a grid again");
     }
 }

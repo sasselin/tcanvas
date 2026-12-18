@@ -27,10 +27,20 @@ pub enum Icon {
     Home,
     Up,
     Fold,
+    Gear,
+    /// The tiles of a project (the header's Layout button), then one per layout preset.
+    Layout,
+    MainStack,
+    Columns,
+    Rows,
+    Grid,
+    MainOnTop,
+    /// Corners pointing in: back from full screen.
+    Restore,
 }
 
 impl Icon {
-    pub const ALL: [Icon; 21] = [
+    pub const ALL: [Icon; 29] = [
         Icon::Plus,
         Icon::Search,
         Icon::Changes,
@@ -52,6 +62,14 @@ impl Icon {
         Icon::Home,
         Icon::Up,
         Icon::Fold,
+        Icon::Gear,
+        Icon::Layout,
+        Icon::MainStack,
+        Icon::Columns,
+        Icon::Rows,
+        Icon::Grid,
+        Icon::MainOnTop,
+        Icon::Restore,
     ];
 }
 
@@ -155,6 +173,12 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             pen.line(&[(13.5, 10.0), (13.5, 13.5), (10.0, 13.5)]);
             pen.line(&[(6.0, 13.5), (2.5, 13.5), (2.5, 10.0)]);
         }
+        Icon::Restore => {
+            pen.line(&[(2.5, 6.0), (6.0, 6.0), (6.0, 2.5)]);
+            pen.line(&[(10.0, 2.5), (10.0, 6.0), (13.5, 6.0)]);
+            pen.line(&[(13.5, 10.0), (10.0, 10.0), (10.0, 13.5)]);
+            pen.line(&[(6.0, 13.5), (6.0, 10.0), (2.5, 10.0)]);
+        }
         Icon::Keyboard => {
             pen.rect(1.5, 4.0, 13.0, 8.5);
             for x in [4.0, 6.7, 9.3, 12.0] {
@@ -195,6 +219,44 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
         Icon::Up => {
             pen.line(&[(8.0, 13.0), (8.0, 3.2)]);
             pen.line(&[(4.0, 7.0), (8.0, 3.0), (12.0, 7.0)]);
+        }
+        Icon::Layout => {
+            pen.rect(1.5, 3.0, 13.0, 10.0);
+            pen.line(&[(6.5, 3.0), (6.5, 13.0)]);
+            pen.line(&[(6.5, 8.0), (14.5, 8.0)]);
+        }
+        Icon::MainStack => {
+            pen.rect(1.5, 3.0, 13.0, 10.0);
+            pen.line(&[(9.3, 3.0), (9.3, 13.0)]);
+            pen.line(&[(9.3, 8.0), (14.5, 8.0)]);
+        }
+        Icon::Columns => {
+            pen.rect(1.5, 3.0, 13.0, 10.0);
+            pen.line(&[(5.8, 3.0), (5.8, 13.0)]);
+            pen.line(&[(10.2, 3.0), (10.2, 13.0)]);
+        }
+        Icon::Rows => {
+            pen.rect(1.5, 3.0, 13.0, 10.0);
+            pen.line(&[(1.5, 6.3), (14.5, 6.3)]);
+            pen.line(&[(1.5, 9.7), (14.5, 9.7)]);
+        }
+        Icon::Grid => {
+            pen.rect(1.5, 3.0, 13.0, 10.0);
+            pen.line(&[(8.0, 3.0), (8.0, 13.0)]);
+            pen.line(&[(1.5, 8.0), (14.5, 8.0)]);
+        }
+        Icon::MainOnTop => {
+            pen.rect(1.5, 3.0, 13.0, 10.0);
+            pen.line(&[(1.5, 9.2), (14.5, 9.2)]);
+            pen.line(&[(8.0, 9.2), (8.0, 13.0)]);
+        }
+        Icon::Gear => {
+            pen.circle(8.0, 8.0, 4.3);
+            pen.circle(8.0, 8.0, 1.8);
+            for k in 0..8 {
+                let (sin, cos) = (k as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+                pen.line(&[(8.0 + 4.3 * cos, 8.0 + 4.3 * sin), (8.0 + 6.4 * cos, 8.0 + 6.4 * sin)]);
+            }
         }
     }
 }

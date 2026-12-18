@@ -13,7 +13,7 @@ use crate::shell::event::Event;
 use crate::shell::i18n::t;
 use crate::shell::icons::Icon;
 use crate::shell::widgets::{self, BAR_H, BarButton, Mark};
-use crate::shell::world::{Camera, Card, ProjectId, World};
+use crate::shell::world::{Card, World};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum StatusKind {
@@ -61,8 +61,6 @@ const CHIP_GAP: f32 = 2.0;
 pub struct Filters {
     pub text: String,
     pub statuses: BTreeSet<StatusKind>,
-    /// View (and space) before the filter was enabled, restored when it is removed.
-    saved: Option<(Option<ProjectId>, Camera)>,
     /// The search field is open: it has the keyboard, or it holds text. Otherwise, a magnifier.
     searching: bool,
     chips: Chips,
@@ -110,10 +108,6 @@ fn clear_button(text: &str) -> BarButton<'_> {
     BarButton { mark: Some(Mark::Icon(Icon::Close)), text, strong: false, on: false, dim: true }
 }
 
-fn fit_button(full: bool) -> BarButton<'static> {
-    BarButton { mark: Some(Mark::Icon(Icon::Fit)), text: if full { t().fit_all } else { "" }, strong: false, on: false, dim: true }
-}
-
 /// Number of terminals of the open space in each status (order of `StatusKind::ALL`).
 pub fn counts(world: &World) -> [usize; 5] {
     let mut n = [0; 5];
@@ -141,22 +135,18 @@ impl Filters {
         self.statuses.clear();
     }
 
-    /// After a filter change: remember the view on activation, frame the matches
-    /// (`fit`), and restore the previous view once nothing is filtered anymore.
-    pub fn after_change(&mut self, was_active: bool, fit: bool, world: &World, events: &mut Vec<Event>) {
-        let active = self.is_active();
-        if active && !was_active {
-            self.saved = Some((world.space.clone(), world.camera));
+    /// After a filter change that asks to see the matches (`show`: Enter in the field, a chip): when
+    /// none of the open space's matches is on screen (behind another tab, another terminal full
+    /// screen), the first one is shown. Otherwise the filter only dims the others.
+    pub fn after_change(&self, show: bool, world: &World, events: &mut Vec<Event>) {
+        if !show || !self.is_active() {
+            return;
         }
-        if active {
-            let matching = world.cards.iter().filter(|c| world.shows_card(c) && self.matches(world, c)).map(|c| c.rect).reduce(|a, b| a.union(b));
-            if let Some(r) = matching.filter(|_| fit) {
-                events.push(Event::FitRect(r));
-            }
-        } else if let Some((space, cam)) = self.saved.take()
-            && space == world.space
+        let matching: Vec<&Card> = world.cards.iter().filter(|c| world.shows_card(c) && self.matches(world, c)).collect();
+        if !matching.iter().any(|c| c.screen.is_some())
+            && let Some(first) = matching.first()
         {
-            events.push(Event::FlyCamera(cam));
+            events.push(Event::ShowCard(first.id.clone()));
         }
     }
 
@@ -185,15 +175,6 @@ impl Filters {
             .join(" ")
             .to_lowercase();
         query.split_whitespace().all(|word| haystack.contains(word))
-    }
-
-    /// Area to frame for "Show all": the space's matching cards, otherwise the whole space.
-    pub fn fit_target(&self, world: &World) -> Option<Rect> {
-        let matching = world.cards.iter().filter(|c| world.shows_card(c) && self.matches(world, c)).map(|c| c.rect).reduce(|a, b| a.union(b));
-        match matching {
-            Some(r) if self.is_active() => Some(r),
-            _ => crate::features::spaces::space_bounds(world),
-        }
     }
 
     /// Opens the search field, with the keyboard.
@@ -245,10 +226,6 @@ impl Filters {
         (width(true), width(false))
     }
 
-    pub fn fit_widths(&self, ui: &Ui) -> (f32, f32) {
-        (fit_button(true).width(ui), fit_button(false).width(ui))
-    }
-
     /// Chooses the chips to show (the same as before when `frozen`); the room they want.
     pub fn chips_width(&mut self, ui: &Ui, world: &World, frozen: bool) -> f32 {
         let n = counts(world);
@@ -271,12 +248,11 @@ impl Filters {
             }
             return;
         }
-        let was_active = self.is_active();
         let field = TextEdit::singleline(&mut self.text).id(Id::unique(SEARCH_ID)).hint_text(t().filter_hint).margin(Margin::symmetric(10, 5)).desired_width(f32::INFINITY).min_size(rect.size());
         let field = ui.put(rect, field);
         widgets::field_border(ui, &field);
         widgets::borrow_keyboard(ui, &field, events);
-        // While typing we only dim; Enter frames the matches.
+        // While typing we only dim; Enter shows the matches.
         let entered = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         if entered {
             // Looking at the matches now: the keyboard goes to the terminal clicked, no other.
@@ -284,19 +260,18 @@ impl Filters {
         }
         self.searching = field.has_focus();
         if field.changed() || entered {
-            self.after_change(was_active, entered, world, events);
+            self.after_change(entered, world, events);
         }
     }
 
     /// Removes the filter; there only while one is on.
-    pub fn clear_ui(&mut self, ui: &Ui, world: &World, rect: Rect, full: bool, events: &mut Vec<Event>) {
+    pub fn clear_ui(&mut self, ui: &Ui, world: &World, rect: Rect, full: bool) {
         if !self.is_active() {
             return;
         }
         let name = self.clear_text(world, true);
         if clear_button(&self.clear_text(world, full)).show(ui, Id::unique("filters-clear"), rect, &name).on_hover_text(t().clear_filter_hint).clicked() {
             self.clear();
-            self.after_change(true, false, world, events);
         }
     }
 
@@ -315,9 +290,8 @@ impl Filters {
             });
         }
         if let Some(kind) = clicked {
-            let was_active = self.is_active();
             self.click_status(kind, ui.input(|i| i.modifiers.command));
-            self.after_change(was_active, true, world, events);
+            self.after_change(true, world, events);
         }
     }
 
@@ -334,14 +308,6 @@ impl Filters {
         }
         clicked
     }
-
-    pub fn fit_ui(&self, ui: &Ui, world: &World, rect: Rect, full: bool, events: &mut Vec<Event>) {
-        if fit_button(full).show(ui, Id::unique("filters-fit"), rect, t().fit_all).on_hover_text(t().fit_all_hint).clicked()
-            && let Some(r) = self.fit_target(world)
-        {
-            events.push(Event::FitRect(r));
-        }
-    }
 }
 
 fn toggle<T: Ord>(set: &mut BTreeSet<T>, v: T) {
@@ -354,7 +320,6 @@ fn toggle<T: Ord>(set: &mut BTreeSet<T>, v: T) {
 mod tests {
     use super::*;
     use crate::shell::world::Project;
-    use egui::{Pos2, Vec2, pos2};
     use protocol::SessionInfo;
 
     fn world() -> World {
@@ -363,7 +328,7 @@ mod tests {
             id: "api".into(),
             name: "Backend API".into(),
             color: [0; 3],
-            rect: Rect::from_min_size(Pos2::ZERO, Vec2::splat(1000.0)),
+            tiles: Default::default(),
             cwd: None,
             templates: Vec::new(),
             messages: Vec::new(),
@@ -371,7 +336,7 @@ mod tests {
             task_settings: Default::default(),
             merge_strategy: None,
         });
-        let mut a = Card::new(Rect::from_min_size(pos2(10.0, 10.0), Vec2::splat(100.0)), Some("/srv/api".into()));
+        let mut a = Card::new(Some("/srv/api".into()));
         a.info = Some(SessionInfo {
             session: a.session(),
             status: TermStatus::WaitingInput,
@@ -392,7 +357,7 @@ mod tests {
         });
         a.name = Some("server".into());
         a.project = Some("api".into());
-        let mut b = Card::new(Rect::from_min_size(pos2(5000.0, 10.0), Vec2::splat(100.0)), Some("/home/me/blog".into()));
+        let mut b = Card::new(Some("/home/me/blog".into()));
         b.project = Some("api".into());
         w.space = Some("api".into());
         w.add_card(a);
@@ -452,26 +417,6 @@ mod tests {
     }
 
     #[test]
-    fn fit_target_prefers_matches() {
-        let w = world();
-        let f = Filters { text: "blog".into(), ..Default::default() };
-        assert_eq!(f.fit_target(&w), Some(w.cards[1].rect));
-        let all = Filters::default().fit_target(&w).unwrap();
-        assert!(all.contains_rect(w.cards[0].rect) && all.contains_rect(w.cards[1].rect) && all.contains_rect(w.projects[0].rect));
-        assert_eq!(Filters::default().fit_target(&World::default()), None);
-    }
-
-    #[test]
-    fn fit_target_stays_in_the_open_space() {
-        let mut w = world();
-        let other = w.new_project("other".into());
-        w.cards[1].project = Some(other);
-        assert_eq!(Filters::default().fit_target(&w), Some(w.projects[0].rect), "the other project's terminal is ignored");
-        let f = Filters { text: "blog".into(), ..Default::default() };
-        assert_eq!(f.fit_target(&w), Some(w.projects[0].rect), "no visible match: the whole space");
-    }
-
-    #[test]
     fn a_click_keeps_only_that_status_and_ctrl_combines() {
         let mut f = Filters::default();
         f.click_status(StatusKind::WaitingInput, false);
@@ -512,7 +457,7 @@ mod tests {
             id: "other".into(),
             name: "other".into(),
             color: [0; 3],
-            rect: Rect::NOTHING,
+            tiles: Default::default(),
             cwd: None,
             templates: Vec::new(),
             messages: Vec::new(),
@@ -525,38 +470,24 @@ mod tests {
     }
 
     #[test]
-    fn filtering_frames_matches_and_clearing_restores_the_view() {
-        let mut w = world();
-        let before = Camera { center: pos2(-777.0, 42.0), zoom: 0.33 };
-        w.camera = before;
-        let mut f = Filters::default();
-        let mut ev = vec![];
-        f.click_status(StatusKind::WaitingInput, false);
-        f.after_change(false, true, &w, &mut ev);
-        assert!(matches!(ev.as_slice(), [Event::FitRect(r)] if *r == w.cards[0].rect), "{ev:?}");
-        // The view moved during the filter; removing it restores the earlier one.
-        w.camera = Camera { center: pos2(1.0, 1.0), zoom: 1.0 };
-        let mut ev = vec![];
-        f.clear();
-        f.after_change(true, false, &w, &mut ev);
-        assert!(matches!(ev.as_slice(), [Event::FlyCamera(c)] if *c == before), "{ev:?}");
-        // No remembered view anymore: a second clear does nothing.
-        let mut ev = vec![];
-        f.after_change(false, false, &w, &mut ev);
-        assert!(ev.is_empty());
-    }
-
-    #[test]
-    fn the_saved_view_is_not_restored_in_another_space() {
+    fn showing_the_matches_brings_one_on_screen_only_when_none_is() {
         let mut w = world();
         let mut f = Filters::default();
         f.click_status(StatusKind::WaitingInput, false);
-        f.after_change(false, true, &w, &mut vec![]);
-        w.space = Some("other".into());
-        f.clear();
         let mut ev = vec![];
-        f.after_change(true, false, &w, &mut ev);
-        assert!(ev.is_empty(), "the remembered view belonged to the other space");
+        f.after_change(true, &w, &mut ev);
+        let id = w.cards[0].id.clone();
+        assert!(matches!(ev.as_slice(), [Event::ShowCard(c)] if *c == id), "behind another tab: shown, {ev:?}");
+        w.cards[0].screen = Some(Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(100.0, 100.0)));
+        let mut ev = vec![];
+        f.after_change(true, &w, &mut ev);
+        assert!(ev.is_empty(), "on screen already: only the others dim");
+        w.cards[0].screen = None;
+        f.after_change(false, &w, &mut ev);
+        assert!(ev.is_empty(), "typing: only dimming");
+        f.clear();
+        f.after_change(true, &w, &mut ev);
+        assert!(ev.is_empty(), "no filter");
     }
 
     #[test]

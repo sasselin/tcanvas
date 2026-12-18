@@ -190,7 +190,7 @@ fn a_worktree_created_with_its_recipe() {
         id: "shop".into(),
         name: "shop".into(),
         color: [94, 129, 244],
-        rect: egui::Rect::from_min_size(egui::pos2(0.0, 0.0), Vec2::new(3000.0, 1500.0)),
+        tiles: Default::default(),
         cwd: Some(repo.clone()),
         templates: vec![tcanvas::shell::world::CommandTemplate { name: "Log".into(), command: "test -f .env && echo template >> order.txt".into(), task: false }],
         messages: Vec::new(),

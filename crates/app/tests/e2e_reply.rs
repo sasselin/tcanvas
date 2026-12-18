@@ -253,7 +253,7 @@ fn a_reply_reaches_only_an_agent_that_expects_it() {
         id: "blog".into(),
         name: "blog".into(),
         color: [94, 129, 244],
-        rect: egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(2000.0, 1500.0)),
+        tiles: Default::default(),
         cwd: Some(home.clone()),
         templates: Vec::new(),
         messages: Vec::new(),
@@ -262,7 +262,7 @@ fn a_reply_reaches_only_an_agent_that_expects_it() {
         merge_strategy: None,
     });
     wait(&mut h, "agent connected", 30, |h| matches!(h.state().agent_state(), LinkState::Connected { .. }));
-    h.state_mut().dispatch(vec![Event::NewCard { at: None, project: Some("blog".into()), command: None, setup: None, cwd: None }]);
+    h.state_mut().dispatch(vec![Event::NewCard { project: Some("blog".into()), command: None, setup: None, cwd: None }]);
     let id = h.state().world.cards[0].id.clone();
     h.state_mut().dispatch(vec![Event::RenameCard(id.clone(), Some("writer".into()))]);
     wait(&mut h, "its shell", 30, |h| h.state().cards.screen_text(&id).is_some_and(|s| !s.trim().is_empty()) && h.state().world.card(&id).is_some_and(|c| c.info.is_some()));

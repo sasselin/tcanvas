@@ -4,7 +4,7 @@
 use egui::{Color32, CornerRadius, FontFamily, FontId, Stroke, TextStyle, Visuals, vec2};
 use protocol::TermStatus;
 
-/// The canvas and the text fields.
+/// Behind the tiles, and the text fields.
 pub const BG: Color32 = Color32::from_rgb(0x14, 0x17, 0x1D);
 /// Bars, panels, menus and windows.
 pub const SURFACE: Color32 = Color32::from_rgb(0x1B, 0x1F, 0x27);
@@ -147,7 +147,7 @@ mod tests {
     #[test]
     fn text_tokens_are_readable() {
         for (name, c) in STATUS.into_iter().chain([("text", TEXT), ("dim", TEXT_DIM), ("accent", FOCUS), ("added", ADDED), ("removed", REMOVED)]) {
-            for (on, bg) in [("surface", SURFACE), ("canvas", BG), ("title bar", TITLE_BG)] {
+            for (on, bg) in [("surface", SURFACE), ("room", BG), ("title bar", TITLE_BG)] {
                 assert!(contrast(c, bg) >= 4.5, "{name} on {on}: {}", contrast(c, bg));
             }
         }

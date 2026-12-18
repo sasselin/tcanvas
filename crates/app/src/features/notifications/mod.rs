@@ -72,7 +72,7 @@ pub enum ToastTarget {
     Card(CardId),
     /// A newer release: opens its notes.
     Update,
-    /// Information about nothing on the canvas (`Event::Inform`): a click only brings the app
+    /// Information about no terminal (`Event::Inform`): a click only brings the app
     /// back.
     Info,
     /// Information about a group: opens its space.
@@ -196,7 +196,7 @@ impl Notifications {
         }
     }
 
-    /// The toasts, at the bottom left of the canvas `vp` (clear of the rail and the drawer).
+    /// The toasts, at the bottom left of the room `vp` (clear of the rail and the drawer).
     pub fn ui(&mut self, ctx: &egui::Context, world: &World, vp: Rect, events: &mut Vec<Event>) {
         let now = ctx.input(|i| i.time);
         self.toasts.retain(|t| t.created.is_none_or(|c| now - c < if t.notice == Some(Notice::Copied) { COPIED_SECS } else { TOAST_SECS }));
@@ -250,7 +250,7 @@ impl Notifications {
 
 fn click_event(target: &ToastTarget) -> Option<Event> {
     match target {
-        ToastTarget::Card(id) => Some(Event::FlyTo(id.clone())),
+        ToastTarget::Card(id) => Some(Event::GoToCard(id.clone())),
         ToastTarget::Update => Some(Event::ShowReleaseNotes),
         ToastTarget::Info => None,
         ToastTarget::Group(id) => Some(Event::EnterSpace(id.clone())),
@@ -260,7 +260,6 @@ fn click_event(target: &ToastTarget) -> Option<Event> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui::{Pos2, Rect, Vec2};
 
     fn info(status: TermStatus, exit: Option<i32>, secs: Option<u64>) -> SessionInfo {
         SessionInfo {
@@ -310,7 +309,7 @@ mod tests {
 
     fn world_with_card() -> (World, CardId) {
         let mut w = World::default();
-        let card = Card::new(Rect::from_min_size(Pos2::ZERO, Vec2::splat(50.0)), None);
+        let card = Card::new(None);
         let id = card.id.clone();
         w.add_card(card);
         (w, id)
@@ -432,7 +431,7 @@ mod tests {
         n.handle(&Event::Inform { title: "t".into(), body: "b".into() }, &mut w, &mut vec![]);
         assert_eq!(n.pending(), 1);
         assert_eq!((n.toasts[0].title.as_str(), n.toasts[0].body.as_str()), ("t", "b"));
-        assert!(click_event(&n.toasts[0].target).is_none(), "nothing to fly to");
+        assert!(click_event(&n.toasts[0].target).is_none(), "nothing to go to");
     }
 
     #[test]

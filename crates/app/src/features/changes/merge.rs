@@ -455,7 +455,7 @@ fn follow_ups(ui: &mut Ui, d: &Draft, outcome: &MergeOutcome, project: &str, lis
             }
         }
         MergeOutcome::Conflicted { .. } if ui.button(t().merge_open_card).clicked() => {
-            acts.push(Act::Event(Box::new(Event::NewCard { at: None, project: Some(project.to_string()), command: None, setup: None, cwd: Some(worktree.clone()) })));
+            acts.push(Act::Event(Box::new(Event::NewCard { project: Some(project.to_string()), command: None, setup: None, cwd: Some(worktree.clone()) })));
         }
         _ => {}
     }
@@ -661,7 +661,7 @@ mod tests {
             id: "p".into(),
             name: "shop".into(),
             color: [0; 3],
-            rect: egui::Rect::ZERO,
+            tiles: Default::default(),
             cwd: Some("/home/me/shop".into()),
             templates: vec![],
             messages: vec![],

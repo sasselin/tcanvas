@@ -1,4 +1,4 @@
-//! Saves the canvas (cards, projects, wires, camera) to `layout.json`.
+//! Saves the layout (cards, projects with their tiles, wires, preferences) to `layout.json`.
 //! Atomic write; an unreadable file is set aside, never silently overwritten.
 
 use std::fs;
@@ -8,19 +8,24 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use crate::features::settings::Settings;
 use crate::shell::i18n::t;
 use crate::shell::theme;
 use crate::shell::widgets::Notice;
-use crate::shell::world::{Camera, Card, PROJECT_COLORS, Project, ProjectId, RETIRED_ORANGE, Wire, World, project_at};
+use egui::Rect;
+
+use crate::features::tiles::Tiles;
+use crate::shell::world::{Card, CardId, PROJECT_COLORS, Project, ProjectId, RETIRED_ORANGE, Wire, World};
 
 /// 2: explicit card membership in groups (`Card::project`), changes.
-const FORMAT_VERSION: u32 = 2;
+/// 3: tiles: each project keeps its split tree (`Project::tiles`); cards have no rectangle and the
+/// view no camera any more. Older trees are rebuilt from the cards' rectangles (`Tiles::from_rects`).
+const FORMAT_VERSION: u32 = 3;
 const SAVE_DELAY: Duration = Duration::from_millis(800);
 
 #[derive(Serialize, Deserialize)]
 pub struct LayoutFile {
     pub version: u32,
-    pub camera: Camera,
     pub cards: Vec<Card>,
     pub projects: Vec<Project>,
     pub wires: Vec<Wire>,
@@ -45,6 +50,9 @@ pub struct LayoutFile {
     pub changes_wrap: bool,
     #[serde(default)]
     pub diff_side_by_side: bool,
+    /// The app's settings (missing from older files: the defaults).
+    #[serde(default, skip_serializing_if = "Settings::is_default")]
+    pub settings: Settings,
 }
 
 /// `%APPDATA%\tcanvas\config` on Windows, `~/.config/tcanvas` on Linux.
@@ -74,8 +82,8 @@ impl Persistence {
         &self.path
     }
 
-    /// Loads the canvas. A missing file gives an empty canvas; a corrupt file is
-    /// renamed to `layout.json.corrupt-<timestamp>` and reported.
+    /// Loads the layout. A missing file gives an empty one; a corrupt file is renamed to
+    /// `layout.json.corrupt-<timestamp>` and reported.
     pub fn load(&mut self, world: &mut World) {
         let text = match fs::read_to_string(&self.path) {
             Ok(t) => t,
@@ -87,7 +95,8 @@ impl Persistence {
         };
         match serde_json::from_str::<LayoutFile>(&text) {
             Ok(file) => {
-                world.camera = file.camera;
+                // Before tiles, cards and projects had rectangles on a canvas.
+                let old = (file.version < 3).then(|| OldRects::read(&text));
                 world.projects = file.projects;
                 // The old orange looked like "waiting": a group that had it gets the brown.
                 for p in world.projects.iter_mut().filter(|p| p.color == RETIRED_ORANGE) {
@@ -104,17 +113,25 @@ impl Persistence {
                 world.changes_list_width = file.changes_list_width;
                 world.changes_wrap = file.changes_wrap;
                 world.diff_side_by_side = file.diff_side_by_side;
+                world.settings = file.settings;
                 for mut card in file.cards {
                     // Version 1: a card belonged to the frame containing its center.
                     if file.version < 2 {
-                        card.project = project_at(&world.projects, card.rect.center()).map(|p| p.id.clone());
+                        card.project = old.as_ref().and_then(|o| o.project_at(&card.id)).map(String::from);
                     }
                     card.project = card.project.filter(|id| world.project(id).is_some());
-                    world.add_card(card);
+                    // Not placed one by one: the trees come with the file (or from the rectangles).
+                    world.cards.push(card);
                 }
-                // Older layouts had terminals outside any group.
+                if let Some(old) = &old {
+                    for p in &mut world.projects {
+                        let members: Vec<(CardId, Rect)> = world.cards.iter().filter(|c| c.project.as_deref() == Some(p.id.as_str())).filter_map(|c| Some((c.id.clone(), old.card(&c.id)?))).collect();
+                        p.tiles = Tiles::from_rects(&members);
+                    }
+                }
+                // Older layouts had terminals outside any group; and each project's tiles must hold
+                // exactly its terminals, whatever the file says.
                 world.recover_cards();
-                world.refit_projects();
                 self.saved_revision = world.revision;
             }
             Err(e) => {
@@ -126,7 +143,7 @@ impl Persistence {
         }
     }
 
-    /// Debounced save: batches changes that come close together (dragging a card…).
+    /// Debounced save: batches changes that come close together (dragging the line between tiles…).
     pub fn tick(&mut self, world: &World) {
         if world.revision == self.saved_revision {
             self.dirty_since = None;
@@ -141,7 +158,6 @@ impl Persistence {
     pub fn save_now(&mut self, world: &World) {
         let file = LayoutFile {
             version: FORMAT_VERSION,
-            camera: world.camera,
             cards: world.cards.clone(),
             projects: world.projects.clone(),
             wires: world.wires.clone(),
@@ -154,8 +170,11 @@ impl Persistence {
             changes_list_width: world.changes_list_width,
             changes_wrap: world.changes_wrap,
             diff_side_by_side: world.diff_side_by_side,
+            settings: world.settings,
         };
-        match write_atomic(&self.path, &serde_json::to_vec_pretty(&file).expect("layout serializes")) {
+        let mut value = serde_json::to_value(&file).expect("layout serializes");
+        for_the_previous_version(&mut value);
+        match write_atomic(&self.path, &serde_json::to_vec_pretty(&value).expect("layout serializes")) {
             Ok(()) => {
                 self.saved_revision = world.revision;
                 self.dirty_since = None;
@@ -176,6 +195,72 @@ impl Persistence {
     }
 }
 
+/// Adds what the version before tiles (v0.1.12) requires to read the file, so that going back to it
+/// loses nothing: a `camera`, and a `rect` on every card and project. Written only, never read: each
+/// project's cards side by side in a row of their own, inside the project's frame.
+fn for_the_previous_version(file: &mut serde_json::Value) {
+    const CARD: egui::Vec2 = egui::Vec2::new(800.0, 500.0);
+    const GAP: f32 = 40.0;
+    let rect = |r: Rect| serde_json::to_value(r).expect("a rectangle serializes");
+    let Some(file) = file.as_object_mut() else { return };
+    file.insert("camera".into(), serde_json::json!({"center": {"x": 0.0, "y": 0.0}, "zoom": 1.0}));
+    let mut frames: Vec<(String, Rect)> = Vec::new();
+    let mut in_project: Vec<usize> = Vec::new();
+    let projects: Vec<String> = file.get("projects").and_then(|p| p.as_array()).map(|list| list.iter().filter_map(|p| p.get("id")?.as_str().map(String::from)).collect()).unwrap_or_default();
+    in_project.resize(projects.len() + 1, 0);
+    if let Some(cards) = file.get_mut("cards").and_then(|c| c.as_array_mut()) {
+        for card in cards.iter_mut().filter_map(|c| c.as_object_mut()) {
+            let row = card.get("project").and_then(|p| p.as_str()).and_then(|p| projects.iter().position(|id| id == p)).unwrap_or(projects.len());
+            let k = in_project[row];
+            in_project[row] += 1;
+            let min = egui::pos2(k as f32 * (CARD.x + GAP), row as f32 * (CARD.y + 3.0 * GAP));
+            let r = Rect::from_min_size(min, CARD);
+            card.insert("rect".into(), rect(r));
+            if let Some(id) = projects.get(row) {
+                match frames.iter_mut().find(|(p, _)| p == id) {
+                    Some((_, f)) => *f = f.union(r),
+                    None => frames.push((id.clone(), r)),
+                }
+            }
+        }
+    }
+    if let Some(list) = file.get_mut("projects").and_then(|p| p.as_array_mut()) {
+        for (row, project) in list.iter_mut().filter_map(|p| p.as_object_mut()).enumerate() {
+            let id = project.get("id").and_then(|i| i.as_str()).unwrap_or_default().to_string();
+            let empty = Rect::from_min_size(egui::pos2(0.0, row as f32 * (CARD.y + 3.0 * GAP)), CARD);
+            let frame = frames.iter().find(|(p, _)| *p == id).map_or(empty, |(_, f)| *f).expand(GAP / 2.0);
+            project.insert("rect".into(), rect(frame));
+        }
+    }
+}
+
+/// The rectangles a layout from before tiles gave its cards and projects on the canvas.
+struct OldRects {
+    cards: Vec<(CardId, Rect)>,
+    projects: Vec<(ProjectId, Rect)>,
+}
+
+impl OldRects {
+    fn read(text: &str) -> OldRects {
+        let value: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
+        let rects = |key: &str| -> Vec<(String, Rect)> {
+            let list = value.get(key).and_then(|v| v.as_array()).cloned().unwrap_or_default();
+            list.iter().filter_map(|item| Some((item.get("id")?.as_str()?.to_string(), serde_json::from_value::<Rect>(item.get("rect")?.clone()).ok()?))).collect()
+        };
+        OldRects { cards: rects("cards"), projects: rects("projects") }
+    }
+
+    fn card(&self, id: &str) -> Option<Rect> {
+        self.cards.iter().find(|(c, _)| c == id).map(|(_, r)| *r)
+    }
+
+    /// The smallest project area that holds the card's center (version 1).
+    fn project_at(&self, card: &str) -> Option<&str> {
+        let center = self.card(card)?.center();
+        self.projects.iter().filter(|(_, r)| r.contains(center)).min_by(|a, b| a.1.area().total_cmp(&b.1.area())).map(|(id, _)| id.as_str())
+    }
+}
+
 /// Writes to a sibling temp file, then renames: never a half-written layout.
 fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(dir) = path.parent() {
@@ -189,8 +274,9 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::features::settings::{MinTile, Placement};
+    use crate::features::tiles::{Dir, Node};
     use crate::shell::world::{CommandTemplate, QuickMessage, RECOVERED_PROJECT};
-    use egui::{Pos2, Rect, Vec2, pos2};
 
     fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("tcanvas-test-{name}-{}", std::process::id()));
@@ -214,18 +300,17 @@ mod tests {
 
     fn sample_world() -> World {
         let mut w = World::default();
-        w.camera = Camera { center: pos2(12.0, -7.5), zoom: 0.42 };
-        let mut a = Card::new(Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 200.0)), Some("~/api".into()));
+        let mut a = Card::new(Some("~/api".into()));
         a.name = Some("server".into());
         a.attention = true;
         a.project = Some("p1".into());
-        let mut b = Card::new(Rect::from_min_size(pos2(400.0, 0.0), Vec2::new(300.0, 200.0)), None);
+        let mut b = Card::new(None);
         b.project = Some("p2".into());
         w.projects.push(Project {
             id: "p1".into(),
             name: "API".into(),
             color: [1, 2, 3],
-            rect: Rect::from_min_size(pos2(-50.0, -50.0), Vec2::splat(900.0)),
+            tiles: Default::default(),
             cwd: Some("~/api".into()),
             templates: sample_templates(),
             messages: sample_messages(),
@@ -237,7 +322,7 @@ mod tests {
             id: "p2".into(),
             name: "Web".into(),
             color: [4, 5, 6],
-            rect: Rect::from_min_size(pos2(2000.0, 0.0), Vec2::splat(400.0)),
+            tiles: Default::default(),
             cwd: None,
             templates: Vec::new(),
             messages: Vec::new(),
@@ -246,14 +331,24 @@ mod tests {
             merge_strategy: None,
         });
         w.wires.push(Wire { from: "p1".into(), to: "p2".into() });
+        w.room = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 900.0)));
+        w.cell = egui::vec2(7.0, 14.0);
         w.add_card(a);
         w.add_card(b);
-        w.refit_projects();
+        let c = Card { project: Some("p1".into()), ..Card::new(None) };
+        let ic = c.id.clone();
+        w.add_card(c);
+        let (ia, root) = (w.cards[0].id.clone(), w.projects[0].tiles.root.clone());
+        assert!(matches!(&root, Some(Node::Split { .. })), "two tiles in API");
+        w.projects[0].tiles.set_ratio(&[], 0.7);
+        w.projects[0].tiles.set_text_size(&ic, 130);
+        w.projects[0].tiles.full_screen = Some(ia);
         w.tasks_open = true;
         w.drawer_height = Some(412.5);
         w.changes_list_width = Some(260.0);
         w.changes_wrap = true;
         w.diff_side_by_side = true;
+        w.settings = Settings { placement: Placement::Ask, keep: 0.7, larger_text_in_full_screen: true, close_drawer_in_full_screen: false, min_tile: MinTile::Large };
         w
     }
 
@@ -267,21 +362,20 @@ mod tests {
         let mut p = Persistence::new(&dir);
         p.load(&mut loaded);
         assert_eq!(p.last_error, None);
-        assert_eq!(loaded.camera, w.camera);
-        assert_eq!(loaded.projects, w.projects);
+        assert_eq!(loaded.projects, w.projects, "each project's tiles too: tree, ratios, text sizes, full screen");
         assert_eq!(loaded.projects[0].templates, sample_templates(), "command templates are kept as typed");
         assert_eq!(loaded.projects[0].messages, sample_messages(), "quick messages too, with their Enter flag");
         assert_eq!(loaded.projects[0].worktree_location.as_deref(), Some("../{repo}-{name}"), "and where its worktrees go");
         assert_eq!(loaded.wires, w.wires);
-        assert_eq!(loaded.cards.len(), 2);
+        assert_eq!(loaded.cards.len(), 3);
         let a = &loaded.cards[0];
         assert_eq!((a.id.as_str(), a.name.as_deref(), a.cwd.as_deref()), (w.cards[0].id.as_str(), Some("server"), Some("~/api")));
-        assert_eq!(a.rect, w.cards[0].rect);
         assert!(!a.attention, "runtime state is not saved");
         assert_eq!((a.project.as_deref(), loaded.cards[1].project.as_deref()), (Some("p1"), Some("p2")));
         assert!(loaded.tasks_open && !loaded.changes_open);
         assert_eq!((loaded.drawer_height, loaded.changes_list_width, loaded.changes_wrap), (Some(412.5), Some(260.0), true));
         assert!(loaded.diff_side_by_side);
+        assert_eq!(loaded.settings, w.settings, "the settings are kept");
         assert!(!dir.join("layout.json.tmp").exists());
         fs::remove_dir_all(dir).unwrap();
     }
@@ -350,7 +444,7 @@ mod tests {
         assert_eq!(p.last_error, None);
         assert_eq!(w.card("inside").unwrap().project.as_deref(), Some("p"));
         assert_eq!(w.card("outside").unwrap().project.as_deref(), Some(RECOVERED_PROJECT), "outside every frame: recovered");
-        assert!(w.projects[0].rect.width() < 1000.0, "the area fits its only member: {:?}", w.projects[0].rect);
+        assert_eq!(w.projects[0].tiles.cards(), ["inside"], "in its tiles");
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -377,6 +471,23 @@ mod tests {
         }
     }
 
+    /// Settings this version cannot read in full (a newer app's choice, a hand edit): what it can
+    /// read is kept, the rest takes its default, and the layout loads.
+    #[test]
+    fn settings_it_cannot_read_take_their_defaults_and_the_layout_loads() {
+        let dir = temp_dir("odd-settings");
+        fs::create_dir_all(&dir).unwrap();
+        let json = r#"{"version":2,"camera":{"center":{"x":0.0,"y":0.0},"zoom":1.0},"cards":[],"projects":[],"wires":[],
+            "settings":{"placement":"spiral","keep":0.66,"larger_text_in_full_screen":true,"close_drawer_in_full_screen":false,"min_tile":"small","later":1}}"#;
+        fs::write(dir.join("layout.json"), json).unwrap();
+        let mut w = World::default();
+        let mut p = Persistence::new(&dir);
+        p.load(&mut w);
+        assert_eq!(p.last_error, None);
+        assert_eq!(w.settings, Settings { placement: Placement::Split, keep: 0.65, larger_text_in_full_screen: true, close_drawer_in_full_screen: false, min_tile: MinTile::Medium });
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     /// A layout written before command templates: groups load without any, and a group without
     /// templates is saved as before (no new field).
     #[test]
@@ -398,9 +509,11 @@ mod tests {
         assert_eq!(w.projects[0].worktree_location, None, "worktrees go to the default location");
         assert_eq!((w.drawer_height, w.changes_list_width, w.changes_wrap), (None, None, false), "the drawer has its default sizes");
         assert!(!w.diff_side_by_side, "diffs stay in one column");
+        assert_eq!(w.settings, Settings::default(), "the settings have their defaults");
         p.save_now(&w);
         let saved = fs::read_to_string(dir.join("layout.json")).unwrap();
         assert!(!saved.contains("templates") && !saved.contains("messages") && !saved.contains("worktree_location"), "{saved}");
+        assert!(!saved.contains("settings"), "default settings are not written: {saved}");
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -500,6 +613,38 @@ mod tests {
         (dir, w)
     }
 
+    /// What the version before tiles (v0.1.12) requires: a camera, and a rectangle on every card and
+    /// project (it sets the file aside as corrupt without them, and every project with it).
+    fn previous_version_reads(saved: &serde_json::Value) {
+        #[derive(Deserialize)]
+        #[allow(dead_code)]
+        struct Camera {
+            center: egui::Pos2,
+            zoom: f32,
+        }
+        #[derive(Deserialize)]
+        #[allow(dead_code)]
+        struct Item {
+            id: String,
+            rect: Rect,
+        }
+        #[derive(Deserialize)]
+        #[allow(dead_code)]
+        struct Previous {
+            camera: Camera,
+            cards: Vec<Item>,
+            projects: Vec<Item>,
+        }
+        let previous: Previous = serde_json::from_value(saved.clone()).expect("the previous version reads it");
+        assert!(previous.cards.iter().chain(&previous.projects).all(|i| i.rect.is_positive()), "rectangles of some size");
+        // A card is drawn inside the frame of its project.
+        for (card, value) in previous.cards.iter().zip(saved["cards"].as_array().unwrap()) {
+            let project = value["project"].as_str().unwrap();
+            let frame = previous.projects.iter().find(|p| p.id == project).unwrap().rect;
+            assert!(frame.contains_rect(card.rect), "{} in {project}", card.id);
+        }
+    }
+
     #[test]
     fn a_layout_with_both_panels_open_keeps_changes() {
         let (dir, w) = saved_by_the_side_panels("both-panels", r#"{"changes_open":true,"tasks_open":true}"#);
@@ -507,7 +652,8 @@ mod tests {
         // Saved again: the fields the previous version reads are still there.
         Persistence::new(&dir).save_now(&w);
         let saved: serde_json::Value = serde_json::from_slice(&fs::read(dir.join("layout.json")).unwrap()).unwrap();
-        assert_eq!((saved["version"].as_u64(), &saved["changes_open"], &saved["tasks_open"]), (Some(2), &true.into(), &false.into()));
+        assert_eq!((saved["version"].as_u64(), &saved["changes_open"], &saved["tasks_open"]), (Some(3), &true.into(), &false.into()));
+        previous_version_reads(&saved);
         fs::remove_dir_all(dir).unwrap();
         for (fields, open) in [(r#"{"tasks_open":true}"#, (false, true)), (r#"{"changes_open":true,"tasks_open":false}"#, (true, false)), ("{}", (false, false))] {
             let (dir, w) = saved_by_the_side_panels("one-panel", fields);
@@ -521,10 +667,55 @@ mod tests {
         let (dir, w) = saved_by_the_side_panels("old-split", r#"{"changes_open":true,"tasks_open":true,"changes_split":0.625,"changes_wrap":true}"#);
         let before = sample_world();
         assert_eq!((w.drawer_height, w.changes_list_width, w.changes_wrap), (None, None, true));
-        assert_eq!((&w.projects, &w.wires, w.camera), (&before.projects, &before.wires, before.camera));
-        assert_eq!(w.cards.iter().map(|c| (c.name.clone(), c.rect, c.cwd.clone())).collect::<Vec<_>>(), before.cards.iter().map(|c| (c.name.clone(), c.rect, c.cwd.clone())).collect::<Vec<_>>());
+        // The cards' ids are new in each sample: the trees are compared by their shape.
+        let shape = |w: &World| w.projects.iter().map(|p| Project { tiles: Default::default(), ..p.clone() }).collect::<Vec<_>>();
+        assert_eq!((shape(&w), &w.wires), (shape(&before), &before.wires));
+        assert_eq!(w.projects.iter().map(|p| p.tiles.cards().len()).collect::<Vec<_>>(), [2, 1]);
+        assert_eq!(w.cards.iter().map(|c| (c.name.clone(), c.cwd.clone())).collect::<Vec<_>>(), before.cards.iter().map(|c| (c.name.clone(), c.cwd.clone())).collect::<Vec<_>>());
         Persistence::new(&dir).save_now(&w);
         assert!(!fs::read_to_string(dir.join("layout.json")).unwrap().contains("changes_split"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A layout from before tiles (version 2), as the app wrote it: API with one large terminal on the
+    /// left and two stacked on the right, Web with one terminal.
+    #[test]
+    fn a_layout_from_before_tiles_gets_its_tiles_from_the_cards_rectangles() {
+        let dir = temp_dir("before-tiles");
+        fs::create_dir_all(&dir).unwrap();
+        let rect = |x: f32, y: f32, w: f32, h: f32| format!(r#"{{"min":{{"x":{x},"y":{y}}},"max":{{"x":{},"y":{}}}}}"#, x + w, y + h);
+        let card = |id: &str, project: &str, r: String| format!(r#"{{"id":"{id}","name":null,"rect":{r},"cwd":"/home/me/{project}","project":"{project}"}}"#);
+        let project = |id: &str, r: String| format!(r#"{{"id":"{id}","name":"{id}","color":[94,129,244],"rect":{r},"cwd":"/home/me/{id}"}}"#);
+        let json = format!(
+            r#"{{"version":2,"camera":{{"center":{{"x":640.0,"y":360.0}},"zoom":0.8}},"cards":[{},{},{},{}],"projects":[{},{}],"wires":[{{"from":"api","to":"web"}}],
+            "space":"api","rail_collapsed":false,"queue_hidden":false,"changes_open":false,"tasks_open":false,"changes_wrap":false,"diff_side_by_side":false}}"#,
+            card("claude", "api", rect(0.0, 0.0, 1000.0, 820.0)),
+            card("tests", "api", rect(1024.0, 0.0, 700.0, 398.0)),
+            card("log", "api", rect(1024.0, 422.0, 700.0, 398.0)),
+            card("site", "web", rect(5000.0, 0.0, 900.0, 600.0)),
+            project("api", rect(-40.0, -40.0, 1804.0, 900.0)),
+            project("web", rect(4960.0, -40.0, 980.0, 680.0)),
+        );
+        fs::write(dir.join("layout.json"), json).unwrap();
+        let mut w = World::default();
+        let mut p = Persistence::new(&dir);
+        p.load(&mut w);
+        assert_eq!(p.last_error, None);
+        let Some(Node::Split { dir: Dir::Row, ratio, first, second }) = w.projects[0].tiles.root.clone() else { panic!("{:?}", w.projects[0].tiles) };
+        assert!((0.55..0.62).contains(&ratio), "the large one keeps its share: {ratio}");
+        assert_eq!(first.cards(), ["claude"]);
+        assert!(matches!(*second, Node::Split { dir: Dir::Column, .. }), "two stacked on the right: {second:?}");
+        assert_eq!(second.cards(), ["tests", "log"]);
+        assert_eq!(w.projects[1].tiles.root, Some(Node::leaf("site")));
+        assert_eq!(w.open_group().map(|p| p.id.as_str()), Some("api"));
+        // Saved again: the new version, with what the previous one needs, ignored on reading.
+        p.save_now(&w);
+        let saved = fs::read_to_string(dir.join("layout.json")).unwrap();
+        assert!(saved.contains("\"version\": 3"), "{saved}");
+        previous_version_reads(&serde_json::from_str(&saved).unwrap());
+        let mut again = World::default();
+        Persistence::new(&dir).load(&mut again);
+        assert_eq!(again.projects, w.projects, "and read back as it was");
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -548,7 +739,7 @@ mod tests {
     }
 
     #[test]
-    fn missing_file_is_an_empty_canvas() {
+    fn missing_file_is_an_empty_layout() {
         let mut w = World::default();
         let mut p = Persistence::new(&temp_dir("missing"));
         p.load(&mut w);

@@ -1,5 +1,5 @@
 //! Projects (groups): a card explicitly belongs to a group (`Card::project`), and the open group
-//! is the whole canvas. A group can be linked to a folder.
+//! is the only one shown, its terminals as tiles. A group can be linked to a folder.
 
 use egui::{Align2, CornerRadius, FontId, Id, Key, Painter, Rect, Sense, TextEdit, Ui, Vec2, pos2, vec2};
 
@@ -332,18 +332,6 @@ pub fn close_message(world: &World, id: &str) -> (String, String) {
     (title, body)
 }
 
-/// Where to place a card joining a group: right of its members, or in the center if it is empty.
-pub fn arrival_spot(world: &World, project: &str, card: &str) -> Option<Rect> {
-    let p = world.project(project)?;
-    let size = world.card(card)?.rect.size();
-    let members = world.members(project).filter(|c| c.id != card).map(|c| c.rect).reduce(|a, b| a.union(b));
-    let near = match members {
-        Some(r) => pos2(r.max.x + 40.0 + size.x / 2.0, r.min.y + size.y / 2.0),
-        None => p.rect.center(),
-    };
-    Some(world.free_spot(project, near, size))
-}
-
 /// Value suggested in the "Linked folder" box: the current folder, otherwise that of a terminal
 /// of the group (the focused one first) — the common case: "I'm already in the repo, link it".
 pub fn suggested_folder(world: &World, id: &str) -> String {
@@ -368,20 +356,20 @@ pub fn shortcuts(world: &World, id: &str) -> Vec<String> {
     out
 }
 
-/// Without any project: the way to create one, in the middle of the canvas.
+/// Without any project: the way to create one, in the middle of the room.
 fn no_project_ui(ui: &Ui, vp: Rect, events: &mut Vec<Event>) {
     let rect = Rect::from_center_size(vp.center(), vec2(260.0, 44.0));
     let resp = ui.interact(rect, Id::unique("create-project"), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t().create_project));
     let painter = ui.painter_at(vp);
     big_button(&painter, rect, t().create_project, resp.hovered());
-    painter.text(rect.center_bottom() + vec2(0.0, 16.0), Align2::CENTER_TOP, t().empty_canvas, FontId::proportional(14.0), theme::TEXT_DIM);
+    painter.text(rect.center_bottom() + vec2(0.0, 16.0), Align2::CENTER_TOP, t().no_project_hint, FontId::proportional(14.0), theme::TEXT_DIM);
     if resp.clicked() {
         events.push(Event::NewProject);
     }
 }
 
-/// The one obvious action of an empty canvas: a plus and its text, centered in `rect`.
+/// The one obvious action of an empty room: a plus and its text, centered in `rect`.
 fn big_button(painter: &Painter, rect: Rect, text: &str, hot: bool) {
     const ICON: f32 = 16.0;
     painter.rect_filled(rect, CornerRadius::same(theme::RADIUS), if hot { theme::FOCUS.lerp_to_gamma(theme::TEXT, 0.25) } else { theme::FOCUS });
@@ -391,15 +379,12 @@ fn big_button(painter: &Painter, rect: Rect, text: &str, hot: bool) {
     painter.galley(pos2(left + ICON + 8.0, rect.center().y - galley.size().y / 2.0), galley, theme::ON_ACCENT);
 }
 
-/// Moves a terminal to another group, next to its members.
+/// Moves a terminal to another group, into its tiles.
 fn assign(world: &mut World, card: &str, project: &str, out: &mut Vec<Event>) {
     let Some(c) = world.card(card).filter(|c| c.project.as_deref() != Some(project)) else { return };
     let was_visible = world.shows_card(c);
-    let (Some(spot), Some(name)) = (arrival_spot(world, project, card), world.project(project).map(|p| p.name.clone())) else { return };
-    let c = world.card_mut(card).expect("card exists");
-    c.project = Some(project.to_string());
-    c.rect = spot;
-    out.push(Event::SettleCard(card.to_string()));
+    let Some(name) = world.project(project).map(|p| p.name.clone()) else { return };
+    world.move_card(card, project);
     if was_visible {
         // The terminal leaves the open space: no more typing in it, and say where it went (click
         // on the toast: go there).
@@ -430,7 +415,7 @@ impl Projects {
         self.editing = Some(Editing { id: p.id.clone(), text: p.name.clone(), fresh: true });
     }
 
-    /// What an empty canvas `vp` offers, in its middle: a first group, or a terminal in the open one.
+    /// What an empty room `vp` offers, in its middle: a first group, or a terminal in the open one.
     pub fn ui(&mut self, ui: &mut Ui, world: &World, vp: Rect, events: &mut Vec<Event>) {
         let Some(p) = world.open_group() else {
             if world.projects.is_empty() {
@@ -443,7 +428,7 @@ impl Projects {
             let resp = widgets::named(ui.interact(rect, Id::unique(("empty-add", &p.id)), Sense::click()), t().open_a_terminal);
             big_button(&ui.painter_at(vp), rect, t().open_a_terminal, resp.hovered());
             if resp.clicked() {
-                events.push(Event::NewCard { at: None, project: Some(p.id.clone()), command: None, setup: None, cwd: None });
+                events.push(Event::NewCard { project: Some(p.id.clone()), command: None, setup: None, cwd: None });
             }
         }
     }
@@ -460,7 +445,7 @@ impl Projects {
     /// The group menu, of the open group (on its name) or of any one (in the rail).
     pub fn menu(&mut self, ui: &mut Ui, world: &World, p: &Project, events: &mut Vec<Event>) {
         if ui.button(t().new_terminal_here).clicked() {
-            events.push(Event::NewCard { at: Some(p.rect.center()), project: Some(p.id.clone()), command: None, setup: None, cwd: None });
+            events.push(Event::NewCard { project: Some(p.id.clone()), command: None, setup: None, cwd: None });
             ui.close();
         }
         // Its folder is in a git repository: a new worktree is offered.
@@ -653,9 +638,6 @@ impl Projects {
                     p.on_listing(listing);
                 }
             }
-            Event::SettleCard(id) => {
-                world.settle(id);
-            }
             Event::RequestCloseProject(id) => {
                 if world.project(id).is_some() {
                     self.confirm_close = Some(id.clone());
@@ -692,7 +674,7 @@ mod tests {
             id: "p".into(),
             name: "API".into(),
             color: [0; 3],
-            rect: Rect::from_min_size(egui::Pos2::ZERO, Vec2::splat(1000.0)),
+            tiles: Default::default(),
             cwd: None,
             templates: Vec::new(),
             messages: Vec::new(),
@@ -700,7 +682,7 @@ mod tests {
             task_settings: Default::default(),
             merge_strategy: None,
         });
-        let mut a = Card::new(Rect::from_min_size(pos2(100.0, 100.0), Vec2::splat(50.0)), None);
+        let mut a = Card::new(None);
         a.name = Some("server".into());
         a.project = Some("p".into());
         a.info = Some(protocol::SessionInfo {
@@ -721,7 +703,7 @@ mod tests {
             waiting_for: None,
             message_to: None,
         });
-        let (ia, outside) = (a.id.clone(), Card::new(Rect::from_min_size(pos2(5000.0, 0.0), Vec2::splat(50.0)), None));
+        let (ia, outside) = (a.id.clone(), Card::new(None));
         w.add_card(a);
         w.add_card(outside);
         assert_eq!(cards_in(&w, "p"), vec![ia]);
@@ -733,12 +715,12 @@ mod tests {
 
     fn two_groups() -> (World, CardId) {
         let mut w = World::default();
-        for (id, x) in [("api", 0.0), ("web", 5000.0)] {
+        for id in ["api", "web"] {
             w.projects.push(Project {
                 id: id.into(),
                 name: id.to_uppercase(),
                 color: [0; 3],
-                rect: Rect::from_min_size(pos2(x, 0.0), Vec2::splat(1000.0)),
+                tiles: Default::default(),
                 cwd: None,
                 templates: Vec::new(),
                 messages: Vec::new(),
@@ -747,34 +729,30 @@ mod tests {
                 merge_strategy: None,
             });
         }
-        let mut c = Card::new(Rect::from_min_size(pos2(100.0, 100.0), Vec2::new(300.0, 200.0)), None);
+        let mut c = Card::new(None);
         c.project = Some("api".into());
         let id = c.id.clone();
         w.add_card(c);
-        let mut other = Card::new(Rect::from_min_size(pos2(5100.0, 100.0), Vec2::new(300.0, 200.0)), None);
+        let mut other = Card::new(None);
         other.project = Some("web".into());
         w.add_card(other);
-        w.refit_projects();
         (w, id)
     }
 
     fn assign(w: &mut World, card: &str, project: &str) -> Vec<Event> {
         let mut out = vec![];
         Projects::default().handle(&Event::AssignCard { card: card.into(), project: project.into() }, w, &mut out);
-        w.refit_projects();
         out
     }
 
     #[test]
-    fn a_moved_terminal_lands_next_to_its_new_neighbors_and_says_so() {
+    fn a_moved_terminal_lands_in_the_tiles_of_its_new_group_and_says_so() {
         let (mut w, id) = two_groups();
         w.space = Some("api".into());
         let out = assign(&mut w, &id, "web");
-        assert!(matches!(out.as_slice(), [Event::SettleCard(s), Event::Notify(c, Notice::Moved(g))] if *s == id && *c == id && g == "WEB"), "{out:?}");
-        let rect = w.card(&id).unwrap().rect;
-        assert!(rect.min.x >= 5400.0, "placed right of WEB's members: {rect:?}");
-        assert!(w.projects[1].rect.contains_rect(rect));
-        assert_eq!(w.projects[0].rect.size(), crate::shell::world::EMPTY_PROJECT, "API, empty, keeps a minimum size");
+        assert!(matches!(out.as_slice(), [Event::Notify(c, Notice::Moved(g))] if *c == id && g == "WEB"), "{out:?}");
+        assert_eq!(w.projects[1].tiles.cards().last(), Some(&id), "a tile of WEB");
+        assert!(w.projects[0].tiles.is_empty(), "API, empty, has no tile left");
 
         assert!(assign(&mut w, &id, "web").is_empty(), "already there");
         assert!(assign(&mut w, &id, "gone").is_empty(), "unknown group: nothing changes");

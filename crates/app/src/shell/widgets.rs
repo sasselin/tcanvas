@@ -92,7 +92,7 @@ pub fn status_mark(p: &Painter, center: Pos2, size: f32, status: Option<TermStat
             p.circle_filled(center, size / 2.0, color);
         }
         None | Some(TermStatus::Idle) => {
-            // Two points, less when the mark is drawn small (a card zoomed out).
+            // Two points, less when the mark is drawn small.
             let width = if size < 8.0 { size * 2.0 / STATUS_MARK } else { (size * 2.0 / STATUS_MARK).max(2.0) };
             p.circle_stroke(center, (size - width) / 2.0, Stroke::new(width, color));
         }
@@ -352,13 +352,28 @@ pub fn menu_row(ui: &mut Ui, icon: Option<Icon>, text: &str) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), CONTROL_H), Sense::click());
     let resp = named(resp, text);
     row_background(ui, &resp, rect, false);
+    menu_row_content(ui, rect, icon, text, theme::TEXT);
+    resp
+}
+
+/// A row of a menu that can be disabled: dimmed then, and a click on it does nothing.
+pub fn menu_row_enabled(ui: &mut Ui, icon: Option<Icon>, text: &str, enabled: bool) -> Response {
+    if enabled {
+        return menu_row(ui, icon, text);
+    }
+    let (rect, resp) = ui.add_enabled_ui(false, |ui| ui.allocate_exact_size(vec2(ui.available_width(), CONTROL_H), Sense::hover())).inner;
+    let resp = named(resp, text);
+    menu_row_content(ui, rect, icon, text, theme::TEXT_DIM);
+    resp
+}
+
+fn menu_row_content(ui: &Ui, rect: Rect, icon: Option<Icon>, text: &str, color: Color32) {
     let (mut x, y) = (rect.min.x + MENU_PAD, rect.center().y);
     if let Some(icon) = icon {
-        icon_at(ui, x, y, MENU_ICON, icon, theme::TEXT);
+        icon_at(ui, x, y, MENU_ICON, icon, color);
         x += MENU_ICON + 7.0;
     }
-    text_at(ui, x, y, line(ui, text, FontId::proportional(14.0), theme::TEXT, rect.max.x - MENU_PAD - x));
-    resp
+    text_at(ui, x, y, line(ui, text, FontId::proportional(14.0), color, rect.max.x - MENU_PAD - x));
 }
 
 /// The dimmed title of a part of a menu, with that much room above and below it.

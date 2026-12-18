@@ -495,7 +495,7 @@ mod tests {
     use super::*;
     use crate::shell::i18n::{self, Lang};
     use crate::shell::world::{Card, CardWorktree, Project};
-    use egui::Rect;
+
     use protocol::MergedBranch;
 
     fn wt(path: &str, branch: &str) -> Worktree {
@@ -550,7 +550,7 @@ mod tests {
         let paths = |l: &WorktreeList, w: &World| removable(l, w).iter().map(|w| w.path.clone()).collect::<Vec<_>>();
         assert_eq!(paths(&l, &w), vec!["/home/me/shop-taxes", "/home/me/shop/.claude/worktrees/busy"]);
         // A card in the nested worktree.
-        let card = Card::new(Rect::ZERO, Some("/home/me/shop/.claude/worktrees/busy/src".into()));
+        let card = Card::new(Some("/home/me/shop/.claude/worktrees/busy/src".into()));
         w.card_worktrees.insert(card.id.clone(), CardWorktree { path: "/home/me/shop/.claude/worktrees/busy".into(), branch: Some("busy".into()), linked: Some("busy".into()) });
         assert_eq!(verdict(&l.worktrees[4], &l, &w), Some(KeepReason::HasTerminal));
         // A group whose folder is in a worktree.
@@ -558,7 +558,7 @@ mod tests {
             id: "q".into(),
             name: "taxes".into(),
             color: [0; 3],
-            rect: Rect::ZERO,
+            tiles: Default::default(),
             cwd: Some("/home/me/shop-taxes/web".into()),
             templates: Vec::new(),
             messages: Vec::new(),

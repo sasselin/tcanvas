@@ -1,4 +1,4 @@
-//! Draws a terminal's grid at any zoom level.
+//! Draws a terminal's grid, at any text size.
 
 use alacritty_terminal::term::Term;
 use alacritty_terminal::term::cell::Flags;

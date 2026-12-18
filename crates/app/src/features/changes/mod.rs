@@ -879,14 +879,13 @@ fn split_ui(ui: &Ui, area: Rect, x: f32, min_diff: f32) -> Option<Option<f32>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui::{Pos2, Rect, Vec2};
 
     fn project(id: &str, cwd: Option<&str>) -> Project {
         Project {
             id: id.into(),
             name: id.into(),
             color: [0; 3],
-            rect: Rect::from_min_size(Pos2::ZERO, Vec2::splat(100.0)),
+            tiles: Default::default(),
             cwd: cwd.map(Into::into),
             templates: Vec::new(),
             messages: Vec::new(),

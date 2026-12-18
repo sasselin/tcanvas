@@ -1,7 +1,7 @@
 # CLAUDE.md
 
 Guide for Claude sessions working on **tcanvas**, an open-source native Windows app (also built
-as a native Linux app) that shows WSL terminals as cards on an infinite canvas (egui/eframe +
+as a native Linux app) that shows WSL terminals as tiles sharing the window, project by project (egui/eframe +
 wgpu, `alacritty_terminal` for emulation). Every card is a tmux session inside WSL; a Linux companion binary,
 `tcanvas-agent`, watches those sessions and talks to the app over stdin/stdout.
 
@@ -67,11 +67,13 @@ Cargo workspace (`Cargo.toml`, edition 2024, resolver 3):
 
 ## App architecture: vertical slices
 
-- `crates/app/src/features/<name>/` - one folder per feature (canvas, terminal_card, wires,
-  projects, changes, filters, jump, notifications, persistence, agent_link, updates, shortcuts,
+- `crates/app/src/features/<name>/` - one folder per feature (`tiles` (the split tree of a project's
+  terminals, pure, `tree.rs`; where each tile goes; `view.rs`: the lines between tiles), terminal_card
+  (draws each terminal in its tile, its tabs and the drags between tiles), wires, projects, changes, filters, jump, notifications,
+  persistence, agent_link, updates, shortcuts, `settings` (the Settings window, `World::settings`),
   `spaces` (one open project; `rail.rs`: the rail that lists them all), `worktrees` (branch
   menu, create dialog, cleanup window, recipe trust), `tasks` (list, editor, task start), `queue`
-  ("Your turn", drawn in the rail; `reply.rs`: answering a coding agent from its row), `drawer` (the panel under the canvas, with the tabs Changes and
+  ("Your turn", drawn in the rail; `reply.rs`: answering a coding agent from its row), `drawer` (the panel under the tiles, with the tabs Changes and
   Tasks; `status_bar.rs`: the bar under it), ...). Review and merge live in `changes` (`review.rs`, `merge.rs`), next
   to what they share with the working changes: `diff.rs` (git's text to files and numbered lines, pure),
   `rows.rs` (those lines on screen), `list.rs` (files and commits); command
@@ -104,7 +106,11 @@ Cargo workspace (`Cargo.toml`, edition 2024, resolver 3):
   - `World`: `card_worktrees` and `git_groups` (by worktrees), `card_tasks` and `task_lists` (by
     tasks), `queue`, `replying_to` and `reply_typing` (by queue, read by jump, terminal_card and
     notifications), `review_unsupported` and
-    `reviewed_worktrees` (by changes, read by the branch menu).
+    `reviewed_worktrees` (by changes, read by the branch menu), `settings` (by settings, read by
+    `World`'s tile placement), `room` and `cell` (measured each frame by the shell and terminal_card).
+  - `GoToCard` (queue, jump, rail, notifications, tasks, worktrees, a new terminal: opens its project,
+    shows its tab, gives it the keyboard), `ShowCard` (the same without the keyboard: a reply, a
+    filter).
 
 ## Look
 
@@ -148,7 +154,7 @@ or common French words (its word list includes short words, so check comments an
 Every slice ships with automated tests; a feature is not finished without them.
 
 - **Unit tests**: inline `#[cfg(test)] mod tests` next to the pure logic (input mapping,
-  camera, layout, persistence, protocol round trips, agent parsing, ...).
+  tile tree, layout, persistence, protocol round trips, agent parsing, ...).
 - **Agent integration tests** (`crates/agent/tests/live_*.rs`: tmux, changes, agent hooks,
   send, worktrees, create, recipe, cleanup, review, merge, tasks, task CLI): a real tmux server
   on a throwaway socket via `TCANVAS_TMUX_SOCKET`, throwaway git repositories with
@@ -280,11 +286,57 @@ cargo build --release --target x86_64-pc-windows-gnu -p tcanvas   # Windows cros
 - Copy/paste: **Ctrl+Shift+C** (selection is already copied by tmux on mouse release; must
   not send ^C) and **Ctrl+Shift+V** / **right-click** to paste (`terminal_card/input.rs`
   `clip_action`, `terminal_card/clipboard.rs` via `arboard`).
-- **Alt+right-click** goes to tmux (its menu), and Alt+click to the terminal;
-  Shift+click belongs to the hand tool (pans the view), not the terminal.
+- **Alt+right-click** goes to tmux (its menu); Alt+click and Shift+click go to the terminal.
 - One project is always open; no view shows several. Wires link **groups**, not terminals, from
   inside the open one: in the header, the **+** after its linked projects adds a link, right-click
   on one removes it (two are shown, the others are in the menu of "+N"). A terminal always belongs to a group (`World::recover_cards`).
+- **Tiles, not a canvas**: the open project's terminals share all the room between the header, the
+  rail, the drawer and the status bar (`World::room`), as the leaves of one split tree per project
+  (`Project::tiles`, saved in `layout.json`; a leaf holds tabs). No camera, zoom, minimap or free
+  placement. Every project's tree holds exactly its cards, each once: `World::add_card`,
+  `remove_card` and `move_card` keep it so, and `World::recover_cards` (after every dispatch and on
+  load, skipped while the revision and the numbers of cards and projects stay the same) puts right
+  whatever got out of step: change the world through its methods or `touch` it. A new terminal is placed by `World::settings`
+  (`tiles::place`): Split splits the focused tile (else the last one) along its longer side, keeping
+  `keep` of it, or makes a tab when a tile would get smaller than the smallest tile (in columns and
+  rows of the terminal cell); Grid rebuilds an even grid, on add and on close. A terminal's grid
+  follows its tile (`grid_for`), so tmux resizes with it. The lines between tiles are dragged
+  (`Splitter::ratio_at`, no tile on either side below the smallest tile while there is room:
+  `Tiles::side_mins`) or double-clicked (even). The tiles are laid out once per frame
+  (`tiles::frame`), shared by the cards and the lines.
+  Going to a terminal (`GoToCard`) opens its project and brings its tab to the front; nothing flies.
+  Showing a terminal that hides the focused one (or the one the keyboard goes back to) leaves the
+  keyboard to no terminal (`World::show_in_tile`, `visible_in_tile`): nothing is typed out of sight.
+  While a reply is open, a terminal added in the background never splits the answered terminal's
+  tile while there is another, never covers it with a tab, and a tab it makes stays behind
+  (`Tiles::add_split_around`, `add_tab_with`).
+- `layout.json` (version 3) still writes a `camera` and a `rect` on every card and project, never read:
+  the version before tiles (v0.1.12) requires them and would set the file aside otherwise.
+- The smallest tile is real columns and rows (`settings::MinTile`: 40 × 10 by default, 60 × 15,
+  80 × 20; saved by size, older names read as the same size or the nearest): at 14 points of Hack
+  (8.4 × 16.3 points a cell), 40 × 10 lets a usual window (1440 × 900) split a second terminal 60/40
+  side by side and a third under the second; 80 × 20 needs a room about 1730 points wide for two side
+  by side. `tiles_scene` in `tests/ui.rs` opens a 1440 × 900 window; `add_card` there lays its
+  terminals out as a grid.
+- A tree read from `layout.json` is repaired before use (`Tiles::sanitize`, run by `ensure`): no
+  empty tile, no card twice, ratios and text sizes within bounds.
+- Rearranging (`terminal_card/arrange.rs`, pure parts in `tiles/drop.rs`, `tiles/ask.rs`): a title bar
+  or a tab dragged onto another tile docks at the closest edge or swaps in the middle
+  (`Event::ArrangeTiles`, applied by `tiles::handle`, `tiles/actions.rs`); Escape or a release
+  outside the other tiles cancels (that Escape is taken out of the input before egui or any field
+  sees it, `App::route_input`: an open reply stays open), and a double click on a title bar (full screen) is not a drag. With "Choose each time" (and "Choose
+  where…"), `NewCard`/`NewCardAt` keep the terminal pending until a zone is picked
+  (`Event::NewCardSpot`, which also closes an open reply). Only a terminal asked for by hand in the
+  open project asks (`TerminalCards::asks`): one with its own folder (a worktree's, a recipe's, a
+  merge's), in another project, or asked for while one already waits is placed by the setting
+  (Ask as Split), and a task's terminal never asks. A drag starts with the main button only, never
+  from the title bar's buttons or "+N", nor while zones are shown; a tab leaves its own tile only once out of the
+  title bar and 24 points away (`drop::drop_at`); the preview is the tile it gets (`drop::landing`).
+  A terminal placed as said ("Split right"/"down" of the title bar's menu, `Event::SplitCard`; the
+  arrow of Terminal; the zones) goes through `TerminalCards::create_card` and `World::add_card_at`,
+  which makes it a tab when the new half would be under the smallest tile (`tiles::fits_beside`). A tab added without going to it stays behind
+  the shown one (`Tiles::add_tab_with`). Tabs lay out left to right (`terminal_card/tabs.rs` `strip`:
+  words, then names, then "+N"), never over the close button.
 - **The "Keyboard shortcuts" window (`shortcuts/keymap.rs`, `sections()`) and the README tables
   list every shortcut and mouse gesture**: any change that adds, removes or alters one updates
   both in the same PR, including the wording of the rows around it.
@@ -293,10 +345,11 @@ cargo build --release --target x86_64-pc-windows-gnu -p tcanvas   # Windows cros
   Ctrl+Shift+1 to 9 must not move. Below 1000 points of window width it shows collapsed without
   touching the saved choice (`World::rail_collapsed`).
 - One header, 52 points high, holds all that is about the open project: name and menu, branch
-  button, folder, links, new terminal (`App::header_ui` sets the order, `projects/header.rs` `fit`
+  button, folder, links, Layout (`tiles/menu.rs`), new terminal (`App::header_ui` sets the order, `projects/header.rs` `fit`
   shares the room: what shrinks first, and what never goes, is decided and tested there). Nothing is
-  drawn over the canvas except cards, the minimap, toasts and the two centered buttons of an empty
-  one. The branch button is there for any folder in git, and its blue dot says another worktree has
+  drawn over the tiles except what rearranging shows (a dragged terminal's preview and the name
+  that follows the pointer, the zones of "Choose each time"), the grips of the lines between tiles,
+  and toasts; an empty project shows its two centered buttons. The branch button is there for any folder in git, and its blue dot says another worktree has
   something to review or to clean up.
 - The header's menus are popups whose ids hold the project's: they close when another one opens. Any
   open popup keeps the keyboard from the terminals (`App::typing_elsewhere`), and a global shortcut
@@ -330,7 +383,7 @@ cargo build --release --target x86_64-pc-windows-gnu -p tcanvas   # Windows cros
   nothing moves them: which ones show, their widths and what is on their right stay as they were.
   That is also why the filter's clear button is on their left.
 - One drawer, closed by default, one tab at a time (`drawer`). It always leaves 160 points to the
-  canvas; a room under 340 points is shared in half. Text typed in it is kept in its slice, whatever
+  tiles; a room under 340 points is shared in half. Text typed in it is kept in its slice, whatever
   the drawer does. What it draws goes in `Changes::body_ui` (list on the left, diff on the right, the
   news of a merge above the diff) and `Tasks::body_ui`.
 - A diff is parsed once, when the agent answers, and its rows are measured once per width: a frame
@@ -345,11 +398,26 @@ cargo build --release --target x86_64-pc-windows-gnu -p tcanvas   # Windows cros
   must be one an older app can show as it is, and one the app can do without.
 - A field outside any window calls `widgets::borrow_keyboard`: the terminal loses the keyboard while
   it is typed in, and Escape (or closing the drawer) gives it back, without reaching the terminal.
-- When the rail or the drawer takes or leaves room, a view still framed by the app (a space just
-  opened, "Fit") is framed again, at once; a view the user moved keeps the cards where they are on
-  screen, and so does any view when only the window is resized (`canvas`: `edge_moved`,
-  `Camera::follow_viewport`, `Canvas::viewport_changed`).
+- When the rail or the drawer takes or leaves room, or the window is resized, the tiles just fill
+  the room that is left: nothing to frame, nothing remembered about a view.
 - Global shortcuts are Ctrl+Shift+<key> (`GLOBAL` and `shortcut_of` in
   `features/shortcuts/keymap.rs`, which also feeds the shortcuts window: P, N, F, W, K, T (Tasks),
-  Q (shows or hides "Your turn"), J (its next row), 0-9); digits use the physical key so they work on AZERTY
-  layouts.
+  Q (shows or hides "Your turn"), J (its next row), Z (full screen), 1-9, arrows (the neighboring
+  tile; with Alt, swap with it)); digits use the physical key so they work on AZERTY
+  layouts. Z and the arrows stay with a text field that has the keyboard (redo, select words).
+- **Full screen** (`Tiles::full_screen`, per project, saved): one terminal over the whole room, the
+  tree untouched, its text size unchanged (the setting "Larger text in full screen" is off by default; `Tiles::full_screen_factor` is measured either way). Entering it closes the drawer while the setting "Close the bottom panel in full screen" is on, as it is by default (`Event::CloseDrawer`, handled by `drawer`), which can be opened again meanwhile without leaving full screen; leaving it never reopens the drawer. The tile's button, a double click on its title bar, Ctrl+Shift+Z or the header's
+  "Back to layout" toggle it (`Event::ToggleFullScreen`, `tiles/actions.rs`). Escape stays with the
+  terminal. Going to another terminal of the project on purpose (`GoToCard`, `ShowCard`:
+  `World::show_in_tile`) moves it there, Ctrl+Shift+arrows included (deliberate navigation to the
+  neighboring tile); statuses never do; closing the terminal leaves it. Ctrl+Shift+Alt+arrows (swap)
+  do nothing while a terminal is full screen; a layout preset and "Even all sizes" leave it, so that
+  the change is seen (`tiles::arrange`). A terminal made by hand (Terminal, Ctrl+Shift+N, a command,
+  the arrow's entries, the zones, "Split right"/"down", a project's "New terminal here") leaves full
+  screen first and gets the keyboard; one opening by itself (a worktree's, a recipe's, a merge's, a
+  task's: `NewCard` with a folder, `NewTaskCard`) never changes full screen nor takes the keyboard:
+  it takes its place in the layout behind (`TerminalCards::create_card`, `by_hand`). Its part
+  of the header (`tiles/header.rs`) gives way in `projects::header::fit`, its button never.
+- Text size per terminal (`Tiles::text_sizes`, 60..220 %): Ctrl+wheel over a terminal (nothing else
+  uses Ctrl+wheel) or its title bar's menu (`Event::TextSize`); its title bar shows it when not 100 %,
+  its room kept before the tabs are laid out (`size_chip`): names elide first.

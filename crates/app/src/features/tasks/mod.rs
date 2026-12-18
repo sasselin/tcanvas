@@ -402,7 +402,7 @@ impl Tasks {
     fn act(&mut self, world: &World, key: &str, action: Action, out: &mut Vec<Event>) {
         match action {
             Action::Start { task, ask } => self.begin(world, key, &task, ask),
-            Action::GoTo(card) => out.push(Event::FlyTo(card)),
+            Action::GoTo(card) => out.push(Event::GoToCard(card)),
             Action::Review(path) => out.push(Event::ReviewWorktree { project: key.to_string(), path }),
             Action::Open(task) => self.open_editor(key, &task),
             Action::Op(op, mut pending) => {
@@ -1351,7 +1351,7 @@ fn row_menu(ui: &mut Ui, task: &Task, tasks: &[Task], start_ctx: &StartCtx) -> O
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui::{Pos2, Rect, Vec2};
+
     use protocol::{Extra, TaskList};
 
     fn project(id: &str, cwd: Option<&str>) -> Project {
@@ -1359,7 +1359,7 @@ mod tests {
             id: id.into(),
             name: id.into(),
             color: [0; 3],
-            rect: Rect::from_min_size(Pos2::ZERO, Vec2::splat(100.0)),
+            tiles: Default::default(),
             cwd: cwd.map(Into::into),
             templates: Vec::new(),
             messages: Vec::new(),

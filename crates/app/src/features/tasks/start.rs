@@ -281,12 +281,12 @@ pub enum RowAction {
     Start,
     /// Started before, its card is closed: start it again where it was.
     Resume,
-    /// Its card is open: fly to it.
+    /// Its card is open: go to it.
     GoTo(crate::shell::world::CardId),
     None,
 }
 
-/// The card started for the task, when it is still on the canvas.
+/// The card started for the task, when it is still open.
 pub fn task_card<'a>(task: &Task, world: &'a World) -> Option<&'a Card> {
     task.session.as_deref().and_then(|s| world.card_by_session(s))
 }
@@ -796,7 +796,7 @@ mod tests {
     #[test]
     fn rows_offer_start_resume_or_go_to() {
         let mut world = World::default();
-        let card = Card::new(egui::Rect::ZERO, None);
+        let card = Card::new(None);
         let session = card.session();
         let id = card.id.clone();
         world.add_card(card);
