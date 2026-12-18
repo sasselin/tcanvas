@@ -9790,10 +9790,21 @@ fn the_layout_menu_applies_presets_evens_sizes_and_opens_the_settings() {
     let dir = temp_dir("b2a-layout");
     let mut h = harness(&dir);
     let (project, ids) = b2a_scene(&mut h, &["api"]);
-    // Under two terminals: disabled.
+    // Under two terminals: the menu opens, its presets and "Even all sizes" are disabled, the
+    // settings are still in reach.
     h.get_by_label("Disposition des terminaux").click();
     steps(&mut h, 3);
-    assert!(h.query_by_label("Colonnes").is_none(), "nothing to arrange");
+    assert!(h.query_by_label("Il faut au moins deux terminaux pour les disposer").is_some(), "the menu says why");
+    for entry in ["Colonnes", "Grille", "Égaliser toutes les tailles"] {
+        assert!(disabled(&h.get_by_label(entry)), "{entry}: nothing to arrange");
+    }
+    assert!(!disabled(&h.get_by_label("Réglages de disposition…")));
+    let alone = b2a_tiles(&h, &project);
+    h.get_by_label("Colonnes").click();
+    steps(&mut h, 3);
+    assert_eq!(b2a_tiles(&h, &project), alone, "a disabled row does nothing");
+    h.key_press(Key::Escape);
+    steps(&mut h, 2);
     let mut ids = ids;
     for name in ["web", "db"] {
         let id = new_terminal(&mut h);
@@ -10258,4 +10269,242 @@ fn full_screen_buttons_are_told_apart_for_terminals_of_the_same_name() {
     let mut h = harness(&dir);
     b2b_scene(&mut h, &["api", "api"]);
     assert!(h.query_by_label("Plein écran api (1)").is_some() && h.query_by_label("Plein écran api (2)").is_some());
+}
+
+// --- Final fixes of the tiles: full screen and new terminals, Escape, the Layout menu, tabs ------
+
+/// The arrow of Terminal, opened for the open project `api`.
+fn arrow_menu(h: &mut Harness<'_, App>) {
+    h.get_by_label("Commandes du projet api").click();
+    steps(h, 3);
+}
+
+#[test]
+fn a_terminal_made_by_hand_in_full_screen_goes_back_to_the_layout_to_show_it() {
+    let dir = temp_dir("fix-hand-full");
+    let mut h = harness(&dir);
+    let (project, ids) = b2b_scene(&mut h, &["api", "web"]);
+    let (a, b) = (ids[0].clone(), ids[1].clone());
+    h.state_mut().dispatch(vec![Event::ToggleFullScreen(a.clone())]);
+    steps(&mut h, 2);
+    // The arrow's "split right": next to the terminal that was full screen, both in sight.
+    arrow_menu(&mut h);
+    h.get_by_label("Diviser l'actif, à droite").click();
+    steps(&mut h, 3);
+    let c = h.state().world.focused.clone().expect("the new one has the keyboard");
+    assert!(c != a && c != b);
+    assert_eq!(b2b_tiles(&h, &project).full_screen, None, "out of full screen");
+    let (ra, rb, rc) = (screen_of(&h, &a), screen_of(&h, &b), screen_of(&h, &c));
+    assert!(rc.min.x > ra.max.x && rc.max.x < rb.min.x, "between the full screen one and its neighbor: {ra:?} {rc:?} {rb:?}");
+    // The header's Terminal (the placement setting), from full screen too.
+    h.state_mut().dispatch(vec![Event::ToggleFullScreen(c.clone())]);
+    steps(&mut h, 2);
+    let d = new_terminal(&mut h);
+    assert_eq!(b2b_tiles(&h, &project).full_screen, None);
+    assert!(h.state().world.card(&a).unwrap().screen.is_some() && h.state().world.card(&d).unwrap().screen.is_some(), "the layout, with the new one");
+    // Ctrl+Shift+N and a new tab in the active one as well.
+    h.state_mut().dispatch(vec![Event::ToggleFullScreen(d.clone())]);
+    steps(&mut h, 2);
+    arrow_menu(&mut h);
+    h.get_by_label("Nouvel onglet dans l'actif").click();
+    steps(&mut h, 3);
+    let e = h.state().world.focused.clone().unwrap();
+    assert_eq!(b2b_tiles(&h, &project).full_screen, None);
+    assert_eq!(b2b_tiles(&h, &project).layout(h.state().room()).leaf_of(&e).map(|l| l.tabs.clone()), Some(vec![d.clone(), e.clone()]), "a tab of the one that was full screen");
+}
+
+#[test]
+fn a_zone_picked_in_full_screen_shows_the_layout() {
+    use tcanvas::features::settings::Placement;
+    let dir = temp_dir("fix-ask-full");
+    let mut h = harness(&dir);
+    let (project, ids) = b2b_scene(&mut h, &["api", "web"]);
+    let a = ids[0].clone();
+    h.state_mut().world.settings.placement = Placement::Ask;
+    h.state_mut().dispatch(vec![Event::ToggleFullScreen(a.clone())]);
+    steps(&mut h, 2);
+    h.get_by_label("Terminal").click();
+    steps(&mut h, 3);
+    assert!(h.state().cards.asking_place());
+    assert_eq!(b2b_tiles(&h, &project).full_screen.as_deref(), Some(a.as_str()), "still full screen while the zones wait");
+    h.get_by_label("En dessous").click();
+    steps(&mut h, 3);
+    let c = h.state().world.focused.clone().expect("created, with the keyboard");
+    assert_eq!(b2b_tiles(&h, &project).full_screen, None, "back to the layout");
+    let (ra, rc) = (screen_of(&h, &a), screen_of(&h, &c));
+    assert!(rc.min.y > ra.max.y && close_enough(rc.min.x, ra.min.x), "under the one that was full screen: {ra:?} {rc:?}");
+    assert!(h.state().world.card(&ids[1]).unwrap().screen.is_some(), "the others in sight");
+}
+
+#[test]
+fn a_terminal_opening_by_itself_in_full_screen_keeps_full_screen_and_the_keyboard() {
+    let dir = temp_dir("fix-self-full");
+    let mut h = harness(&dir);
+    let (project, ids) = b2b_scene(&mut h, &["api", "web"]);
+    let a = ids[0].clone();
+    h.state_mut().dispatch(vec![Event::ToggleFullScreen(a.clone())]);
+    steps(&mut h, 2);
+    assert_eq!(h.state().world.focused.as_deref(), Some(a.as_str()));
+    let whole = h.state().room().shrink(8.0);
+    // A worktree's terminal, ready: placed in the layout, behind.
+    h.state_mut().dispatch(vec![Event::NewCard { project: Some(project.clone()), command: Some("claude".into()), setup: None, cwd: Some("/home/me/api-fix".into()) }]);
+    steps(&mut h, 3);
+    let tiles = b2b_tiles(&h, &project);
+    assert_eq!(tiles.cards().len(), 3, "in the tree");
+    assert_eq!(tiles.full_screen.as_deref(), Some(a.as_str()), "full screen untouched");
+    assert_eq!(h.state().world.focused.as_deref(), Some(a.as_str()), "the keyboard stays with it");
+    assert_eq!(screen_of(&h, &a), whole);
+    assert!(tiles.shows(&a), "still the one in view");
+    // Back to the layout: the new one is there, and the one that was full screen shows in its tile.
+    ctrl_shift(&h, Key::Z);
+    steps(&mut h, 3);
+    let new = b2b_tiles(&h, &project).cards().into_iter().find(|c| !ids.contains(c)).unwrap();
+    assert!(h.state().world.card(&new).unwrap().screen.is_some() && h.state().world.card(&a).unwrap().screen.is_some());
+}
+
+#[test]
+fn escape_cancels_the_zones_and_leaves_the_reply_open() {
+    use tcanvas::features::settings::Placement;
+    let dir = temp_dir("fix-escape-zones-reply");
+    let mut h = harness(&dir);
+    let (_, _, near) = reply_scene(&mut h);
+    h.state_mut().world.settings.placement = Placement::Ask;
+    open_reply(&mut h, "shop");
+    steps(&mut h, 40);
+    h.event(egui::Event::Text("draft".into()));
+    steps(&mut h, 2);
+    h.state_mut().dispatch(vec![Event::NewCardAt(tcanvas::features::tiles::Place::Ask)]);
+    steps(&mut h, 3);
+    assert!(h.state().cards.asking_place());
+    h.key_press(Key::Escape);
+    steps(&mut h, 3);
+    assert!(!h.state().cards.asking_place(), "the zones are gone");
+    assert_eq!(h.state().world.replying_to.as_deref(), Some(near.as_str()), "the reply is still open");
+    assert_eq!(draft(&h, &near).as_deref(), Some("draft"));
+}
+
+#[test]
+fn escape_cancels_a_tile_drag_and_leaves_the_reply_open() {
+    let dir = temp_dir("fix-escape-drag-reply");
+    let mut h = harness(&dir);
+    let (shell, _, near) = reply_scene(&mut h);
+    open_reply(&mut h, "shop");
+    steps(&mut h, 40);
+    let from = b2a_title(&h, &shell);
+    let to = screen_of(&h, &near).center();
+    h.drag_at(from);
+    h.step();
+    for k in 1..=6 {
+        h.hover_at(from + (to - from) * (k as f32 / 6.0));
+        h.step();
+    }
+    assert!(h.state().cards.dragging_tile().is_some(), "dragging");
+    let before = h.state().world.projects.iter().map(|p| p.tiles.clone()).collect::<Vec<_>>();
+    h.key_press(Key::Escape);
+    steps(&mut h, 2);
+    assert!(h.state().cards.dragging_tile().is_none(), "the drag is given up");
+    h.drop_at(to);
+    steps(&mut h, 2);
+    assert_eq!(h.state().world.projects.iter().map(|p| p.tiles.clone()).collect::<Vec<_>>(), before, "nothing moved");
+    assert_eq!(h.state().world.replying_to.as_deref(), Some(near.as_str()), "the reply is still open");
+}
+
+#[test]
+fn the_layout_menu_with_one_terminal_still_opens_the_settings() {
+    let dir = temp_dir("fix-layout-one");
+    let mut h = harness(&dir);
+    b2a_scene(&mut h, &["api"]);
+    assert!(!disabled(&h.get_by_label("Disposition des terminaux")), "the button works");
+    h.get_by_label("Disposition des terminaux").click();
+    steps(&mut h, 3);
+    assert!(disabled(&h.get_by_label("Égaliser toutes les tailles")));
+    h.get_by_label("Réglages de disposition…").click();
+    steps(&mut h, 3);
+    assert!(h.state().settings_open());
+}
+
+#[test]
+fn even_all_sizes_from_full_screen_goes_back_to_the_layout() {
+    let dir = temp_dir("fix-even-full");
+    let mut h = harness(&dir);
+    let (project, ids) = b2b_scene(&mut h, &["api", "web"]);
+    h.state_mut().dispatch(vec![Event::ToggleFullScreen(ids[0].clone())]);
+    steps(&mut h, 2);
+    h.get_by_label("Disposition des terminaux").click();
+    steps(&mut h, 3);
+    h.get_by_label("Égaliser toutes les tailles").click();
+    steps(&mut h, 3);
+    let tiles = b2b_tiles(&h, &project);
+    assert_eq!(tiles.full_screen, None, "the change is in sight");
+    assert!(matches!(tiles.root, Some(tcanvas::features::tiles::Node::Split { ratio, .. }) if ratio == 0.5));
+}
+
+#[test]
+fn a_right_click_on_a_hidden_tab_opens_its_terminal_menu() {
+    let dir = temp_dir("fix-tab-menu");
+    let mut h = harness(&dir);
+    let (project, ids) = b2b_scene(&mut h, &["api"]);
+    let a = ids[0].clone();
+    arrow_menu(&mut h);
+    h.get_by_label("Nouvel onglet dans l'actif").click();
+    steps(&mut h, 3);
+    let b = h.state().world.focused.clone().unwrap();
+    h.state_mut().dispatch(vec![Event::RenameCard(b.clone(), Some("web".into()))]);
+    steps(&mut h, 2);
+    let tab = widget_rect(&h, "Onglet api");
+    right_click_at(&mut h, tab.center());
+    h.get_by_label("Texte plus grand").click();
+    steps(&mut h, 3);
+    let tiles = b2b_tiles(&h, &project);
+    assert_eq!((tiles.text_size(&a), tiles.text_size(&b)), (110, 100), "the hidden tab's terminal");
+    assert!(tiles.shows(&b), "the shown tab stays in front");
+}
+
+#[test]
+fn a_right_click_on_more_tabs_opens_the_shown_terminal_menu() {
+    let dir = temp_dir("fix-more-menu");
+    let mut h = harness(&dir);
+    let (project, ids) = b2b_scene(&mut h, &["api"]);
+    h.set_size(Vec2::new(700.0, 800.0));
+    steps(&mut h, 2);
+    let mut shown = ids[0].clone();
+    for k in 0..10 {
+        arrow_menu(&mut h);
+        h.get_by_label("Nouvel onglet dans l'actif").click();
+        steps(&mut h, 3);
+        shown = h.state().world.focused.clone().unwrap();
+        h.state_mut().dispatch(vec![Event::RenameCard(shown.clone(), Some(format!("a-rather-long-terminal-name-{k}")))]);
+        steps(&mut h, 2);
+    }
+    let more = h.query_by_label_contains("autres onglets à côté de").expect("some tabs behind +N").rect();
+    right_click_at(&mut h, more.center());
+    h.get_by_label("Texte plus grand").click();
+    steps(&mut h, 3);
+    assert_eq!(b2b_tiles(&h, &project).text_size(&shown), 110, "the shown terminal's menu");
+}
+
+#[test]
+fn the_text_size_shows_however_long_the_tab_names_are() {
+    let dir = temp_dir("fix-size-chip");
+    let mut h = harness(&dir);
+    let (_, ids) = b2b_scene(&mut h, &["api"]);
+    h.set_size(Vec2::new(900.0, 800.0));
+    steps(&mut h, 2);
+    h.state_mut().dispatch(vec![Event::RenameCard(ids[0].clone(), Some("a-terminal-name-so-long-that-it-would-take-the-whole-title-bar-by-itself".into()))]);
+    let mut shown = ids[0].clone();
+    for k in 0..3 {
+        arrow_menu(&mut h);
+        h.get_by_label("Nouvel onglet dans l'actif").click();
+        steps(&mut h, 3);
+        shown = h.state().world.focused.clone().unwrap();
+        h.state_mut().dispatch(vec![Event::RenameCard(shown.clone(), Some(format!("another-very-long-terminal-name-for-tab-{k}")))]);
+        steps(&mut h, 2);
+    }
+    h.state_mut().dispatch(vec![Event::TextSize(shown.clone(), tcanvas::features::tiles::TextChange::Larger)]);
+    steps(&mut h, 3);
+    let chip = h.query_by_label("Taille du texte 110 %").expect("the size shows").rect();
+    let card = screen_of(&h, &shown);
+    assert!(card.contains_rect(chip) && chip.max.y <= card.min.y + tcanvas::features::terminal_card::TITLE_H, "in the title bar: {chip:?} {card:?}");
+    let full = widget_rect(&h, "Plein écran another-very-long-terminal-name-for-tab-2");
+    assert!(chip.max.x <= full.min.x, "left of the buttons");
 }

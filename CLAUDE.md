@@ -323,7 +323,8 @@ cargo build --release --target x86_64-pc-windows-gnu -p tcanvas   # Windows cros
 - Rearranging (`terminal_card/arrange.rs`, pure parts in `tiles/drop.rs`, `tiles/ask.rs`): a title bar
   or a tab dragged onto another tile docks at the closest edge or swaps in the middle
   (`Event::ArrangeTiles`, applied by `tiles::handle`, `tiles/actions.rs`); Escape or a release
-  outside the other tiles cancels, and a double click on a title bar (full screen) is not a drag. With "Choose each time" (and "Choose
+  outside the other tiles cancels (that Escape is taken out of the input before egui or any field
+  sees it, `App::route_input`: an open reply stays open), and a double click on a title bar (full screen) is not a drag. With "Choose each time" (and "Choose
   where…"), `NewCard`/`NewCardAt` keep the terminal pending until a zone is picked
   (`Event::NewCardSpot`, which also closes an open reply). Only a terminal asked for by hand in the
   open project asks (`TerminalCards::asks`): one with its own folder (a worktree's, a recipe's, a
@@ -346,7 +347,9 @@ cargo build --release --target x86_64-pc-windows-gnu -p tcanvas   # Windows cros
 - One header, 52 points high, holds all that is about the open project: name and menu, branch
   button, folder, links, Layout (`tiles/menu.rs`), new terminal (`App::header_ui` sets the order, `projects/header.rs` `fit`
   shares the room: what shrinks first, and what never goes, is decided and tested there). Nothing is
-  drawn over the tiles except toasts, and an empty project shows its two centered buttons. The branch button is there for any folder in git, and its blue dot says another worktree has
+  drawn over the tiles except what rearranging shows (a dragged terminal's preview and the name
+  that follows the pointer, the zones of "Choose each time"), the grips of the lines between tiles,
+  and toasts; an empty project shows its two centered buttons. The branch button is there for any folder in git, and its blue dot says another worktree has
   something to review or to clean up.
 - The header's menus are popups whose ids hold the project's: they close when another one opens. Any
   open popup keeps the keyboard from the terminals (`App::typing_elsewhere`), and a global shortcut
@@ -406,7 +409,15 @@ cargo build --release --target x86_64-pc-windows-gnu -p tcanvas   # Windows cros
   tree untouched; the tile's button, a double click on its title bar, Ctrl+Shift+Z or the header's
   "Back to layout" toggle it (`Event::ToggleFullScreen`, `tiles/actions.rs`). Escape stays with the
   terminal. Going to another terminal of the project on purpose (`GoToCard`, `ShowCard`:
-  `World::show_in_tile`) moves it there; statuses never do; closing the terminal leaves it. Its part
+  `World::show_in_tile`) moves it there, Ctrl+Shift+arrows included (deliberate navigation to the
+  neighboring tile); statuses never do; closing the terminal leaves it. Ctrl+Shift+Alt+arrows (swap)
+  do nothing while a terminal is full screen; a layout preset and "Even all sizes" leave it, so that
+  the change is seen (`tiles::arrange`). A terminal made by hand (Terminal, Ctrl+Shift+N, a command,
+  the arrow's entries, the zones, "Split right"/"down", a project's "New terminal here") leaves full
+  screen first and gets the keyboard; one opening by itself (a worktree's, a recipe's, a merge's, a
+  task's: `NewCard` with a folder, `NewTaskCard`) never changes full screen nor takes the keyboard:
+  it takes its place in the layout behind (`TerminalCards::create_card`, `by_hand`). Its part
   of the header (`tiles/header.rs`) gives way in `projects::header::fit`, its button never.
 - Text size per terminal (`Tiles::text_sizes`, 60..220 %): Ctrl+wheel over a terminal (nothing else
-  uses Ctrl+wheel) or its title bar's menu (`Event::TextSize`); its title bar shows it when not 100 %.
+  uses Ctrl+wheel) or its title bar's menu (`Event::TextSize`); its title bar shows it when not 100 %,
+  its room kept before the tabs are laid out (`size_chip`): names elide first.

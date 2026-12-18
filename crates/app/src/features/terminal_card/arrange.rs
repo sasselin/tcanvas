@@ -1,9 +1,10 @@
 //! Moving terminals between tiles, and choosing where a new one goes: a title bar (or a tab)
 //! dragged onto another tile shows where it would land and moves there when released (Escape, or a
 //! release outside every other tile, cancels); with "Choose each time", a new terminal waits while
-//! zones over the active tile offer its place (Escape or "Cancel": not created).
+//! zones over the active tile offer its place (Escape or "Cancel": not created). Escape is taken
+//! from the input before anything else sees it (`App::route_input`, then `cancel`).
 
-use egui::{Align2, CornerRadius, CursorIcon, FontId, Id, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, vec2};
+use egui::{Align2, CornerRadius, CursorIcon, FontId, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, vec2};
 
 use super::pty::Start;
 use crate::features::tiles::{self, Spot, ask, drop};
@@ -46,6 +47,11 @@ impl Arrange {
         self.drag.is_some() || self.pending.is_some()
     }
 
+    /// Escape: the drag ends where it started, the new terminal waiting for its place is not created.
+    pub fn cancel(&mut self) {
+        (self.drag, self.pending, self.preview) = (None, None, None);
+    }
+
     /// Draws what is going on over the tiles of the open project (after them).
     pub fn ui(&mut self, ui: &mut Ui, world: &World, events: &mut Vec<Event>) {
         self.drag_ui(ui, world, events);
@@ -56,9 +62,9 @@ impl Arrange {
         self.preview = None;
         let Some(drag) = self.drag.clone() else { return };
         let tiles = world.project(&drag.project).map(|p| p.tiles.clone());
-        let (escape, down, pointer) = ui.input(|i| (i.key_pressed(Key::Escape), i.pointer.primary_down(), i.pointer.latest_pos()));
+        let (down, pointer) = ui.input(|i| (i.pointer.primary_down(), i.pointer.latest_pos()));
         let gone = world.space.as_deref() != Some(drag.project.as_str()) || world.card(&drag.card).is_none();
-        let (Some(tiles), Some(p), false, false) = (tiles, pointer, escape, gone) else {
+        let (Some(tiles), Some(p), false) = (tiles, pointer, gone) else {
             self.drag = None;
             return;
         };
@@ -109,10 +115,6 @@ impl Arrange {
             events.push(Event::NewCardSpot(Some(Spot::Tab)));
             return;
         };
-        if ui.input(|i| i.key_pressed(Key::Escape)) {
-            events.push(Event::NewCardSpot(None));
-            return;
-        }
         // The tile is covered: a click or a drag there goes to the zones, not to the terminal.
         ui.interact(tile, Id::unique("ask-zones"), Sense::click_and_drag());
         let painter = ui.painter();

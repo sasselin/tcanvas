@@ -204,9 +204,9 @@ coding agent hooks), `tcanvas-agent hooks [bash|zsh]` (print the hooks without i
 
 | Gesture | Effect |
 |---|---|
-| **Terminal** at the right of the header · big button in the middle of an empty project | New terminal in the open project (in its linked folder): it splits the focused tile, or becomes a tab in it when that tile is too small (`Ctrl+Shift+N`; without any project, one is created for it) |
-| Arrow next to **Terminal** | For this terminal only: **Split the active one, right** · **down**, **New tab in the active one**, **Choose where…** (zones over the active tile: left, right, above, below, as a tab; `Esc` cancels); then **Terminal in a worktree…** (git folders), one of the project's commands, **Edit commands…** |
-| **Layout** in the header (two terminals or more) | Rearrange the project's terminals: **Main + stack**, **Columns**, **Rows**, **Grid**, **Main on top** (in their order, tabs taken apart), **Even all sizes**, **Layout settings…** |
+| **Terminal** at the right of the header · big button in the middle of an empty project | New terminal in the open project (in its linked folder): it splits the focused tile, or becomes a tab in it when that tile is too small (`Ctrl+Shift+N`; without any project, one is created for it). While a terminal is full screen, any terminal made by hand goes back to the layout first, so you see where it went |
+| Arrow next to **Terminal** | For this terminal only: **Split the active one, right** · **down**, **New tab in the active one**, **Choose where…** (zones over the active tile: click left, right, above, below or as a tab to put it there; **Cancel** or `Esc` gives it up); then **Terminal in a worktree…** (git folders), one of the project's commands, **Edit commands…** |
+| **Layout** in the header | Rearrange the project's terminals (two or more): **Main + stack**, **Columns**, **Rows**, **Grid**, **Main on top** (in their order, tabs taken apart), **Even all sizes**; these go back to the layout from full screen. **Layout settings…** is always there |
 | **Project** at the bottom of the rail | New empty project, opened and ready to be named |
 | Click a terminal | Give it the keyboard |
 | Drag the line between two terminals · **double-click** it | Resize them (the terminals follow, kept after a restart) · the same size for both |
@@ -214,8 +214,8 @@ coding agent hooks), `tcanvas-agent hooks [bash|zsh]` (print the hooks without i
 | Drag a title bar or a tab onto another terminal | Near an edge: put it on that side, half of that tile (a preview shows where) · in the middle: swap the two. `Esc`, or a release outside the other tiles, cancels |
 | Right-click the title bar → **Move to** | Send the terminal to another project |
 | Cross on the title bar | Close the terminal after confirmation: the shell and **all** its processes; its room goes back to its neighbor |
-| Right-click the title bar | **Split right**, **split down** (a new terminal beside this one), full screen, larger, smaller or normal text, then rename, move to, **send a message** (the project's quick messages), close |
-| Full screen button on the title bar (left of the cross) · **double-click** the title bar | **Full screen**: only that terminal, over all the room, its text larger to keep about as many columns (a setting); the header says so. The same again, or **Back to layout** in the header (`Ctrl+Shift+Z`), shows the tiles as they were. Going to another terminal of the project (Your turn, Go to, the rail) takes the full screen to it; Esc stays with the terminal |
+| Right-click the title bar or a tab (on **+N**: the shown terminal's) | **Split right**, **split down** (a new terminal beside this one), full screen, larger, smaller or normal text, then rename, move to, **send a message** (the project's quick messages), close |
+| Full screen button on the title bar (left of the cross) · **double-click** the title bar | **Full screen**: only that terminal, over all the room, its text larger to keep about as many columns (a setting); the header says so. The same again, or **Back to layout** in the header (`Ctrl+Shift+Z`), shows the tiles as they were. Going to another terminal of the project (Your turn, Go to, the rail, `Ctrl+Shift+arrows`) takes the full screen to it; swapping (`Ctrl+Shift+Alt+arrows`) does nothing meanwhile; a terminal that opens by itself (a worktree's, a task's) takes its place behind, never the full screen nor the keyboard; Esc stays with the terminal |
 | `Ctrl` + wheel over a terminal | Its text larger or smaller, by 10 % (60 to 220 %); the title bar shows its size when it is not 100 %, kept after a restart |
 | Right-click inside a terminal · Alt + right-click | Paste · tmux's own menu |
 | **Branch button** in the header (git folders) | Menu of the repository's worktrees: a worktree shows its changes, a terminal goes to it, **Review** reviews that branch; then **New worktree…** and **Clean up worktrees…**. A blue dot: another worktree has commits to review, or something can be cleaned up |
@@ -233,6 +233,7 @@ coding agent hooks), `tcanvas-agent hooks [bash|zsh]` (print the hooks without i
 | **Unified** · **Side by side** in the Changes panel | Show removed and added lines in one column · the old text on the left, the new one on the right (kept after a restart). Both sides scroll together |
 | **Wrap** in the Changes panel | Continue long diff lines on the next row instead of scrolling sideways |
 | Magnifier at the bottom | The text filter (`Ctrl+Shift+F`) |
+| Gear at the right end of the status bar | **Settings**: where a new terminal goes (split, grid, choose each time), the share the split one keeps, larger text in full screen, the smallest tile (also **Layout settings…** in the Layout menu) |
 | *n* **waiting**, *n* **idle**... at the bottom · Ctrl+click | Dim the terminals in other statuses · add it to the filter |
 | A project in the rail | **Open that project alone**, its tiles as they were; the other projects are hidden. Amber disc: something waits for you there, green disc: something runs, bell: a long command finished and you have not looked at it yet, pencil: files are being written there |
 | Drag a project in the rail · right-click | Move it (and its `Ctrl+Shift+1`…`9`) · the project's menu, and **sort** them all by name |
