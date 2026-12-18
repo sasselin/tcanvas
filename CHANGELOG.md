@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0](https://github.com/sasselin/tcanvas/compare/v0.1.12...v0.2.0) - 2026-12-18
+
+### Added
+
+- [**breaking**] Show the terminals as tiles instead of a canvas ([#97](https://github.com/sasselin/tcanvas/pull/97))
+
 ## [0.1.12](https://github.com/sasselin/tcanvas/compare/v0.1.11...v0.1.12) - 2026-12-17
 
 ### Added
