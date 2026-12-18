@@ -170,6 +170,9 @@ impl Scene {
     fn ready_agent(&mut self, out: &str) {
         // The app may still know the one before: not that one.
         let before = self.expecting();
+        // The user is not in that terminal: a turn that ends under their eyes is seen at once, and
+        // leaves no row to answer from.
+        self.h.state_mut().world.focused = None;
         let line = self.agent_line(out);
         self.run(&line);
         self.wait_file(out, "up\n");

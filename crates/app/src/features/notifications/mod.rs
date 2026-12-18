@@ -164,6 +164,11 @@ impl Notifications {
         let window_focused = world.window_focused;
         let watching = window_focused && (world.focused.as_ref() == Some(id) || world.reply_typing && world.replying_to.as_ref() == Some(id));
         let Some(card) = world.card_mut(id) else { return };
+        // A wait for a message already looked at (the same turn, back after a moment at work)
+        // calls nobody.
+        if *notice == Notice::WaitingInput && card.wait_seen() {
+            return;
+        }
         // A move, a copy, text not sent: shown even to a user watching the card (the text may
         // have been sent from elsewhere), with no alert border and no Windows toast.
         let info_only = matches!(notice, Notice::Moved(_) | Notice::Copied | Notice::NotSent(_) | Notice::NotSubmitted(_));
@@ -353,6 +358,20 @@ mod tests {
         n.acknowledge_watched(&mut w);
         assert!(!w.cards[0].attention);
         assert_eq!(n.pending(), 1, "only the copy confirmation is left");
+    }
+
+    #[test]
+    fn a_turn_over_already_looked_at_calls_nobody_until_the_next_one() {
+        let (mut w, id) = world_with_card();
+        let message = |turn: &str| SessionInfo { waiting_for: Some(protocol::WaitingFor::Message), agent_turn_mark: Some(turn.into()), ..info(TermStatus::WaitingInput, None, None) };
+        w.cards[0].set_info(message("t1"), false);
+        w.cards[0].see();
+        let mut n = Notifications::new(egui::Context::default(), false);
+        n.handle(&Event::Notify(id.clone(), Notice::WaitingInput), &mut w, &mut vec![]);
+        assert_eq!((w.cards[0].attention, n.pending()), (false, 0), "back after a moment at work, same turn");
+        w.cards[0].set_info(message("t2"), false);
+        n.handle(&Event::Notify(id, Notice::WaitingInput), &mut w, &mut vec![]);
+        assert_eq!((w.cards[0].attention, n.pending()), (true, 1), "a new turn is a new wait");
     }
 
     #[test]

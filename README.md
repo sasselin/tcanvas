@@ -474,7 +474,12 @@ project, and how long it has waited (for a terminal, since the app saw it wait).
 there; `Ctrl+Shift+J`, or **Next**, goes from one to the next. The tasks ready to start follow on
 one line, not counted, then the coding agents at work.
 
-A row leaves as soon as its reason does: a question once answered, a failure once looked at. A long
+A row leaves as soon as its reason does: a question once answered, a failure once looked at. A
+coding agent that ended its turn leaves once its terminal got the keyboard (a click in it, a row,
+`Ctrl+Shift+J`): having looked is the answer. It stays findable as **agent ready** (a gray ring) on
+its tile and in the rail, with no bell nor notification, until its next turn ends. A permission or
+a question it asks stays until answered. An agent whose turn is over while its background work runs
+(subagents, monitors) is shown as **in background**, at work, not waiting for you. A long
 command that finished is not listed, since nothing waits: a bell marks its project. A long list
 takes at most 40 % of the rail's height, then scrolls by itself. `Ctrl+Shift+Q` hides it (the count
 stays) or shows it again.
