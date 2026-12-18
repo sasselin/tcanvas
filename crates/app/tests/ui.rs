@@ -4604,6 +4604,8 @@ fn an_indirect_link_names_the_group_in_between() {
 /// Project `shop` in git, on a long branch, linked to four others (one through another).
 fn crowded_header(h: &mut Harness<'_, App>) -> (String, String) {
     let name = "a-rather-long-project-name-that-never-fits".to_string();
+    // Room for two linked projects next to the Layout button.
+    h.set_size(Vec2::new(1480.0, 900.0));
     let (main, _) = shop_group(h);
     h.state_mut().world.projects[0].name = name.clone();
     let mut links = Vec::new();
@@ -9424,4 +9426,315 @@ fn a_terminal_that_would_make_a_tile_too_small_becomes_a_tab_shown_in_the_header
     assert_eq!(h.state().world.focused.as_deref(), Some(a.as_str()), "a click on its tab shows it, with the keyboard");
     screen_of(&h, &a);
     assert!(h.query_by_label("Onglet api").is_none() && h.state().world.card(&b).unwrap().screen.is_none());
+}
+
+// --- Arranging the tiles: dragging title bars, tabs, choosing where, the Layout menu ------------
+
+/// A project open in a wide window, with a terminal per name, each renamed.
+fn b2a_scene(h: &mut Harness<'_, App>, names: &[&str]) -> (String, Vec<String>) {
+    let project = tiles_scene(h);
+    let ids = names
+        .iter()
+        .map(|name| {
+            let id = new_terminal(h);
+            h.state_mut().dispatch(vec![Event::RenameCard(id.clone(), Some(name.to_string()))]);
+            id
+        })
+        .collect();
+    steps(h, 2);
+    (project, ids)
+}
+
+fn b2a_tiles(h: &Harness<'_, App>, project: &str) -> tcanvas::features::tiles::Tiles {
+    h.state().world.project(project).expect("the project").tiles.clone()
+}
+
+/// A spot of the card's title bar with nothing else on it.
+fn b2a_title(h: &Harness<'_, App>, id: &str) -> Pos2 {
+    let r = screen_of(h, id);
+    pos2(r.min.x + 160.0, r.min.y + tcanvas::features::terminal_card::TITLE_H / 2.0)
+}
+
+#[test]
+fn a_title_bar_dragged_to_an_edge_docks_there_and_to_the_middle_swaps() {
+    use tcanvas::features::tiles::{Dir, Node};
+    let dir = temp_dir("b2a-drag");
+    let mut h = harness(&dir);
+    let (project, ids) = b2a_scene(&mut h, &["api", "web"]);
+    let (a, b) = (ids[0].clone(), ids[1].clone());
+    let ra = screen_of(&h, &a);
+    // Under the first one: a column, the dragged one below.
+    let from = b2a_title(&h, &b);
+    drag(&mut h, from, pos2(ra.center().x, ra.max.y - 30.0));
+    assert_eq!(b2a_tiles(&h, &project).root, Some(Node::split(Dir::Column, 0.5, Node::leaf(a.clone()), Node::leaf(b.clone()))));
+    let (ra, rb) = (screen_of(&h, &a), screen_of(&h, &b));
+    assert!(rb.min.y > ra.max.y && close_enough(ra.min.x, rb.min.x), "stacked: {ra:?} {rb:?}");
+    assert!(h.state().cards.dragging_tile().is_none());
+    // In the middle of the other one: they trade places.
+    let from = b2a_title(&h, &b);
+    drag(&mut h, from, ra.center());
+    assert_eq!(b2a_tiles(&h, &project).root, Some(Node::split(Dir::Column, 0.5, Node::leaf(b.clone()), Node::leaf(a.clone()))));
+    assert_eq!(screen_of(&h, &b), ra);
+    // On itself, or between the tiles: nothing.
+    let before = b2a_tiles(&h, &project);
+    let from = b2a_title(&h, &b);
+    let to = screen_of(&h, &b).center();
+    drag(&mut h, from, to);
+    let gap = pos2(ra.center().x, (screen_of(&h, &b).max.y + screen_of(&h, &a).min.y) / 2.0);
+    let from = b2a_title(&h, &b);
+    drag(&mut h, from, gap);
+    assert_eq!(b2a_tiles(&h, &project), before);
+    // A click on the title bar still gives the keyboard.
+    h.state_mut().dispatch(vec![Event::Unfocus]);
+    let at = b2a_title(&h, &a);
+    click_at(&mut h, at);
+    assert_eq!(h.state().world.focused.as_deref(), Some(a.as_str()));
+}
+
+#[test]
+fn escape_cancels_a_drag_without_reaching_the_terminal() {
+    let dir = temp_dir("b2a-drag-escape");
+    let mut h = harness(&dir);
+    let (project, ids) = b2a_scene(&mut h, &["api", "web"]);
+    let (a, b) = (ids[0].clone(), ids[1].clone());
+    h.state_mut().dispatch(vec![Event::FocusCard(a.clone())]);
+    steps(&mut h, 2);
+    let before = b2a_tiles(&h, &project);
+    let (from, to) = (b2a_title(&h, &b), screen_of(&h, &a).left_center() + Vec2::new(20.0, 0.0));
+    h.drag_at(from);
+    h.step();
+    for k in 1..=10 {
+        h.hover_at(from + (to - from) * (k as f32 / 10.0));
+        h.step();
+    }
+    assert_eq!(h.state().cards.dragging_tile(), Some(b.as_str()), "dragging");
+    h.key_press(Key::Escape);
+    steps(&mut h, 2);
+    assert!(h.state().cards.dragging_tile().is_none());
+    h.drop_at(to);
+    steps(&mut h, 2);
+    assert_eq!(b2a_tiles(&h, &project), before, "nothing moved");
+    assert!(h.state().cards.written(&a).is_empty(), "Escape never reached the terminal");
+}
+
+#[test]
+fn tabs_go_left_to_right_a_click_shows_one_and_the_cross_closes_the_shown_one() {
+    use tcanvas::features::tiles::{Place, Spot};
+    let dir = temp_dir("b2a-tabs");
+    let mut h = harness(&dir);
+    let (project, ids) = b2a_scene(&mut h, &["api"]);
+    let a = ids[0].clone();
+    let mut tabs = vec![a.clone()];
+    for name in ["web", "db"] {
+        h.state_mut().dispatch(vec![Event::NewCardAt(Place::At(Spot::Tab))]);
+        steps(&mut h, 2);
+        let id = h.state().world.focused.clone().expect("the new tab has the keyboard");
+        h.state_mut().dispatch(vec![Event::RenameCard(id.clone(), Some(name.into()))]);
+        tabs.push(id);
+    }
+    steps(&mut h, 2);
+    assert_eq!(b2a_tiles(&h, &project).layout(h.state().room()).leaves.len(), 1, "one tile, three tabs");
+    // The middle one shown: drawn between the two others, not over the first one.
+    h.get_by_label("Onglet web").click();
+    steps(&mut h, 3);
+    assert_eq!(h.state().world.focused.as_deref(), Some(tabs[1].as_str()), "a click on a tab shows it, with the keyboard");
+    let (first, last) = (widget_rect(&h, "Onglet api"), widget_rect(&h, "Onglet db"));
+    assert!(last.min.x - first.max.x > 40.0, "room for the shown one between them: {first:?} {last:?}");
+    let close = close_button(&h, &tabs[1]);
+    assert!(last.max.x < close.x - 14.0, "the tabs stop before the cross");
+    // A narrow tile: the tabs that do not fit go behind +N, the cross still closes the shown one.
+    for name in ["cache", "search", "mail", "worker-queue-consumer", "application-logs"] {
+        h.state_mut().dispatch(vec![Event::NewCardAt(Place::At(Spot::Tab))]);
+        steps(&mut h, 2);
+        let id = h.state().world.focused.clone().unwrap();
+        h.state_mut().dispatch(vec![Event::RenameCard(id.clone(), Some(name.into()))]);
+        tabs.push(id);
+    }
+    h.set_size(Vec2::new(480.0, 700.0));
+    steps(&mut h, 3);
+    let shown = h.state().world.focused.clone().unwrap();
+    let more = h.get_by_label_contains("autres onglets à côté de application-logs").rect();
+    assert!(more.max.x < close_button(&h, &shown).x - 14.0, "{more:?}");
+    let at = close_button(&h, &shown);
+    click_at(&mut h, at);
+    h.get_by_label("Fermer").click();
+    steps(&mut h, 3);
+    assert!(h.state().world.card(&shown).is_none(), "the shown tab closed");
+    assert_eq!(b2a_tiles(&h, &project).cards().len(), 7);
+    // A hidden tab is in the menu of +N.
+    h.get_by_label_contains("autres onglets à côté de").click();
+    steps(&mut h, 3);
+    h.get_by_label("Onglet web").click();
+    steps(&mut h, 3);
+    assert_eq!(h.state().world.focused.as_deref(), Some(tabs[1].as_str()));
+}
+
+#[test]
+fn a_tab_dragged_out_of_its_tile_moves_its_terminal() {
+    use tcanvas::features::tiles::{Place, Spot};
+    let dir = temp_dir("b2a-tab-drag");
+    let mut h = harness(&dir);
+    let (project, ids) = b2a_scene(&mut h, &["api"]);
+    h.state_mut().dispatch(vec![Event::NewCardAt(Place::At(Spot::Tab))]);
+    steps(&mut h, 2);
+    let b = h.state().world.focused.clone().unwrap();
+    h.state_mut().dispatch(vec![Event::RenameCard(b.clone(), Some("web".into())), Event::GoToCard(b.clone())]);
+    steps(&mut h, 2);
+    // The hidden one, dragged to the right edge of its own tile: out of it, on that side.
+    let tab = widget_rect(&h, "Onglet api").center();
+    let tile = screen_of(&h, &b);
+    drag(&mut h, tab, pos2(tile.max.x - 30.0, tile.center().y));
+    let layout = b2a_tiles(&h, &project).layout(h.state().room());
+    assert_eq!(layout.leaves.len(), 2, "two tiles now");
+    assert!(screen_of(&h, &ids[0]).min.x > screen_of(&h, &b).max.x, "the dragged one on the right");
+}
+
+#[test]
+fn choose_each_time_creates_the_terminal_only_once_a_zone_is_picked() {
+    use tcanvas::features::settings::Placement;
+    let dir = temp_dir("b2a-ask");
+    let mut h = harness(&dir);
+    let project = tiles_scene(&mut h);
+    h.state_mut().world.settings.placement = Placement::Ask;
+    // An empty project: no zones, the terminal fills the room.
+    let a = new_terminal(&mut h);
+    assert_eq!(screen_of(&h, &a), h.state().room().shrink(8.0));
+    // Then the zones over the active one.
+    h.get_by_label("Terminal").click();
+    steps(&mut h, 3);
+    assert_eq!(h.state().world.cards.len(), 1, "not created yet");
+    assert!(h.state().cards.asking_place());
+    for zone in ["À gauche", "À droite", "Au-dessus", "En dessous", "En onglet ici", "Annuler le nouveau terminal"] {
+        assert!(h.query_by_label(zone).is_some(), "{zone}");
+    }
+    h.get_by_label("À droite").click();
+    steps(&mut h, 3);
+    let b = h.state().world.focused.clone().expect("created, with the keyboard");
+    assert_ne!(a, b);
+    assert!(screen_of(&h, &b).min.x > screen_of(&h, &a).max.x, "on the right");
+    assert!(h.query_by_label("À droite").is_none(), "the zones are gone");
+    // Cancel, or Escape: nothing created, nothing typed.
+    h.get_by_label("Terminal").click();
+    steps(&mut h, 3);
+    h.get_by_label("Annuler le nouveau terminal").click();
+    steps(&mut h, 3);
+    h.state_mut().dispatch(vec![Event::NewCard { project: None, command: Some("htop".into()), setup: None, cwd: None }]);
+    steps(&mut h, 3);
+    assert!(h.state().cards.asking_place());
+    h.key_press(Key::Escape);
+    steps(&mut h, 3);
+    assert!(!h.state().cards.asking_place());
+    assert_eq!(b2a_tiles(&h, &project).cards(), [a.clone(), b.clone()]);
+    assert!(h.state().cards.written(&b).is_empty(), "Escape stayed with the zones");
+    // As a tab.
+    h.get_by_label("Terminal").click();
+    steps(&mut h, 3);
+    h.get_by_label("En onglet ici").click();
+    steps(&mut h, 3);
+    assert_eq!(b2a_tiles(&h, &project).layout(h.state().room()).leaves.len(), 2, "a tab of the active one");
+}
+
+#[test]
+fn the_arrow_of_terminal_places_one_terminal_as_said() {
+    use tcanvas::features::tiles::{Dir, Node};
+    let dir = temp_dir("b2a-arrow");
+    let mut h = harness(&dir);
+    h.set_size(Vec2::new(2200.0, 1400.0));
+    let (project, ids) = b2a_scene(&mut h, &["api"]);
+    let a = ids[0].clone();
+    let open = |h: &mut Harness<'_, App>| {
+        h.get_by_label("Commandes du projet api").click();
+        steps(h, 3);
+    };
+    open(&mut h);
+    assert!(h.query_by_label("Par défaut : diviser l'actif").is_some());
+    h.get_by_label("Diviser l'actif, en bas").click();
+    steps(&mut h, 3);
+    let b = h.state().world.focused.clone().unwrap();
+    assert!(matches!(b2a_tiles(&h, &project).root, Some(Node::Split { dir: Dir::Column, .. })), "below");
+    open(&mut h);
+    h.get_by_label("Diviser l'actif, à droite").click();
+    steps(&mut h, 3);
+    let c = h.state().world.focused.clone().unwrap();
+    assert!(screen_of(&h, &c).min.x > screen_of(&h, &b).max.x - 1.0 && close_enough(screen_of(&h, &c).min.y, screen_of(&h, &b).min.y), "right of the active one");
+    open(&mut h);
+    h.get_by_label("Nouvel onglet dans l'actif").click();
+    steps(&mut h, 3);
+    let d = h.state().world.focused.clone().unwrap();
+    assert_eq!(b2a_tiles(&h, &project).layout(h.state().room()).leaf_of(&d).map(|l| l.tabs.clone()), Some(vec![c.clone(), d.clone()]));
+    open(&mut h);
+    h.get_by_label("Choisir où…").click();
+    steps(&mut h, 3);
+    assert!(h.state().cards.asking_place() && h.query_by_label("En onglet ici").is_some(), "the zones, whatever the setting");
+    h.key_press(Key::Escape);
+    steps(&mut h, 2);
+    assert_eq!(b2a_tiles(&h, &project).cards().len(), 4);
+    let _ = a;
+}
+
+#[test]
+fn the_layout_menu_applies_presets_evens_sizes_and_opens_the_settings() {
+    use tcanvas::features::tiles::{Dir, Preset, grid, tree::chain};
+    let dir = temp_dir("b2a-layout");
+    let mut h = harness(&dir);
+    let (project, ids) = b2a_scene(&mut h, &["api"]);
+    // Under two terminals: disabled.
+    h.get_by_label("Disposition des terminaux").click();
+    steps(&mut h, 3);
+    assert!(h.query_by_label("Colonnes").is_none(), "nothing to arrange");
+    let mut ids = ids;
+    for name in ["web", "db"] {
+        let id = new_terminal(&mut h);
+        h.state_mut().dispatch(vec![Event::RenameCard(id.clone(), Some(name.into()))]);
+        ids.push(id);
+    }
+    steps(&mut h, 2);
+    let order = b2a_tiles(&h, &project).cards();
+    let pick = |h: &mut Harness<'_, App>, entry: &str| {
+        h.get_by_label("Disposition des terminaux").click();
+        steps(h, 3);
+        assert!(h.query_by_label("Disposer les 3 terminaux").is_some());
+        h.get_by_label(entry).click();
+        steps(h, 3);
+        assert!(h.query_by_label(entry).is_none(), "the menu closes");
+    };
+    pick(&mut h, "Colonnes");
+    assert_eq!(b2a_tiles(&h, &project).root, chain(&order, Dir::Row));
+    pick(&mut h, "Grille");
+    assert_eq!(b2a_tiles(&h, &project).root, grid(&order));
+    pick(&mut h, "Principal en haut");
+    assert_eq!(b2a_tiles(&h, &project).root, Preset::MainOnTop.build(&order));
+    pick(&mut h, "Rangées");
+    assert_eq!(b2a_tiles(&h, &project).root, Preset::Rows.build(&order));
+    pick(&mut h, "Principal + pile");
+    assert_eq!(b2a_tiles(&h, &project).root, Preset::MainStack.build(&order));
+    let mut even = Preset::MainStack.build(&order);
+    if let Some(tcanvas::features::tiles::Node::Split { ratio, .. }) = &mut even {
+        *ratio = 0.5;
+    }
+    h.state_mut().world.tiles_mut(&project).unwrap().set_ratio(&[], 0.7);
+    pick(&mut h, "Égaliser toutes les tailles");
+    assert_eq!(b2a_tiles(&h, &project).root, even, "the main one and the stack: half each");
+    pick(&mut h, "Réglages de disposition…");
+    assert!(h.state().settings_open());
+}
+
+#[test]
+fn the_layout_button_sits_before_terminal_and_names_itself_in_english() {
+    let dir = temp_dir("b2a-layout-en");
+    let mut h = harness_in(&dir, Lang::En);
+    b2a_scene(&mut h, &["api", "web"]);
+    let (layout, terminal) = (widget_rect(&h, "Layout of the terminals"), widget_rect(&h, "Terminal"));
+    assert!(layout.max.x <= terminal.min.x && header_rect(&h).contains_rect(layout), "{layout:?} {terminal:?}");
+    h.get_by_label("Layout of the terminals").click();
+    steps(&mut h, 3);
+    for entry in ["Arrange the 2 terminals", "Main + stack", "Columns", "Rows", "Grid", "Main on top", "Even all sizes", "Layout settings…"] {
+        assert!(h.query_by_label(entry).is_some(), "{entry}");
+    }
+    // A narrow window: it keeps its icon, still before the terminal button.
+    h.key_press(Key::Escape);
+    h.set_size(Vec2::new(760.0, 700.0));
+    steps(&mut h, 3);
+    let (layout, terminal) = (widget_rect(&h, "Layout of the terminals"), widget_rect(&h, "Terminal"));
+    assert!(layout.max.x <= terminal.min.x, "{layout:?}");
 }

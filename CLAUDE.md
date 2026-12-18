@@ -69,7 +69,7 @@ Cargo workspace (`Cargo.toml`, edition 2024, resolver 3):
 
 - `crates/app/src/features/<name>/` - one folder per feature (`tiles` (the split tree of a project's
   terminals, pure, `tree.rs`; where each tile goes; `view.rs`: the lines between tiles), terminal_card
-  (draws each terminal in its tile), wires, projects, changes, filters, jump, notifications,
+  (draws each terminal in its tile, its tabs and the drags between tiles), wires, projects, changes, filters, jump, notifications,
   persistence, agent_link, updates, shortcuts, `settings` (the Settings window, `World::settings`),
   `spaces` (one open project; `rail.rs`: the rail that lists them all), `worktrees` (branch
   menu, create dialog, cleanup window, recipe trust), `tasks` (list, editor, task start), `queue`
@@ -309,7 +309,7 @@ cargo build --release --target x86_64-pc-windows-gnu -p tcanvas   # Windows cros
   keyboard to no terminal (`World::show_in_tile`, `visible_in_tile`): nothing is typed out of sight.
   While a reply is open, a terminal added in the background never splits the answered terminal's
   tile while there is another, never covers it with a tab, and a tab it makes stays behind
-  (`Tiles::add_split_around`).
+  (`Tiles::add_split_around`, `add_tab_with`).
 - `layout.json` (version 3) still writes a `camera` and a `rect` on every card and project, never read:
   the version before tiles (v0.1.12) requires them and would set the file aside otherwise.
 - The smallest tile is real columns and rows (`settings::MinTile`: 40 × 10 by default, 60 × 15,
@@ -320,6 +320,14 @@ cargo build --release --target x86_64-pc-windows-gnu -p tcanvas   # Windows cros
   terminals out as a grid.
 - A tree read from `layout.json` is repaired before use (`Tiles::sanitize`, run by `ensure`): no
   empty tile, no card twice, ratios and text sizes within bounds.
+- Rearranging (`terminal_card/arrange.rs`, pure parts in `tiles/drop.rs`, `tiles/ask.rs`): a title bar
+  or a tab dragged onto another tile docks at the closest edge or swaps in the middle
+  (`Event::ArrangeTiles`, applied by `tiles::handle`); Escape or a release outside the other tiles
+  cancels, and a double click on a title bar is left free. With "Choose each time" (and "Choose
+  where…"), `NewCard`/`NewCardAt` keep the terminal pending until a zone is picked
+  (`Event::NewCardSpot`); a task's terminal never asks. A tab added without going to it stays behind
+  the shown one (`Tiles::add_tab_with`). Tabs lay out left to right (`terminal_card/tabs.rs` `strip`:
+  words, then names, then "+N"), never over the close button.
 - **The "Keyboard shortcuts" window (`shortcuts/keymap.rs`, `sections()`) and the README tables
   list every shortcut and mouse gesture**: any change that adds, removes or alters one updates
   both in the same PR, including the wording of the rows around it.
@@ -328,7 +336,7 @@ cargo build --release --target x86_64-pc-windows-gnu -p tcanvas   # Windows cros
   Ctrl+Shift+1 to 9 must not move. Below 1000 points of window width it shows collapsed without
   touching the saved choice (`World::rail_collapsed`).
 - One header, 52 points high, holds all that is about the open project: name and menu, branch
-  button, folder, links, new terminal (`App::header_ui` sets the order, `projects/header.rs` `fit`
+  button, folder, links, Layout (`tiles/menu.rs`), new terminal (`App::header_ui` sets the order, `projects/header.rs` `fit`
   shares the room: what shrinks first, and what never goes, is decided and tested there). Nothing is
   drawn over the tiles except toasts, and an empty project shows its two centered buttons. The branch button is there for any folder in git, and its blue dot says another worktree has
   something to review or to clean up.

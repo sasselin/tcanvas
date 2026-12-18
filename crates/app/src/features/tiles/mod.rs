@@ -3,6 +3,9 @@
 //! free of UI, and where each tile goes on screen; the tiles are drawn by the terminal cards, the
 //! lines between them by `view`.
 
+pub mod ask;
+pub mod drop;
+pub mod menu;
 pub mod tree;
 pub mod view;
 
@@ -38,6 +41,83 @@ pub fn place(tiles: &mut Tiles, id: &str, target: Option<&str>, room: Rect, rule
         Placement::Split | Placement::Ask => {
             tiles.add_split_around(id, target, inner(room), rule, busy);
         }
+    }
+}
+
+/// Where the user said a new terminal goes, next to a terminal (the active one).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Spot {
+    Beside(Side),
+    Tab,
+}
+
+/// How a new terminal is placed: by the placement setting, where the user said, or where the user
+/// will say (the zones over the active tile).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Place {
+    #[default]
+    Setting,
+    At(Spot),
+    Ask,
+}
+
+/// Puts a new terminal at `spot` of the tile of `target` (else the last one): beside it, which
+/// keeps `keep` of its room, or as a tab; `show`: in front, else behind the tab the tile shows
+/// (added in the background, `Tiles::add_tab_with`).
+pub fn put(tiles: &mut Tiles, id: &str, target: Option<&str>, spot: Spot, keep: f32, show: bool) {
+    let target = target.unwrap_or_default();
+    match spot {
+        Spot::Beside(side) => tiles.add_beside(id, target, side, keep),
+        Spot::Tab => tiles.add_tab_with(id, target, show),
+    }
+}
+
+/// The terminal shown in each tile.
+pub fn shown(tiles: &Tiles) -> Vec<CardId> {
+    tiles.layout(Rect::from_min_size(egui::Pos2::ZERO, Vec2::splat(1000.0))).leaves.into_iter().map(|l| l.active).collect()
+}
+
+/// A change of a project's tiles asked for by the user (`Event::ArrangeTiles`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Arrange {
+    Preset(Preset),
+    EvenAll,
+    /// `moving` goes to `side` of the tile of `target` (a title bar dropped near an edge).
+    Dock {
+        moving: CardId,
+        target: CardId,
+        side: Side,
+    },
+    /// The two terminals trade places (a title bar dropped in the middle of another tile).
+    Swap(CardId, CardId),
+}
+
+/// Applies a change of the tiles. A layout preset leaves full screen: the user wants to see it.
+pub fn arrange(tiles: &mut Tiles, how: &Arrange) -> bool {
+    let before = tiles.clone();
+    match how {
+        Arrange::Preset(preset) => {
+            tiles.leave_full_screen();
+            tiles.apply_preset(*preset);
+        }
+        Arrange::EvenAll => tiles.even_all(),
+        Arrange::Dock { moving, target, side } => {
+            tiles.dock(moving, target, *side);
+        }
+        Arrange::Swap(a, b) => {
+            tiles.swap(a, b);
+        }
+    }
+    *tiles != before
+}
+
+/// What the tiles do with the events: the user's changes of a project's layout.
+pub fn handle(ev: &crate::shell::event::Event, world: &mut crate::shell::world::World) {
+    if let crate::shell::event::Event::ArrangeTiles(project, how) = ev
+        && let Some(tiles) = world.tiles_mut(project)
+        && arrange(tiles, how)
+    {
+        world.touch();
     }
 }
 
@@ -121,6 +201,39 @@ mod tests {
         t.add_tab("c", "b");
         assert_eq!(screens(&t, room())[1].tabs, ["b", "c"], "a tab shows with its tile's others");
         assert_eq!(screens(&t, room())[1].card, "c");
+    }
+
+    #[test]
+    fn a_spot_said_by_the_user_and_the_changes_of_the_layout_menu() {
+        let ids = |t: &Tiles| t.cards();
+        let mut t = Tiles::default();
+        put(&mut t, "a", None, Spot::Tab, 0.6, true);
+        assert_eq!(t.root, Some(Node::leaf("a")), "alone: the whole room");
+        put(&mut t, "b", Some("a"), Spot::Beside(Side::Left), 0.5, true);
+        assert_eq!(t.root, Some(Node::split(Dir::Row, 0.5, Node::leaf("b"), Node::leaf("a"))));
+        put(&mut t, "c", Some("gone"), Spot::Tab, 0.6, true);
+        assert_eq!(t.layout(room()).leaf_of("c").map(|l| l.tabs.clone()), Some(vec!["a".to_string(), "c".to_string()]), "an unknown target: the last tile");
+        assert!(arrange(&mut t, &Arrange::Swap("b".into(), "c".into())));
+        assert_eq!(ids(&t), ["c", "a", "b"]);
+        assert!(arrange(&mut t, &Arrange::Dock { moving: "b".into(), target: "c".into(), side: Side::Bottom }));
+        assert_eq!(t.root, Some(Node::split(Dir::Row, 0.5, Node::split(Dir::Column, 0.5, Node::leaf("c"), Node::leaf("b")), Node::leaf("a"))));
+        t.full_screen = Some("a".into());
+        assert!(arrange(&mut t, &Arrange::Preset(Preset::Columns)));
+        assert_eq!((t.root.clone(), t.full_screen.clone()), (crate::features::tiles::tree::chain(&["c".into(), "b".into(), "a".into()], Dir::Row), None));
+        assert!(!arrange(&mut t, &Arrange::EvenAll), "already even");
+        assert!(!arrange(&mut t, &Arrange::Swap("a".into(), "a".into())));
+    }
+
+    #[test]
+    fn a_tab_added_in_the_background_stays_behind_the_shown_one() {
+        let mut t = Tiles::default();
+        put(&mut t, "a", None, Spot::Tab, 0.6, true);
+        put(&mut t, "b", Some("a"), Spot::Beside(Side::Right), 0.6, true);
+        put(&mut t, "c", Some("a"), Spot::Tab, 0.6, true);
+        assert_eq!(shown(&t), ["c", "b"], "a tab goes to the front");
+        put(&mut t, "d", Some("c"), Spot::Tab, 0.6, false);
+        assert_eq!(shown(&t), ["c", "b"], "unless nobody went to it");
+        assert_eq!(t.cards(), ["a", "c", "d", "b"]);
     }
 
     #[test]

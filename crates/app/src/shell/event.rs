@@ -368,4 +368,11 @@ pub enum Event {
     OpenSettings,
     /// The app's settings changed (by settings).
     SetSettings(crate::features::settings::Settings),
+    // --- Arranging the tiles ---
+    /// A plain terminal in the open project, placed as asked (the arrow of "+ Terminal").
+    NewCardAt(crate::features::tiles::Place),
+    /// Where the new terminal waiting for it goes (`Place::Ask`); `None`: it is not created.
+    NewCardSpot(Option<crate::features::tiles::Spot>),
+    /// A change of a project's tiles (the Layout menu, a title bar dropped on another tile).
+    ArrangeTiles(ProjectId, crate::features::tiles::Arrange),
 }

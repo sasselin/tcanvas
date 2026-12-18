@@ -188,6 +188,8 @@ pub fn sections() -> Vec<Section> {
             rows: vec![
                 row(vec![Combo::plain(Input::RightClick)], tx.key_card_menu),
                 row(vec![Combo::plain(Input::Click)], tx.key_show_tab),
+                row(vec![Combo::plain(Input::Drag)], tx.key_drag_tile),
+                row(vec![Combo::plain(Input::Key(Key::Escape))], tx.key_drag_cancel),
                 row(vec![Combo::plain(Input::Drag)], tx.key_split_resize),
                 row(vec![Combo::plain(Input::DoubleClick)], tx.key_split_even),
             ],
@@ -244,6 +246,8 @@ mod tests {
         let rows: Vec<(String, &str)> = sections().iter().flat_map(|s| s.rows.iter()).map(|r| (r.combos.iter().map(|c| c.format()).collect::<Vec<_>>().join(" / "), r.action)).collect();
         for (combo, action) in [
             ("click", "Tab in a title bar: show that terminal"),
+            ("drag", "Title bar or tab, dragged onto another terminal: put it at that edge, or swap them in the middle"),
+            ("Escape", "While dragging a terminal, or choosing where a new one goes: cancel"),
             ("drag", "Line between two terminals: resize them"),
             ("double-click", "Line between two terminals: same size"),
             ("click", "Branch button, at the top: the worktrees (changes, review, terminals, new one, clean up)"),

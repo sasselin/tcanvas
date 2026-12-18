@@ -28,10 +28,17 @@ pub enum Icon {
     Up,
     Fold,
     Gear,
+    /// The tiles of a project (the header's Layout button), then one per layout preset.
+    Layout,
+    MainStack,
+    Columns,
+    Rows,
+    Grid,
+    MainOnTop,
 }
 
 impl Icon {
-    pub const ALL: [Icon; 22] = [
+    pub const ALL: [Icon; 28] = [
         Icon::Plus,
         Icon::Search,
         Icon::Changes,
@@ -54,6 +61,12 @@ impl Icon {
         Icon::Up,
         Icon::Fold,
         Icon::Gear,
+        Icon::Layout,
+        Icon::MainStack,
+        Icon::Columns,
+        Icon::Rows,
+        Icon::Grid,
+        Icon::MainOnTop,
     ];
 }
 
@@ -197,6 +210,36 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
         Icon::Up => {
             pen.line(&[(8.0, 13.0), (8.0, 3.2)]);
             pen.line(&[(4.0, 7.0), (8.0, 3.0), (12.0, 7.0)]);
+        }
+        Icon::Layout => {
+            pen.rect(1.5, 3.0, 13.0, 10.0);
+            pen.line(&[(6.5, 3.0), (6.5, 13.0)]);
+            pen.line(&[(6.5, 8.0), (14.5, 8.0)]);
+        }
+        Icon::MainStack => {
+            pen.rect(1.5, 3.0, 13.0, 10.0);
+            pen.line(&[(9.3, 3.0), (9.3, 13.0)]);
+            pen.line(&[(9.3, 8.0), (14.5, 8.0)]);
+        }
+        Icon::Columns => {
+            pen.rect(1.5, 3.0, 13.0, 10.0);
+            pen.line(&[(5.8, 3.0), (5.8, 13.0)]);
+            pen.line(&[(10.2, 3.0), (10.2, 13.0)]);
+        }
+        Icon::Rows => {
+            pen.rect(1.5, 3.0, 13.0, 10.0);
+            pen.line(&[(1.5, 6.3), (14.5, 6.3)]);
+            pen.line(&[(1.5, 9.7), (14.5, 9.7)]);
+        }
+        Icon::Grid => {
+            pen.rect(1.5, 3.0, 13.0, 10.0);
+            pen.line(&[(8.0, 3.0), (8.0, 13.0)]);
+            pen.line(&[(1.5, 8.0), (14.5, 8.0)]);
+        }
+        Icon::MainOnTop => {
+            pen.rect(1.5, 3.0, 13.0, 10.0);
+            pen.line(&[(1.5, 9.2), (14.5, 9.2)]);
+            pen.line(&[(8.0, 9.2), (8.0, 13.0)]);
         }
         Icon::Gear => {
             pen.circle(8.0, 8.0, 4.3);
