@@ -9331,6 +9331,139 @@ fn the_gear_stays_in_reach_in_a_narrow_window() {
     assert!(h.state().settings_open());
 }
 
+/// The language changes while the window shows Layout: the section stays, its title and the
+/// sidebar follow at once, and General then shows the new choice.
+#[test]
+fn the_language_can_change_while_the_settings_show_another_section() {
+    use tcanvas::features::settings::{Language, Section, Settings};
+    if i18n::forced().is_some() {
+        return; // TCANVAS_LANG wins over the setting.
+    }
+    let dir = temp_dir("settings-language-layout");
+    let mut h = harness(&dir);
+    steps(&mut h, 2);
+    h.state_mut().dispatch(vec![Event::OpenSettings(Section::Layout)]);
+    steps(&mut h, 3);
+    assert_eq!(h.get_all_by_label("Disposition").count(), 2, "opens on Layout: its row, and its title");
+    let close = widget_rect(&h, "Fermer les réglages");
+    let english = Settings { language: Language::En, ..settings_of(&h) };
+    h.state_mut().dispatch(vec![Event::SetSettings(english)]);
+    steps(&mut h, 3);
+    assert_eq!(i18n::lang(), Lang::En);
+    assert_eq!(h.get_all_by_label("Layout").count(), 2, "still on Layout, in English");
+    h.get_by_label("Where a new terminal goes");
+    assert!(h.query_by_label("Disposition").is_none() && h.query_by_label("Général").is_none());
+    assert_eq!(widget_rect(&h, "Close the settings"), close, "the window does not move");
+    h.get_by_label("General").click();
+    steps(&mut h, 3);
+    assert_eq!(h.get_all_by_label("General").count(), 2);
+    combo(&h, "English");
+    assert_eq!(widget_rect(&h, "Close the settings"), close, "nor from one section to the other");
+    h.get_by_label("Layout").click();
+    steps(&mut h, 3);
+    assert_eq!(widget_rect(&h, "Close the settings"), close);
+}
+
+/// French saved, an English system: the app starts in French, before anything is drawn.
+#[test]
+fn a_saved_french_wins_over_an_english_system() {
+    use tcanvas::features::settings::Language;
+    if i18n::forced().is_some() {
+        return; // TCANVAS_LANG wins over the setting.
+    }
+    let dir = temp_dir("settings-language-saved-fr");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("layout.json"), r#"{"version":3,"cards":[],"projects":[],"wires":[],"settings":{"language":"fr"}}"#).unwrap();
+    let mut h = harness_in(&dir, Lang::En);
+    steps(&mut h, 2);
+    assert_eq!((settings_of(&h).language, i18n::lang()), (Language::Fr, Lang::Fr));
+    assert!(h.query_by_label("Settings").is_none());
+    h.get_by_label("Réglages").click();
+    steps(&mut h, 3);
+    combo(&h, "Français");
+}
+
+/// A layout saved before the setting existed: the system's language (here, the one the test set)
+/// and the other settings as they were; saved again, it says "system".
+#[test]
+fn a_layout_saved_before_the_language_setting_keeps_the_systems_language() {
+    use tcanvas::features::settings::{Language, Placement};
+    let dir = temp_dir("settings-language-older");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("layout.json"), r#"{"version":3,"cards":[],"projects":[],"wires":[],"settings":{"placement":"grid","keep":0.7}}"#).unwrap();
+    let mut h = harness(&dir);
+    steps(&mut h, 2);
+    assert_eq!((settings_of(&h).language, settings_of(&h).placement), (Language::System, Placement::Grid));
+    assert_eq!(i18n::lang(), Lang::Fr, "nothing chosen: the language stays");
+    assert!(h.query_by_label("disposition non chargée").is_none() && h.query_by_label("layout not loaded").is_none());
+    h.get_by_label("Réglages").click();
+    steps(&mut h, 3);
+    let system = i18n::texts(i18n::system()).language_name;
+    combo(&h, &format!("Langue du système ({system})"));
+    h.state_mut().save_now();
+    let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("layout.json")).unwrap()).unwrap();
+    assert_eq!(saved["settings"]["language"], "system");
+    assert_eq!(saved["settings"]["placement"], "grid");
+}
+
+/// A saved language in a layout that cannot be read: the interface shows that language while
+/// loading (`what_loading_says_is_in_the_chosen_language`), so the settings must say it too, or the
+/// list shows another choice than the screen, and the next save forgets it.
+#[test]
+fn a_language_read_from_an_unreadable_layout_is_also_the_one_in_the_settings() {
+    use tcanvas::features::settings::Language;
+    if i18n::forced().is_some() {
+        return; // TCANVAS_LANG wins over the setting.
+    }
+    let dir = temp_dir("settings-language-corrupt");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("layout.json"), r#"{"settings":{"language":"en"},"cards":"not a list"}"#).unwrap();
+    let mut h = harness(&dir);
+    steps(&mut h, 3);
+    assert_eq!(i18n::lang(), Lang::En);
+    assert_eq!(settings_of(&h).language, Language::En, "the screen is in English: so is the setting");
+    h.get_by_label("Settings").click();
+    steps(&mut h, 3);
+    combo(&h, "English");
+    h.state_mut().save_now();
+    let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("layout.json")).unwrap()).unwrap();
+    assert_eq!(saved["settings"]["language"], "en", "kept for the next start");
+}
+
+/// 700 x 600, the smallest window the app is tested in: each section of the window, in each
+/// language, fits on screen, and the close button closes it.
+#[test]
+fn the_settings_window_fits_a_small_window_in_both_languages() {
+    use tcanvas::features::settings::Section;
+    let fr = ["Général", "Disposition", "Fermer les réglages", "Langue de l'interface", "Où va un nouveau terminal", "Plus petite tuile avant qu'un nouveau terminal devienne un onglet"];
+    let en = ["General", "Layout", "Close the settings", "Language of the interface", "Where a new terminal goes", "Smallest tile before a new terminal becomes a tab"];
+    for (lang, labels) in [(Lang::Fr, fr), (Lang::En, en)] {
+        let dir = temp_dir(&format!("settings-small-{lang:?}"));
+        let mut h = harness_in(&dir, lang);
+        h.set_size(Vec2::new(700.0, 600.0));
+        steps(&mut h, 3);
+        let screen = h.ctx.content_rect();
+        for (section, shown) in [(Section::General, &labels[..4]), (Section::Layout, &[labels[0], labels[1], labels[2], labels[4], labels[5]][..])] {
+            h.state_mut().dispatch(vec![Event::OpenSettings(section)]);
+            steps(&mut h, 4);
+            for label in shown {
+                for node in h.get_all_by_label(label) {
+                    assert!(screen.contains_rect(node.rect()), "{lang:?} {section:?}: {label} at {:?} out of {screen:?}", node.rect());
+                }
+            }
+            // The last line of the section is on screen too.
+            if section == Section::Layout {
+                let min_tile = if lang == Lang::Fr { "40 colonnes × 10 lignes" } else { "40 columns × 10 rows" };
+                let rect = combo(&h, min_tile).rect();
+                assert!(screen.contains_rect(rect), "{lang:?}: the smallest tile's list at {rect:?}");
+            }
+            h.get_by_label(labels[2]).click();
+            steps(&mut h, 3);
+            assert!(!h.state().settings_open(), "{lang:?} {section:?}: closed by its button");
+        }
+    }
+}
+
 // --- Tiles ----------------------------------------------------------------------------------
 
 /// A project with no terminal yet, open, in a usual window (1440 x 900): room for two terminals

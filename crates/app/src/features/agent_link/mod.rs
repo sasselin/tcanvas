@@ -338,4 +338,29 @@ mod tests {
         link.handle(&failed, &mut World::default(), &mut vec![]);
         assert!(enabled(&mut link) && link.notices()[0].hint.contains("read-only"));
     }
+
+    /// The reader thread sees only the language it started with: the stop is sent without its text
+    /// and said in the UI thread's language, even when the two differ.
+    #[test]
+    fn the_stop_without_stderr_is_said_in_the_ui_threads_language() {
+        for (ui, worker) in [(Lang::Fr, Lang::En), (Lang::En, Lang::Fr)] {
+            i18n::set(ui);
+            let mut link = AgentLink::new(egui::Context::default(), AgentMode::Disabled);
+            let tx = link.tx.clone();
+            thread::spawn(move || {
+                i18n::set(worker);
+                let _ = tx.send(Msg::Closed(None));
+            })
+            .join()
+            .unwrap();
+            let mut events = Vec::new();
+            link.poll(&mut events);
+            assert_eq!(link.state, LinkState::Failed(i18n::texts(ui).agent_stopped.to_string()), "{ui:?}");
+            assert!(events.iter().any(|e| matches!(e, Event::AgentLost)));
+            // What the agent said last is kept as it is.
+            link.tx.send(Msg::Closed(Some("tmux: no server".into()))).unwrap();
+            link.poll(&mut events);
+            assert_eq!(link.state, LinkState::Failed("tmux: no server".into()));
+        }
+    }
 }
