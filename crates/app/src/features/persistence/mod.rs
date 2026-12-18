@@ -71,11 +71,14 @@ pub struct Persistence {
     pub last_error: Option<String>,
     /// That error is about saving, not about what was saved before.
     save_failed: bool,
+    /// An unreadable layout is still where it was (it could not be set aside): nothing is saved over
+    /// it, so that it can still be repaired by hand.
+    keep_file: bool,
 }
 
 impl Persistence {
     pub fn new(dir: &Path) -> Self {
-        Self { path: dir.join("layout.json"), saved_revision: 0, dirty_since: None, last_error: None, save_failed: false }
+        Self { path: dir.join("layout.json"), saved_revision: 0, dirty_since: None, last_error: None, save_failed: false, keep_file: false }
     }
 
     pub fn path(&self) -> &Path {
@@ -146,13 +149,25 @@ impl Persistence {
             Err(e) => {
                 // The settings it holds are kept, as `saved_language` read them before the load: the
                 // list must show the language on screen, and the next save keep it.
-                if let Some(settings) = serde_json::from_str::<serde_json::Value>(&text).ok().as_ref().and_then(|v| v.get("settings")) {
-                    world.settings = Settings::from_value(settings);
+                let settings = serde_json::from_str::<serde_json::Value>(&text).ok().and_then(|v| v.get("settings").map(Settings::from_value));
+                if let Some(settings) = settings {
+                    world.settings = settings;
                 }
                 let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-                let backup = self.path.with_extension(format!("json.corrupt-{stamp}"));
-                let _ = fs::rename(&self.path, &backup);
-                self.last_error = Some((t().layout_corrupt)(&e.to_string(), &backup.display().to_string()));
+                let backup = backup_path(&self.path, stamp, |p| p.exists());
+                self.last_error = Some(match fs::rename(&self.path, &backup) {
+                    Ok(()) => {
+                        // Saved soon, not only on a clean exit: a crash or a forced stop must not lose them.
+                        if settings.is_some() {
+                            world.touch();
+                        }
+                        (t().layout_corrupt)(&e.to_string(), &backup.display().to_string())
+                    }
+                    Err(why) => {
+                        self.keep_file = true;
+                        (t().layout_corrupt_kept)(&e.to_string(), &why.to_string())
+                    }
+                });
             }
         }
     }
@@ -170,6 +185,12 @@ impl Persistence {
     }
 
     pub fn save_now(&mut self, world: &World) {
+        if self.keep_file {
+            // Changes wait for the next start: the unreadable file stays as the user left it.
+            self.saved_revision = world.revision;
+            self.dirty_since = None;
+            return;
+        }
         let file = LayoutFile {
             version: FORMAT_VERSION,
             cards: world.cards.clone(),
@@ -207,6 +228,16 @@ impl Persistence {
     pub fn wants_repaint(&self) -> bool {
         self.dirty_since.is_some()
     }
+}
+
+/// Where an unreadable layout is set aside: `layout.json.corrupt-<stamp>`, then `-2`, `-3`… if that
+/// name is taken (two unreadable files within a second), so that no earlier copy is replaced.
+fn backup_path(path: &Path, stamp: u64, taken: impl Fn(&Path) -> bool) -> PathBuf {
+    let first = path.with_extension(format!("json.corrupt-{stamp}"));
+    if !taken(&first) {
+        return first;
+    }
+    (2u32..).map(|n| path.with_extension(format!("json.corrupt-{stamp}-{n}"))).find(|p| !taken(p)).expect("a free name")
 }
 
 /// Adds what the version before tiles (v0.1.12) requires to read the file, so that going back to it
@@ -487,6 +518,72 @@ mod tests {
 
     /// Settings this version cannot read in full (a newer app's choice, a hand edit): what it can
     /// read is kept, the rest takes its default, and the layout loads.
+    /// The settings of an unreadable layout are written again soon after the start, not only when the
+    /// window closes: an app stopped by force keeps them.
+    #[test]
+    fn settings_read_from_an_unreadable_layout_are_saved_again_soon() {
+        let dir = temp_dir("corrupt-settings-saved");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("layout.json"), r#"{"settings":{"language":"en","placement":"grid"},"cards":"not a list"}"#).unwrap();
+        let mut w = World::default();
+        let mut p = Persistence::new(&dir);
+        p.load(&mut w);
+        assert!(!dir.join("layout.json").exists(), "set aside");
+        p.tick(&w);
+        std::thread::sleep(SAVE_DELAY + Duration::from_millis(50));
+        p.tick(&w);
+        let saved: serde_json::Value = serde_json::from_str(&fs::read_to_string(dir.join("layout.json")).expect("saved again")).unwrap();
+        assert_eq!((saved["settings"]["language"].as_str(), saved["settings"]["placement"].as_str()), (Some("en"), Some("grid")));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_unreadable_layout_is_set_aside_under_a_name_not_taken() {
+        let path = Path::new("/c/layout.json");
+        assert_eq!(backup_path(path, 7, |_| false), Path::new("/c/layout.json.corrupt-7"));
+        let taken = [Path::new("/c/layout.json.corrupt-7").to_path_buf(), Path::new("/c/layout.json.corrupt-7-2").to_path_buf()];
+        assert_eq!(backup_path(path, 7, |p| taken.iter().any(|t| t == p)), Path::new("/c/layout.json.corrupt-7-3"));
+        // Two unreadable files within a second: both copies are kept.
+        let dir = temp_dir("corrupt-twice");
+        fs::create_dir_all(&dir).unwrap();
+        for text in ["first {", "second {"] {
+            fs::write(dir.join("layout.json"), text).unwrap();
+            Persistence::new(&dir).load(&mut World::default());
+        }
+        let mut kept: Vec<String> = fs::read_dir(&dir).unwrap().map(|e| fs::read_to_string(e.unwrap().path()).unwrap()).collect();
+        kept.sort();
+        assert_eq!(kept, ["first {", "second {"], "{:?}", fs::read_dir(&dir).unwrap().collect::<Vec<_>>());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The folder refuses the rename (a file locked on Windows, a read-only folder): the unreadable
+    /// file stays where it is, says so, and nothing is saved over it.
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_layout_that_cannot_be_set_aside_is_never_saved_over() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir("corrupt-kept");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("layout.json"), "not json {").unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+        let mut w = World::default();
+        let mut p = Persistence::new(&dir);
+        p.load(&mut w);
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        if fs::read_dir(&dir).unwrap().count() > 1 {
+            fs::remove_dir_all(dir).unwrap();
+            return; // Root ignores the folder's rights: nothing to check.
+        }
+        crate::shell::i18n::set(crate::shell::i18n::Lang::En);
+        assert!(p.last_error.as_deref().is_some_and(|e| e.contains("could not be set aside")), "{:?}", p.last_error);
+        assert_eq!(p.notice().map(|n| n.text), Some("layout not loaded".to_string()));
+        w.touch();
+        p.save_now(&w);
+        p.tick(&w);
+        assert_eq!(fs::read_to_string(dir.join("layout.json")).unwrap(), "not json {", "left as it was");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn the_saved_language_is_read_before_the_layout_even_from_an_odd_file() {
         use crate::shell::i18n::Lang;

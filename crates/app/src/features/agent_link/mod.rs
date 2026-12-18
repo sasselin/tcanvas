@@ -339,8 +339,8 @@ mod tests {
         assert!(enabled(&mut link) && link.notices()[0].hint.contains("read-only"));
     }
 
-    /// The reader thread sees only the language it started with: the stop is sent without its text
-    /// and said in the UI thread's language, even when the two differ.
+    /// The stop is sent without its text (`Msg::Closed(None)`) and said in the language of the thread
+    /// that polls, the UI's; a line the agent wrote last is kept as it is.
     #[test]
     fn the_stop_without_stderr_is_said_in_the_ui_threads_language() {
         for (ui, worker) in [(Lang::Fr, Lang::En), (Lang::En, Lang::Fr)] {

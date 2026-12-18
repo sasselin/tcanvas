@@ -9276,6 +9276,7 @@ fn what_loading_says_is_in_the_chosen_language() {
     let shown = |text: &str| h.query_all_by(|n| n.value().is_some_and(|v| v.contains(text)) || n.label().is_some_and(|l| l.contains(text))).next().is_some();
     assert!(shown("unreadable layout"), "the error, in English");
     assert!(!shown("layout illisible"));
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -9362,11 +9363,13 @@ fn the_language_can_change_while_the_settings_show_another_section() {
     h.get_by_label("Layout").click();
     steps(&mut h, 3);
     assert_eq!(widget_rect(&h, "Close the settings"), close);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// French saved, an English system: the app starts in French, before anything is drawn.
+/// French saved, English shown so far (as the system's would be): the app starts in French, before
+/// anything is drawn.
 #[test]
-fn a_saved_french_wins_over_an_english_system() {
+fn a_saved_french_wins_over_the_language_shown_so_far() {
     use tcanvas::features::settings::Language;
     if i18n::forced().is_some() {
         return; // TCANVAS_LANG wins over the setting.
@@ -9381,6 +9384,7 @@ fn a_saved_french_wins_over_an_english_system() {
     h.get_by_label("Réglages").click();
     steps(&mut h, 3);
     combo(&h, "Français");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A layout saved before the setting existed: the system's language (here, the one the test set)
@@ -9388,6 +9392,9 @@ fn a_saved_french_wins_over_an_english_system() {
 #[test]
 fn a_layout_saved_before_the_language_setting_keeps_the_systems_language() {
     use tcanvas::features::settings::{Language, Placement};
+    if i18n::forced().is_some() {
+        return; // TCANVAS_LANG wins over the setting.
+    }
     let dir = temp_dir("settings-language-older");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("layout.json"), r#"{"version":3,"cards":[],"projects":[],"wires":[],"settings":{"placement":"grid","keep":0.7}}"#).unwrap();
@@ -9404,6 +9411,7 @@ fn a_layout_saved_before_the_language_setting_keeps_the_systems_language() {
     let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("layout.json")).unwrap()).unwrap();
     assert_eq!(saved["settings"]["language"], "system");
     assert_eq!(saved["settings"]["placement"], "grid");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A saved language in a layout that cannot be read: the interface shows that language while
@@ -9428,6 +9436,7 @@ fn a_language_read_from_an_unreadable_layout_is_also_the_one_in_the_settings() {
     h.state_mut().save_now();
     let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("layout.json")).unwrap()).unwrap();
     assert_eq!(saved["settings"]["language"], "en", "kept for the next start");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// 700 x 600, the smallest window the app is tested in: each section of the window, in each
@@ -9461,6 +9470,7 @@ fn the_settings_window_fits_a_small_window_in_both_languages() {
             steps(&mut h, 3);
             assert!(!h.state().settings_open(), "{lang:?} {section:?}: closed by its button");
         }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
