@@ -210,7 +210,7 @@ fn observe(row: &tmux::PaneRow, t: &mut Tracked, now: u64, mono: Instant, clock:
         session: row.session.clone(),
         status,
         waiting_for,
-        background: false,
+        background: obs.agent == Some(agent_hooks::AgentState::Background) && status == TermStatus::Running,
         message_to,
         command: fg.map(|f| f.cmdline).filter(|_| status != TermStatus::Dead),
         cwd: Some(row.path.clone()).filter(|p| !p.is_empty()),

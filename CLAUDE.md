@@ -38,11 +38,15 @@ Cargo workspace (`Cargo.toml`, edition 2024, resolver 3):
   `~/.local/share/tcanvas/tasks/`, flock + atomic writes), `task_cli` (`tcanvas-agent task`) and
   `task_skill` (the `tcanvas-tasks` skill, `task_skill.md`).
 - Coding agents (Claude Code, Codex, Gemini CLI, Copilot CLI, Qwen Code) report `working`,
-  `ready` (turn over, a message is expected) or `asking` (a permission, a choice, anything
-  unknown) through their own hooks: `install-hooks` merges `tcanvas-agent hook <event>` into
+  `ready` (turn over, a message is expected), `asking` (a permission, a choice, anything
+  unknown) or `background` (turn over, but a subagent, monitor, workflow or teammate it started
+  is still active: `background_tasks` of the turn end, shells and idle or finished entries left
+  out, `agent_hooks::state_of`) through their own hooks: `install-hooks` merges
+  `tcanvas-agent hook <event>` into
   their settings, the hook sets the pane option `@tc_agent` (state + its ancestor pids), and
   the status loop trusts it only while one of those pids is in the foreground. Both `ready` and
-  `asking` are `TermStatus::WaitingInput`; `SessionInfo::waiting_for` tells them apart. An Enter
+  `asking` are `TermStatus::WaitingInput`; `SessionInfo::waiting_for` tells them apart;
+  `background` is `Running` with `SessionInfo::background`, and is never typed to. An Enter
   on a permission prompt usually means "Yes": when in doubt the mark is `asking`, and
   `SendText { only_if_ready }` checks it again before the paste and before the Enter, and refuses
   several lines where they could be several Enters (`send.rs`, `takes_lines`: depends on the tmux

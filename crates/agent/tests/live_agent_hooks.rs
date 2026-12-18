@@ -285,6 +285,7 @@ fn an_idle_notification_never_hides_a_pending_choice() {
     write("turn", r#"{"session_id":"turn","background_tasks":[]}"#);
     write("behind", r#"{"session_id":"behind","background_tasks":[{"id":"0","type":"shell","status":"running"},{"id":"1","type":"subagent","status":"running"}]}"#);
     write("shell", r#"{"session_id":"shell","background_tasks":[{"id":"0","type":"shell","status":"running"}]}"#);
+    write("idler", r#"{"session_id":"idler","background_tasks":[{"id":"0","type":"shell","status":"running"},{"id":"1","type":"teammate","status":"idle"}]}"#);
     write("plain", r#"{"session_id":"plain"}"#);
     // A stand-in agent: each line it gets is a hook it runs.
     std::fs::write(
@@ -310,7 +311,7 @@ fn an_idle_notification_never_hides_a_pending_choice() {
     let run = |event: &str, file: &str, want: Option<WaitingFor>| {
         server.type_line(session, &format!("{event} {file}"));
         let status = if want.is_some() { TermStatus::WaitingInput } else { TermStatus::Running };
-        agent.wait_status(session, &format!("{event} {file}: {want:?}"), |i| i.agent_session_id.as_deref() == Some(file) && i.waiting_for == want && i.status == status);
+        agent.wait_status(session, &format!("{event} {file}: {want:?}"), |i| i.agent_session_id.as_deref() == Some(file) && i.waiting_for == want && i.status == status && !i.background);
     };
     let (message, choice) = (Some(WaitingFor::Message), Some(WaitingFor::Choice));
     run("Stop", "turn", message);
@@ -318,18 +319,41 @@ fn an_idle_notification_never_hides_a_pending_choice() {
     run("PermissionRequest", "ask", choice);
     run("Notification", "idle", choice);
     let token = |s: &Server| s.tmux(&["display", "-p", "-t", session, "#{@tc_agent_turn_mark}"]);
+    // Work still running behind a turn end never hides a pending question.
     let before = token(&server);
     run("Stop", "behind", choice);
     assert_ne!(token(&server), before, "the turn end is still counted");
-    // A subagent's question, hidden by a tool of the main agent, whose turn then ends: the
-    // question may still be on screen, whatever the subagent does next.
+    // Otherwise the agent is running in the background: nothing is expected from the user, and
+    // nothing may be typed to it.
+    let background = |what: &str, file: &str| {
+        agent.wait_status(session, what, |i| i.agent_session_id.as_deref() == Some(file) && i.status == TermStatus::Running && i.background && i.waiting_for.is_none() && i.message_to.is_none())
+    };
+    run("UserPromptSubmit", "turn", None);
+    let before = token(&server);
+    server.type_line(session, "Stop behind");
+    background("a turn end with a subagent running", "behind");
+    assert_ne!(token(&server), before, "counted as a turn end");
+    assert!(server.mark(session).starts_with("background "), "{}", server.mark(session));
+    server.type_line(session, "Notification idle");
+    background("an idle notification changes nothing", "idle");
+    // A question of that work, then the agent woken when the work is over.
+    run("PermissionRequest", "ask", choice);
+    run("UserPromptSubmit", "turn", None);
+    run("Stop", "turn", message);
+    // A subagent's question, hidden by a tool of the main agent, whose turn then ends with the
+    // subagent still running: the trade-off of #106, background work is no question.
     run("UserPromptSubmit", "turn", None);
     run("PermissionRequest", "ask", choice);
     run("PostToolUse", "turn", None);
-    run("Stop", "behind", choice);
-    run("Notification", "idle", choice);
+    server.type_line(session, "Stop behind");
+    background("a question replaced by a tool", "behind");
     run("PostToolUse", "turn", None);
     run("Notification", "idle", choice);
+    // Only idle work behind: a turn end, unless a question is pending.
+    run("UserPromptSubmit", "turn", None);
+    run("Stop", "idler", message);
+    run("PermissionRequest", "ask", choice);
+    run("Stop", "idler", choice);
     // A command in the background asks nothing, and no agent is left to: a turn end again.
     run("Stop", "shell", message);
     // An agent that says nothing of its background tasks: a pending question stays.

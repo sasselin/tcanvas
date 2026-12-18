@@ -2,11 +2,13 @@
 //! they wait for the user, through their own lifecycle hooks.
 //!
 //! - Sink: `tcanvas-agent hook <event>` runs from any agent's hook. It sets the tmux pane
-//!   option `@tc_agent` to `<working|ready|asking> <pid,pid,...>` (the hook's ancestors, so the
+//!   option `@tc_agent` to `<working|ready|asking|background> <pid,pid,...>` (the hook's ancestors, so the
 //!   status loop can check that the mark belongs to the process in the foreground), or unsets
 //!   it when the session ends. `ready` (the turn is over, a message is expected) is only ever
 //!   written when that is sure: text and Enter may be sent to such a pane, and an Enter on a
 //!   permission prompt usually means "Yes". Anything else that needs the user is `asking`.
+//!   `background` is a turn that is over while work the agent started still runs behind it
+//!   (a subagent, a monitor...): nobody is asked anything yet, and nothing may be typed to it.
 //!   From the JSON payload on stdin it also keeps the agent's session id, transcript path and
 //!   last prompt in pane options next to the mark (hex encoded, tagged with the same pids), set
 //!   in the same `tmux` call. It only acts inside the tcanvas tmux server, prints `{}` (a valid
@@ -47,6 +49,10 @@ pub enum AgentState {
     Ready,
     /// It asks for a permission or a choice, or for something unknown.
     Asking,
+    /// Its turn is over, but work it started still runs behind it (a subagent, a monitor, a
+    /// workflow, a teammate: never a plain shell command). It will come back by itself: the user
+    /// is not expected, and no message is offered either (it is not `Ready`).
+    Background,
 }
 
 /// What a hook event does to the mark.
@@ -56,7 +62,10 @@ pub enum MarkChange {
     Set(AgentState),
     /// `Ready`, unless the mark says the agent is asking: decided by tmux, in the hook's own call.
     ReadyUnlessAsking,
-    /// `Asking`, unless the mark already says `ready` (it stays as it is): decided by tmux too.
+    /// `Background`, unless the mark says the agent is asking: decided by tmux too.
+    BackgroundUnlessAsking,
+    /// `Asking`, unless the mark already says `ready` or `background` (it stays as it is):
+    /// decided by tmux too.
     AskingUnlessReady,
 }
 
@@ -74,24 +83,31 @@ pub const PANE_OPTION: &str = "@tc_agent";
 /// an event of ours). An Enter on a question may approve it, while a message that is not offered
 /// costs little: in doubt, `Asking`.
 ///
-/// - A turn end is `Ready` when the agent says that no agent of its own still runs. With one, a
-///   question of that agent may be on screen, and the mark cannot tell: a tool of the main agent
-///   may have replaced its `Asking` since. With a payload that says nothing of them, a pending
-///   `Asking` stays, even when it was a permission the user refused: no message is offered then,
-///   until the next prompt, tool or question answered.
-/// - `idle_prompt` (nothing typed since the turn ended) only confirms `Ready`: after a turn that
-///   was interrupted, or an agent left running behind, it does not tell what is on screen.
+/// - A turn end is `Ready` when the agent says that nothing but shell commands still runs behind
+///   it (they ask for no permission). With active work of another kind (`Behind::Active`) it is
+///   `Background`: that work will report by itself, it is no question. Its own questions come as
+///   `PermissionRequest` or `Notification` (`Asking`), and a pending `Asking` stays at the turn
+///   end; one that a tool of the main agent replaced since is lost: the trade-off of #106.
+/// - With entries of another kind that are not active (idle, finished, a status not known), or
+///   with a payload that says nothing of them, a pending `Asking` stays (one of them may still
+///   show a question), even when it was a permission the user refused: no message is offered
+///   then, until the next prompt, tool or question answered.
+/// - `idle_prompt` (nothing typed since the turn ended) only confirms `Ready` or `Background`:
+///   after a turn that was interrupted it does not tell what is on screen.
 /// - Any other notification, or a payload that did not read, is a question.
+/// - `session_crons` (scheduled wakeups, a `/loop`) is left out on purpose: whether it alone means
+///   `Background` or `Ready` is an open point of #107, settled by what real sessions show.
 pub fn state_of(event: &str, payload: Option<&Value>) -> Option<MarkChange> {
     use AgentState::{Asking, Ready, Working};
     Some(match event.to_ascii_lowercase().as_str() {
         "userpromptsubmit" | "userpromptsubmitted" | "beforeagent" | "posttooluse" | "aftertool" => MarkChange::Set(Working),
         "stop" | "agentstop" | "afteragent" => match payload {
             None => MarkChange::Set(Asking),
-            Some(p) => match p.get("background_tasks") {
-                None => MarkChange::ReadyUnlessAsking,
-                Some(tasks) if only_shell_tasks(tasks) => MarkChange::Set(Ready),
-                Some(_) => MarkChange::Set(Asking),
+            Some(p) => match p.get("background_tasks").map(behind) {
+                None | Some(Behind::Inactive) => MarkChange::ReadyUnlessAsking,
+                Some(Behind::Nothing) => MarkChange::Set(Ready),
+                Some(Behind::Active) => MarkChange::BackgroundUnlessAsking,
+                Some(Behind::Unreadable) => MarkChange::Set(Asking),
             },
         },
         "notification" if notification_type(payload) == Some("idle_prompt") => MarkChange::AskingUnlessReady,
@@ -106,10 +122,38 @@ fn notification_type(payload: Option<&Value>) -> Option<&str> {
     payload?.get("notification_type")?.as_str()
 }
 
-/// `background_tasks` of a turn end (Claude Code, Qwen Code), what still runs behind it: nothing,
-/// or only commands, which ask for no permission.
-fn only_shell_tasks(tasks: &Value) -> bool {
-    tasks.as_array().is_some_and(|all| all.iter().all(|t| t.get("type").and_then(Value::as_str) == Some("shell")))
+/// What still runs behind a turn end, by its `background_tasks` (Claude Code, Qwen Code).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Behind {
+    /// No entry, or only shell commands (whatever their status): they ask for no permission.
+    Nothing,
+    /// At least one entry of another kind (subagent, monitor, workflow, teammate, cloud session,
+    /// MCP task, an unknown kind) whose status says it is active.
+    Active,
+    /// Entries of another kind, none of them active: idle, finished, failed, killed, a status
+    /// missing or not known, or an entry that is not an object.
+    Inactive,
+    /// Not a list.
+    Unreadable,
+}
+
+/// Statuses of a background task that mean it is at work, compared without case. Claude Code
+/// documents `running` only; `pending` (started, not yet running) is its other unfinished one.
+/// Anything else, unknown included, is not active: a wrong "active" would hide a turn end the
+/// user waits for, a wrong "inactive" only shows it (#107 checks the values real sessions use).
+const ACTIVE_STATUSES: [&str; 2] = ["running", "pending"];
+
+fn behind(tasks: &Value) -> Behind {
+    let Some(all) = tasks.as_array() else { return Behind::Unreadable };
+    let others: Vec<&Value> = all.iter().filter(|t| t.get("type").and_then(Value::as_str) != Some("shell")).collect();
+    let active = |t: &&Value| t.get("status").and_then(Value::as_str).is_some_and(|s| ACTIVE_STATUSES.iter().any(|a| s.trim().eq_ignore_ascii_case(a)));
+    if others.is_empty() {
+        Behind::Nothing
+    } else if others.iter().any(active) {
+        Behind::Active
+    } else {
+        Behind::Inactive
+    }
 }
 
 pub fn format_mark(state: AgentState, pids: &[u32]) -> String {
@@ -117,6 +161,7 @@ pub fn format_mark(state: AgentState, pids: &[u32]) -> String {
         AgentState::Working => "working",
         AgentState::Ready => "ready",
         AgentState::Asking => "asking",
+        AgentState::Background => "background",
     };
     let pids: Vec<String> = pids.iter().map(u32::to_string).collect();
     format!("{word} {}", pids.join(","))
@@ -129,6 +174,7 @@ pub fn parse_mark(value: &str) -> Option<AgentMark> {
         "ready" => AgentState::Ready,
         // `waiting`: written by a version that did not tell the two apart.
         "asking" | "waiting" => AgentState::Asking,
+        "background" => AgentState::Background,
         _ => return None,
     };
     Some(AgentMark { state, pids: pids.split(',').filter_map(|p| p.parse().ok()).collect() })
@@ -146,7 +192,7 @@ pub fn trusted_mark<'a>(mark: Option<&'a AgentMark>, fg: Option<&Foreground>) ->
 /// prompt would run the message.
 pub fn waiting_for(mark: Option<&AgentMark>, fg: Option<&Foreground>) -> Option<WaitingFor> {
     match trusted_mark(mark, fg)?.state {
-        AgentState::Working => None,
+        AgentState::Working | AgentState::Background => None,
         AgentState::Asking => Some(WaitingFor::Choice),
         AgentState::Ready => fg.filter(|f| !f.cmdline.trim().is_empty() && !status::is_prompt_shell(&f.cmdline)).map(|_| WaitingFor::Message),
     }
@@ -439,8 +485,9 @@ pub fn decode_owned(value: &str) -> Option<Owned> {
 /// True (tmux format) unless the pane's mark says its agent is asking (`waiting`: see
 /// `parse_mark`).
 const NOT_ASKING: &str = "#{?#{||:#{m:asking *,#{@tc_agent}},#{m:waiting *,#{@tc_agent}}},0,1}";
-/// True (tmux format) unless the pane's mark says its agent is ready.
-const NOT_READY: &str = "#{?#{m:ready *,#{@tc_agent}},0,1}";
+/// True (tmux format) unless the pane's mark says its agent is ready, or that its turn is over
+/// with work still running behind it: an idle notification changes neither.
+const NOT_READY: &str = "#{?#{||:#{m:ready *,#{@tc_agent}},#{m:background *,#{@tc_agent}}},0,1}";
 
 /// Arguments of the single `tmux` call a hook makes (commands chained with `;`):
 /// set the mark and whatever the payload brings, or unset all of it on `SessionEnd`.
@@ -452,6 +499,7 @@ pub fn tmux_args(pane: &str, change: MarkChange, owners: &Owners, payload: &Payl
         MarkChange::Clear => (None, None),
         MarkChange::Set(state) => (Some(state), None),
         MarkChange::ReadyUnlessAsking => (Some(AgentState::Ready), Some(NOT_ASKING)),
+        MarkChange::BackgroundUnlessAsking => (Some(AgentState::Background), Some(NOT_ASKING)),
         MarkChange::AskingUnlessReady => (Some(AgentState::Asking), Some(NOT_READY)),
     };
     match state {
@@ -576,6 +624,8 @@ pub const ADAPTERS: &[Adapter] = &[
         dir: ".claude",
         file: ".claude/settings.json",
         format: Format::Grouped { timeout: 10 },
+        // `SubagentStop` and `TeammateIdle` could end `background` before the next turn end: not
+        // listened to until real payloads show what they tell (#107).
         events: &[("UserPromptSubmit", None), ("PostToolUse", None), ("PermissionRequest", None), ("Notification", Some(CLAUDE_ATTENTION)), ("Stop", None), ("SessionEnd", None)],
         // Plain stdout of a `SessionStart` hook is added to the context.
         session_start: Some(("SessionStart", HookForm::Plain)),
@@ -1010,7 +1060,7 @@ mod tests {
 
     #[test]
     fn a_turn_end_is_ready() {
-        for tasks in [json!([]), json!([{"id": "a", "type": "shell"}, {"id": "b", "type": "shell"}])] {
+        for tasks in [json!([]), json!([{"id": "a", "type": "shell"}, {"id": "b", "type": "shell", "status": "running"}])] {
             assert_eq!(state_of("Stop", Some(&json!({"background_tasks": tasks}))), Some(MarkChange::Set(AgentState::Ready)), "{tasks}");
         }
         // Nothing said of background agents: a pending question stays.
@@ -1019,11 +1069,47 @@ mod tests {
         }
     }
 
+    fn turn_end(tasks: Value) -> Option<MarkChange> {
+        state_of("Stop", Some(&json!({"session_id": "s", "background_tasks": tasks})))
+    }
+
     #[test]
-    fn a_turn_end_with_agents_still_running_is_asking() {
+    fn a_turn_end_with_active_work_behind_is_background() {
+        let background = Some(MarkChange::BackgroundUnlessAsking);
+        for kind in ["subagent", "monitor", "workflow", "teammate", "cloud session", "MCP task", "something_new"] {
+            assert_eq!(turn_end(json!([{"id": "1", "type": kind, "status": "running", "description": "x"}])), background, "{kind}");
+        }
+        for status in ["running", "Running", " RUNNING ", "pending"] {
+            assert_eq!(turn_end(json!([{"type": "subagent", "status": status}])), background, "{status}");
+        }
+        // One active entry is enough, whatever the others are.
+        let mixed = json!([{"type": "shell", "status": "running"}, {"type": "subagent", "status": "completed"}, {"type": "monitor", "status": "running"}]);
+        assert_eq!(turn_end(mixed), background);
+        assert_eq!(turn_end(json!([{"status": "running"}])), background, "no type: not a shell");
+        for e in ["agentStop", "AfterAgent"] {
+            assert_eq!(state_of(e, Some(&json!({"background_tasks": [{"type": "subagent", "status": "running"}]}))), background, "{e}");
+        }
+    }
+
+    #[test]
+    fn a_turn_end_with_only_idle_or_finished_work_behind_is_ready_unless_asking() {
+        let unless = Some(MarkChange::ReadyUnlessAsking);
+        for status in [json!("idle"), json!("completed"), json!("failed"), json!("killed"), json!("stopped"), json!("something_new"), json!(""), json!(null), json!(1), json!(["running"])] {
+            assert_eq!(turn_end(json!([{"type": "subagent", "status": status}])), unless, "{status}");
+        }
+        assert_eq!(turn_end(json!([{"type": "teammate"}])), unless, "no status");
+        assert_eq!(turn_end(json!([{"type": "shell", "status": "running"}, {"type": "subagent", "status": "idle"}])), unless, "a running shell is no work of an agent");
+        assert_eq!(turn_end(json!(["shell"])), unless, "not an object");
+        // `session_crons` alone is left out of the decision (#107).
+        let crons = json!({"background_tasks": [], "session_crons": [{"id": "c1", "cron": "*/5 * * * *"}]});
+        assert_eq!(state_of("Stop", Some(&crons)), Some(MarkChange::Set(AgentState::Ready)));
+    }
+
+    #[test]
+    fn a_turn_end_that_does_not_read_is_asking() {
         let asking = Some(MarkChange::Set(AgentState::Asking));
-        for tasks in [json!([{"type": "shell"}, {"type": "subagent"}]), json!([{"type": "something_new"}]), json!([{"id": "a"}]), json!(["shell"]), json!("odd"), json!(null)] {
-            assert_eq!(state_of("Stop", Some(&json!({"background_tasks": tasks}))), asking, "{tasks}");
+        for tasks in [json!("odd"), json!(null), json!({"type": "subagent", "status": "running"})] {
+            assert_eq!(turn_end(tasks.clone()), asking, "{tasks}");
         }
         assert_eq!(state_of("Stop", None), asking, "payload not read");
     }
@@ -1047,6 +1133,28 @@ mod tests {
         }
         assert_eq!(state_of("Notification", None), asking, "payload not read");
         assert_eq!(state_of("Notification", Some(&json!({"notification_type": "idle_prompt"}))), Some(MarkChange::AskingUnlessReady));
+    }
+
+    #[test]
+    fn background_is_no_wait_and_is_never_typed_to() {
+        let fg = Foreground { pid: 42, cmdline: "claude".into() };
+        assert_eq!(waiting_for(parse_mark("background 42,7").as_ref(), Some(&fg)), None);
+        // Written with every owner (it is not `ready`), and only over what is not a question.
+        let o = Owners { all: vec![9, 8, 7], typed_to: Some(vec![9, 8]) };
+        let args = tmux_args("%3", MarkChange::BackgroundUnlessAsking, &o, &Payload::default());
+        assert_eq!(args, ["if-shell", "-F", "-t", "%3", NOT_ASKING, "set -p -t '%3' @tc_agent 'background 9,8,7'"]);
+        let o = Owners { typed_to: None, ..o };
+        assert_eq!(tmux_args("%3", MarkChange::BackgroundUnlessAsking, &o, &Payload::default()), args, "the same when it cannot be typed to");
+        // An idle notification leaves it as it is; any other attention request is a question.
+        assert_eq!(state_of("Notification", Some(&json!({"notification_type": "idle_prompt"}))), Some(MarkChange::AskingUnlessReady));
+        assert!(NOT_READY.contains("m:background *") && NOT_READY.contains("m:ready *"));
+        assert_eq!(state_of("PermissionRequest", Some(&json!({"tool_name": "Bash"}))), Some(MarkChange::Set(AgentState::Asking)));
+        assert_eq!(state_of("Notification", Some(&json!({"notification_type": "permission_prompt"}))), Some(MarkChange::Set(AgentState::Asking)));
+        // A new prompt (the agent woken by its finished work) or a tool: working again.
+        assert_eq!(state_of("UserPromptSubmit", Some(&json!({"prompt": "<task-notification>"}))), Some(MarkChange::Set(AgentState::Working)));
+        assert_eq!(state_of("PostToolUse", None), Some(MarkChange::Set(AgentState::Working)));
+        // Still the end of a turn: the turn mark moves.
+        assert_eq!(counter_of("Stop"), Some(TURNS_OPTION));
     }
 
     #[test]
@@ -1101,7 +1209,7 @@ mod tests {
 
     #[test]
     fn marks_round_trip() {
-        for (state, text) in [(AgentState::Working, "working 42,7"), (AgentState::Ready, "ready 42,7"), (AgentState::Asking, "asking 42,7")] {
+        for (state, text) in [(AgentState::Working, "working 42,7"), (AgentState::Ready, "ready 42,7"), (AgentState::Asking, "asking 42,7"), (AgentState::Background, "background 42,7")] {
             let v = format_mark(state, &[42, 7]);
             assert_eq!(v, text);
             assert_eq!(parse_mark(&v), Some(AgentMark { state, pids: vec![42, 7] }));
