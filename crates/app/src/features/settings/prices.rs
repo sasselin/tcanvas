@@ -98,13 +98,16 @@ impl PriceTable {
     }
 
     /// The table a settings file holds: a row that does not read is dropped, one out of bounds is
-    /// brought within them (the user's other rows are never lost); anything but a list gives the
-    /// defaults.
+    /// brought within them (the user's other rows are never lost); anything but a list, or a list
+    /// of which no row reads (not one the window wrote), gives the defaults: never every cost
+    /// unpriced for a file this version cannot read.
     pub fn from_value(value: &serde_json::Value) -> PriceTable {
-        match value.as_array() {
-            Some(rows) => PriceTable(rows.iter().filter_map(|r| serde_json::from_value::<PriceRow>(r.clone()).ok()).collect()).cleaned(),
-            None => PriceTable::default(),
+        let Some(rows) = value.as_array() else { return PriceTable::default() };
+        let read: Vec<PriceRow> = rows.iter().filter_map(|r| serde_json::from_value::<PriceRow>(r.clone()).ok()).collect();
+        if read.is_empty() && !rows.is_empty() {
+            return PriceTable::default();
         }
+        PriceTable(read).cleaned()
     }
 
     /// The table as the user left it in the window: rows without a pattern dropped, prices within

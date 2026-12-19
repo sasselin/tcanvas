@@ -639,6 +639,39 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
+    /// A price table that reads only in part: the layout loads, the rows that read are kept; a table
+    /// of which nothing reads (or no list at all) gives the defaults; a layout without one too.
+    #[test]
+    fn prices_that_do_not_read_never_set_the_layout_aside() {
+        use crate::features::settings::{PriceRow, PriceTable};
+        let dir = temp_dir("odd-prices");
+        fs::create_dir_all(&dir).unwrap();
+        let load = |prices: &str| {
+            let json = format!(r#"{{"version":3,"cards":[],"projects":[{{"id":"p","name":"API","color":[1,2,3],"cwd":"~/api"}}],"wires":[],"settings":{{"placement":"grid","prices":{prices}}}}}"#);
+            fs::write(dir.join("layout.json"), json).unwrap();
+            let mut w = World::default();
+            let mut p = Persistence::new(&dir);
+            p.load(&mut w);
+            assert_eq!((p.last_error.as_deref(), w.projects.len(), w.settings.placement), (None, 1, Placement::Grid), "{prices}");
+            w.settings.prices
+        };
+        let some = load(r#"[{"pattern":5},"opus",{"pattern":"llama","input":1,"output":2,"cache_read":0,"cache_write":0},null]"#);
+        assert_eq!(some, PriceTable(vec![PriceRow::new("llama", 1.0, 2.0, 0.0, 0.0)]), "the row that reads is kept");
+        for odd in [r#"{"opus":1}"#, "null", "12", r#""odd""#, r#"[{"pattern":5},"opus",null]"#] {
+            assert!(load(odd).is_default(), "{odd}");
+        }
+        assert_eq!(load("[]"), PriceTable(Vec::new()), "a table the user emptied stays empty");
+        // Older layouts have none: the defaults, and none written back.
+        fs::write(dir.join("layout.json"), r#"{"version":3,"cards":[],"projects":[],"wires":[],"settings":{"placement":"grid"}}"#).unwrap();
+        let mut w = World::default();
+        let mut p = Persistence::new(&dir);
+        p.load(&mut w);
+        assert!(w.settings.prices.is_default());
+        p.save_now(&w);
+        assert!(!fs::read_to_string(dir.join("layout.json")).unwrap().contains("prices"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     /// A layout written before command templates: groups load without any, and a group without
     /// templates is saved as before (no new field).
     #[test]
