@@ -12890,3 +12890,68 @@ fn the_dispatcher_in_english() {
         assert!(h.query_by_label(label).is_some(), "{label}");
     }
 }
+
+#[test]
+fn new_dispatcher_clicked_twice_asks_for_one_folder_and_makes_one_project() {
+    let dir = temp_dir("dispatch-twice");
+    let mut h = harness(&dir);
+    tasks_group(&mut h);
+    dispatch_hello(&mut h);
+    for _ in 0..2 {
+        h.state_mut().dispatch(vec![Event::OpenSettings(tcanvas::features::settings::Section::General)]);
+        steps(&mut h, 3);
+        h.get_by_label("Nouveau dispatcher").click();
+        steps(&mut h, 3);
+    }
+    let asked = |h: &Harness<'_, App>| h.state().agent_sent().iter().filter(|c| matches!(c, protocol::AgentCmd::EnsureDispatcherFolder { .. })).count();
+    assert_eq!(asked(&h), 1, "one folder asked for while the first is made");
+    // Answered twice (an answer repeated): one project, one terminal.
+    let ready = Event::Agent(AgentEvent::DispatcherFolderReady { path: "/home/me/tcanvas-dispatcher".into(), ok: true });
+    h.state_mut().dispatch(vec![ready.clone()]);
+    steps(&mut h, 3);
+    h.state_mut().dispatch(vec![ready]);
+    steps(&mut h, 3);
+    let made: Vec<_> = h.state().world.projects.iter().filter(|p| p.name == "Dispatcher").map(|p| p.id.clone()).collect();
+    assert_eq!(made.len(), 1, "{made:?}");
+    assert_eq!(h.state().world.cards.iter().filter(|c| c.project.as_deref() == Some(made[0].as_str())).count(), 1);
+}
+
+#[test]
+fn a_dispatcher_folder_that_cannot_be_made_is_said_and_can_be_asked_again() {
+    let dir = temp_dir("dispatch-failed");
+    let mut h = harness(&dir);
+    tasks_group(&mut h);
+    dispatch_hello(&mut h);
+    h.state_mut().dispatch(vec![Event::NewDispatcher]);
+    steps(&mut h, 2);
+    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::DispatcherFolderReady { path: "/home/me/tcanvas-dispatcher".into(), ok: false })]);
+    steps(&mut h, 3);
+    assert!(h.query_by_label("Le dossier du dispatcher /home/me/tcanvas-dispatcher n'a pas pu être créé.").is_some(), "said");
+    assert!(!h.state().world.projects.iter().any(|p| p.name == "Dispatcher"), "no project");
+    h.state_mut().dispatch(vec![Event::NewDispatcher]);
+    steps(&mut h, 2);
+    let asked = h.state().agent_sent().iter().filter(|c| matches!(c, protocol::AgentCmd::EnsureDispatcherFolder { .. })).count();
+    assert_eq!(asked, 2, "asked again");
+}
+
+#[test]
+fn the_dispatcher_settings_stay_reachable_in_a_small_window() {
+    let dir = temp_dir("dispatch-small");
+    let mut h = harness(&dir);
+    h.set_size(Vec2::new(760.0, 480.0));
+    tasks_group(&mut h);
+    dispatch_hello(&mut h);
+    h.state_mut().dispatch(vec![Event::OpenSettings(tcanvas::features::settings::Section::General)]);
+    steps(&mut h, 4);
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(760.0, 480.0));
+    for label in ["Laisser les agents démarrer des tâches", "Nouveau dispatcher"] {
+        let node = h.get_by_label(label);
+        node.scroll_to_me();
+        steps(&mut h, 4);
+        let rect = h.get_by_label(label).rect();
+        assert!(screen.contains_rect(rect), "{label} out of the window: {rect:?}");
+    }
+    h.get_by_label("Nouveau dispatcher").click();
+    steps(&mut h, 3);
+    assert!(h.state().agent_sent().iter().any(|c| matches!(c, protocol::AgentCmd::EnsureDispatcherFolder { .. })));
+}
