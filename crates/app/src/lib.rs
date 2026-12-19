@@ -4,6 +4,7 @@ pub mod features {
     pub mod activity;
     pub mod agent_link;
     pub mod changes;
+    pub mod dispatch;
     pub mod drawer;
     pub mod filters;
     pub mod jump;

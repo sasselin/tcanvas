@@ -305,6 +305,7 @@ mod tests {
         feed.take(&today(midnight), 0.0);
         // A new agent: the midnight holds until it tells its own (its activity may come first).
         let hello = |usage| AgentEvent::Hello {
+            dispatch: false,
             version: "1".into(),
             hooks: protocol::Hooks::Installed,
             send_text: true,

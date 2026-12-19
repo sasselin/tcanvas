@@ -318,6 +318,7 @@ mod tests {
         assert_eq!(w.card_usage[&a.id].chip_short, "~$10.00");
         assert!(w.card_usage[&a.id].hint.contains("Today in this terminal: 2.0M tokens, ~$20.00"), "{}", w.card_usage[&a.id].hint);
         slice.handle(&Event::Agent(AgentEvent::Hello {
+            dispatch: false,
             version: "1".into(),
             hooks: protocol::Hooks::Installed,
             send_text: true,

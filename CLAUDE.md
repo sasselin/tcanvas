@@ -109,7 +109,11 @@ Cargo workspace (`Cargo.toml`, edition 2024, resolver 3):
   Tasks; `status_bar.rs`: the bar under it), ...). Review and merge live in `changes` (`review.rs`, `merge.rs`), next
   to what they share with the working changes: `diff.rs` (git's text to files and numbered lines, pure),
   `rows.rs` (those lines on screen), `list.rs` (files and commits); command
-  templates and quick messages in `projects`.
+  templates and quick messages in `projects`. `dispatch` (#117): the projects told to the agent
+  (`AgentCmd::SetProjects`, on a `Hello` with `dispatch`, then once changes settle), the starts
+  agents ask for (`AgentEvent::StartTaskRequest`, refused when Settings > General "Let agents start
+  tasks" is off, the project is unknown or over the hourly limit) and "New dispatcher" (its project
+  on `~/tcanvas-dispatcher`, made by the agent: `EnsureDispatcherFolder`).
   A slice owns its state, UI, logic and its unit tests.
 - `usage` prices what the agent reports (`settings::prices`, the table of Settings > Costs) into
   `World::card_usage` (read by `terminal_card`: the title bar's chip) and `World::project_usage`
@@ -133,6 +137,12 @@ Cargo workspace (`Cargo.toml`, edition 2024, resolver 3):
     `TaskWorktreeFailed` (tasks <-> worktrees to start a task), then `NewTaskCard`
     (-> terminal_card).
   - `SetTaskStatus` (merge "move to done" -> tasks); `ShowTask` (queue, jump, spaces -> tasks).
+  - `StartTaskByAgent`/`AgentStartAnswered` (dispatch <-> tasks, `tasks/by_agent.rs`): the same
+    start as the tab's, without a dialog (what would ask the user refuses), answered once the card
+    exists (`NewTaskCard` seen). `NewDispatcher` (settings -> dispatch).
+  - A start **not by hand** (`TaskCard::by_agent`): `terminal_card` places the card by the setting
+    and moves nothing else (`create_behind`): the tabs shown stay in front, full screen, the open
+    project, the keyboard and the activity view stay as they were.
   - `ShowChanges`, `ShowTask`, `ToggleChanges`, `ToggleTasks` (anyone -> drawer, the only slice that
     sets `World::changes_open` and `tasks_open`: at most one).
   - `BorrowKeyboard`/`ReturnKeyboard` (a field outside any window, the drawer -> terminal_card).

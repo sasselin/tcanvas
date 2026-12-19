@@ -5,12 +5,14 @@ use serde::{Deserialize, Serialize};
 
 pub mod activity;
 pub mod coding_agent;
+pub mod dispatch;
 pub mod task_command;
 pub mod usage;
 
 pub use usage::{DayUsage, ModelRequest, ModelTokens, SessionUsage, SubagentUsage, Tokens, UsageSource};
 
 pub use activity::{ActivityEvent, ActivityKind, ActivityTarget, SessionActivity};
+pub use dispatch::{ProjectEntry, StartRefusal, StartTaskOutcome};
 
 /// A branch name git accepts, by the rules of `git check-ref-format --branch` (the agent asks
 /// git itself), never one that could pass for an option or a revision.
@@ -1991,6 +1993,10 @@ pub enum AgentEvent {
         /// an older app still reads `hooks` (missing from older agents).
         #[serde(default)]
         hooks_outdated: bool,
+        /// The agent takes `AgentCmd::SetProjects` and sends `AgentEvent::StartTaskRequest`
+        /// (missing from older agents).
+        #[serde(default)]
+        dispatch: bool,
     },
     /// A subscribed task list, on subscribing and whenever it changes.
     Tasks(Box<TaskBoard>),
@@ -2183,6 +2189,22 @@ pub enum AgentEvent {
     /// second at most), only when something happened.
     Activity {
         sessions: Vec<SessionActivity>,
+    },
+    /// An agent (the dispatcher, through `tcanvas-agent task start`) asks the app to start the
+    /// task `task` (its reference, without `#`) of the project `project` (`ProjectEntry::id`), as
+    /// the Tasks tab's Start does. Answered by `AgentCmd::StartTaskAnswer` with the same `id`.
+    StartTaskRequest {
+        id: String,
+        project: String,
+        task: String,
+        #[serde(default)]
+        requested_by: Option<String>,
+    },
+    /// Answer to `AgentCmd::EnsureDispatcherFolder`: the folder (absolute) exists, or could not be
+    /// made.
+    DispatcherFolderReady {
+        path: String,
+        ok: bool,
     },
 }
 
@@ -2383,6 +2405,21 @@ pub enum AgentCmd {
         message: Option<String>,
         branch_head: String,
         base_head: String,
+    },
+    /// The app's projects, sent on every `Hello` with `dispatch` and whenever they change: what
+    /// the dispatcher can name (`tcanvas-agent projects`).
+    SetProjects {
+        projects: Vec<ProjectEntry>,
+    },
+    /// Answer to `AgentEvent::StartTaskRequest` with its `id`.
+    StartTaskAnswer {
+        id: String,
+        outcome: StartTaskOutcome,
+    },
+    /// Makes the dispatcher's folder (a leading `~/` is the agent's home) if it is missing.
+    /// Answered by `AgentEvent::DispatcherFolderReady` with the absolute path.
+    EnsureDispatcherFolder {
+        path: String,
     },
 }
 
@@ -3007,6 +3044,7 @@ mod tests {
     fn roundtrip_hooks() {
         for hooks in [Hooks::Installed, Hooks::Missing, Hooks::Unsupported] {
             let ev = AgentEvent::Hello {
+                dispatch: false,
                 version: "1".into(),
                 hooks,
                 send_text: true,

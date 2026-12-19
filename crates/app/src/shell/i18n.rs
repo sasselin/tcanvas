@@ -1628,6 +1628,19 @@ pub struct Texts {
     pub activity_show_all: &'static str,
     pub settings_animate_activity: &'static str,
     pub settings_animate_activity_help: &'static str,
+    pub settings_dispatch: &'static str,
+    pub settings_agent_starts: &'static str,
+    pub settings_agent_starts_help: &'static str,
+    pub settings_new_dispatcher: &'static str,
+    pub settings_open_dispatcher: &'static str,
+    pub settings_dispatcher_help: &'static str,
+    pub dispatch_project_name: &'static str,
+    pub dispatch_started_title: &'static str,
+    pub dispatch_started: fn(&str, &str) -> String,
+    pub dispatch_task_note: fn(Option<&str>) -> String,
+    pub dispatch_title: &'static str,
+    pub dispatch_agent_needed: &'static str,
+    pub dispatch_folder_failed: fn(&str) -> String,
 }
 
 /// A number made short, with `point` before its decimal: 950, 106k, 2.5M, 1.2B.
@@ -2776,6 +2789,22 @@ pub const EN: Texts = Texts {
     activity_show_all: "Show all projects",
     settings_animate_activity: "Animate the activity view",
     settings_animate_activity_help: "Off, the graph stays still and is drawn again on each event.",
+    settings_dispatch: "Dispatcher",
+    settings_agent_starts: "Let agents start tasks",
+    settings_agent_starts_help: "A coding agent (the dispatcher) can start a project's task as Start in the Tasks tab does: in its own worktree, never merged. Off, every such start is refused.",
+    settings_new_dispatcher: "New dispatcher",
+    settings_open_dispatcher: "Open the dispatcher",
+    settings_dispatcher_help: "A project of its own with Claude Code in ~/tcanvas-dispatcher: tell it a job, it finds the project, writes the task and starts it.",
+    dispatch_project_name: "Dispatcher",
+    dispatch_started_title: "Task started by an agent",
+    dispatch_started: |title, project| format!("Dispatcher started \u{201c}{title}\u{201d} in {project}"),
+    dispatch_task_note: |by| match by {
+        Some(by) => format!("Started by an agent ({by}) through the dispatcher."),
+        None => "Started by an agent through the dispatcher.".into(),
+    },
+    dispatch_title: "Dispatcher",
+    dispatch_agent_needed: "The dispatcher needs the agent in WSL, up to date and connected.",
+    dispatch_folder_failed: |path| format!("The dispatcher's folder {path} could not be made."),
 };
 
 pub const FR: Texts = Texts {
@@ -3927,6 +3956,22 @@ pub const FR: Texts = Texts {
     activity_show_all: "Afficher tous les projets",
     settings_animate_activity: "Animer la vue Activité",
     settings_animate_activity_help: "Désactivé, le graphe reste immobile et se redessine à chaque événement.",
+    settings_dispatch: "Dispatcher",
+    settings_agent_starts: "Laisser les agents démarrer des tâches",
+    settings_agent_starts_help: "Un agent de code (le dispatcher) peut démarrer une tâche d'un projet comme le fait Démarrer dans l'onglet Tâches : dans son propre worktree, jamais fusionnée. Désactivé, tout démarrage de ce genre est refusé.",
+    settings_new_dispatcher: "Nouveau dispatcher",
+    settings_open_dispatcher: "Ouvrir le dispatcher",
+    settings_dispatcher_help: "Un projet à part avec Claude Code dans ~/tcanvas-dispatcher : décrivez-lui une tâche, il trouve le projet, l'écrit et la démarre.",
+    dispatch_project_name: "Dispatcher",
+    dispatch_started_title: "Tâche démarrée par un agent",
+    dispatch_started: |title, project| format!("Le dispatcher a démarré « {title} » dans {project}"),
+    dispatch_task_note: |by| match by {
+        Some(by) => format!("Démarrée par un agent ({by}) via le dispatcher."),
+        None => "Démarrée par un agent via le dispatcher.".into(),
+    },
+    dispatch_title: "Dispatcher",
+    dispatch_agent_needed: "Le dispatcher a besoin de l'agent dans WSL, à jour et connecté.",
+    dispatch_folder_failed: |path| format!("Le dossier du dispatcher {path} n'a pas pu être créé."),
 };
 
 /// A count of tokens, short: `950`, `12.3k`, `1.2M`, `3.4B` (`sep`: the decimal separator; `space`

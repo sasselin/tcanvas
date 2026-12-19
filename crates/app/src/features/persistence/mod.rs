@@ -403,6 +403,7 @@ mod tests {
             prices: Default::default(),
             animate_activity: false,
             activity_only_active: true,
+            agents_start_tasks: false,
         };
         w
     }
@@ -637,7 +638,8 @@ mod tests {
                 language: Language::System,
                 prices: Default::default(),
                 animate_activity: true,
-                activity_only_active: false
+                activity_only_active: false,
+                agents_start_tasks: true
             }
         );
         fs::remove_dir_all(dir).unwrap();

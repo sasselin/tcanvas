@@ -69,6 +69,7 @@ fn serve() -> io::Result<()> {
     let cmds = spawn_stdin_reader(watcher, sender, lists, activity);
     let (hooks, hooks_outdated) = hooks::state();
     send(&AgentEvent::Hello {
+        dispatch: false,
         version: env!("CARGO_PKG_VERSION").into(),
         hooks,
         hooks_outdated,
@@ -102,6 +103,8 @@ fn serve() -> io::Result<()> {
                 AgentCmd::Kill { session } => {
                     thread::spawn(move || kill::kill_session(&session));
                 }
+                // The dispatcher's commands (#117): handled by the agent's dispatch feature.
+                AgentCmd::SetProjects { .. } | AgentCmd::StartTaskAnswer { .. } | AgentCmd::EnsureDispatcherFolder { .. } => {}
                 // Forwarded straight to the changes thread by the stdin reader.
                 AgentCmd::InstallHooks => match hooks::install() {
                     Ok(done) => {

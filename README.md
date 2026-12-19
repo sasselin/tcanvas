@@ -259,7 +259,7 @@ coding agent hooks), `tcanvas-agent hooks [bash|zsh]` (print the hooks without i
 | **Unified** · **Side by side** in the Changes panel | Show removed and added lines in one column · the old text on the left, the new one on the right (kept after a restart). Both sides scroll together |
 | **Wrap** in the Changes panel | Continue long diff lines on the next row instead of scrolling sideways |
 | Magnifier at the bottom | The text filter (`Ctrl+Shift+F`) |
-| Gear at the right end of the status bar | **Settings**: in General, the language of the interface (the system's, English or French, applied at once) and **Animate the activity view** (on by default; off, the graph stays still and is drawn again on each event); in Layout, where a new terminal goes (split, grid, choose each time), the share the split one keeps, larger text in full screen (off by default), closing the bottom panel in full screen (on by default), the smallest tile (also **Layout settings…** in the Layout menu, which opens on Layout) |
+| Gear at the right end of the status bar | **Settings**: in General, the language of the interface (the system's, English or French, applied at once) and **Animate the activity view** (on by default; off, the graph stays still and is drawn again on each event), **Let agents start tasks** (on by default) and **New dispatcher** (see [Dispatcher](#dispatcher)); in Layout, where a new terminal goes (split, grid, choose each time), the share the split one keeps, larger text in full screen (off by default), closing the bottom panel in full screen (on by default), the smallest tile (also **Layout settings…** in the Layout menu, which opens on Layout) |
 | *n* **waiting**, *n* **idle**... at the bottom · Ctrl+click | Dim the terminals in other statuses · add it to the filter |
 | A project in the rail | **Open that project alone**, its tiles as they were; the other projects are hidden. Amber disc: something waits for you there, green disc: something runs, bell: a long command finished and you have not looked at it yet, pencil: files are being written there |
 | Drag a project in the rail · right-click | Move it (and its `Ctrl+Shift+1`…`9`) · the project's menu, and **sort** them all by name |
@@ -597,6 +597,25 @@ message) or a rebase then fast-forward; the choice is remembered per project.
   to give the same files as a merge.
 - After a merge, the app offers to remove the worktree (through the cleanup window and its own
   checks) and to move the linked task to done.
+
+### Dispatcher
+
+A **dispatcher** is one coding agent that knows every tcanvas project: tell it a job in plain words,
+it finds the project, writes the task in that project's list and starts it there, as **Start** does.
+**Settings > General > New dispatcher** makes it once: a project named **Dispatcher** on the WSL
+folder `~/tcanvas-dispatcher`, whose terminal installs the dispatcher there
+(`tcanvas-agent install-dispatcher`) then runs Claude Code. Once it exists, the same button
+(**Open the dispatcher**) goes to it. Its waits are those of any coding agent: amber, in "Your turn".
+
+The app tells the agent its projects and their folders (the linked folder, the repository's
+worktrees), again whenever they change. A start asked by the dispatcher goes through the same plan,
+worktree, recipe and links as **Start**, without any dialog: what would need you (no task command
+yet, a dependency not finished, a branch checked out again, no git repository, a problem in the plan)
+refuses the start instead. Its terminal opens in the background: you keep the keyboard, the open
+project, full screen and the activity view. A toast says it, and the task gets a note. One start per
+task at a time, at most 12 an hour. The dispatcher never merges: its work waits for your review.
+**Let agents start tasks** (Settings > General, on by default) turns all of this off: every start
+asked by an agent is then refused.
 
 ## Architecture
 

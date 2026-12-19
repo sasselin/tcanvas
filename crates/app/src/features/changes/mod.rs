@@ -1021,6 +1021,7 @@ mod tests {
         assert_eq!(ev.len(), 1);
         c.handle(
             &Event::Agent(AgentEvent::Hello {
+                dispatch: false,
                 version: "x".into(),
                 hooks: protocol::Hooks::Installed,
                 send_text: true,
@@ -1270,6 +1271,7 @@ mod tests {
 
     fn hello(review: bool) -> Event {
         Event::Agent(AgentEvent::Hello {
+            dispatch: false,
             version: "x".into(),
             hooks: protocol::Hooks::Installed,
             send_text: true,
@@ -1496,6 +1498,7 @@ mod tests {
         // The agent restarted: asked again once the folders are watched again.
         c.handle(
             &Event::Agent(AgentEvent::Hello {
+                dispatch: false,
                 version: "x".into(),
                 hooks: protocol::Hooks::Installed,
                 send_text: true,

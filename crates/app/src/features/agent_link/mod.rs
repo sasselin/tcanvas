@@ -355,6 +355,7 @@ mod tests {
             let mut link = AgentLink::new(egui::Context::default(), AgentMode::Disabled);
             let hello = |hooks_outdated| {
                 Event::Agent(AgentEvent::Hello {
+                    dispatch: false,
                     version: "1".into(),
                     hooks: Hooks::Missing,
                     send_text: true,

@@ -14,6 +14,7 @@
 //! it stale. When someone else changed those fields meanwhile, the editor stays open with the
 //! user's text and offers to load their version or to overwrite it.
 
+pub mod by_agent;
 pub mod logic;
 pub mod start;
 mod starter;
@@ -81,6 +82,8 @@ enum Pending {
     /// An automatic status change (`start::Follow`), for the task `task` of the list `list`: a
     /// refusal because the status changed meanwhile is expected (manual wins), others show.
     Auto { list: String, task: String },
+    /// A note nobody waits for (who started a task): a refusal changes nothing.
+    Silent,
 }
 
 /// A removal that can be undone.
@@ -243,6 +246,8 @@ pub struct Tasks {
     queued: std::collections::VecDeque<(ProjectId, String, bool)>,
     /// Starts sent, until the list shows their session (by task id).
     starts: HashMap<String, starter::Starting>,
+    /// Starts asked by an agent, until their card opens or they are refused (by task id).
+    agent_starts: HashMap<String, by_agent::AgentStart>,
     /// How each task's status follows its agent, by (list key, task id).
     follows: HashMap<(String, String), start::Follow>,
     /// The last marks counted of each card's session.
@@ -330,6 +335,7 @@ impl Tasks {
             cmds.push(AgentCmd::WatchTasks { key, path });
         }
         events.extend(cmds.into_iter().map(Event::ToAgent));
+        self.agent_tick(world, events);
     }
 
     fn next_id(&mut self) -> u64 {
@@ -465,6 +471,7 @@ impl Tasks {
                 }
             }
             Pending::StartLink { task } => self.link_answered(&task, problem, out),
+            Pending::Silent => {}
             Pending::Auto { list, task } => {
                 if let Some(follow) = self.follows.get_mut(&(list, task)).filter(|_| problem.is_some()) {
                     follow.refused();
@@ -566,9 +573,15 @@ impl Tasks {
                 let op = TaskOp::SetStatus { task: task.clone(), status: *status, from: Some(*from) };
                 self.act(world, project, Action::Op(op, Pending::Panel), out);
             }
-            Event::TaskWorktreePlanned(plan) => self.starter_planned(plan),
+            Event::TaskWorktreePlanned(plan) => {
+                self.starter_planned(plan);
+                self.agent_planned(world, plan, out);
+            }
+            Event::StartTaskByAgent { request, project, task, requested_by } => self.start_by_agent(world, request, project, task, requested_by.as_deref(), out),
+            // After `terminal_card`, which made it.
+            Event::NewTaskCard(card) => self.agent_card_opened(&card.card, out),
             Event::TaskWorktreeCreated { task, path, branch, .. } => self.worktree_created(task, path, branch, out),
-            Event::TaskWorktreeFailed { project, task, problem } => self.worktree_failed(world, project, task, problem),
+            Event::TaskWorktreeFailed { project, task, problem } => self.worktree_failed(world, project, task, problem, out),
             Event::Agent(AgentEvent::Session(info)) => self.follow_session(info, out),
             Event::Agent(AgentEvent::TasksEdited { id, key, problem, content_rev, .. }) => self.answered(*id, key, problem.as_ref(), *content_rev, out),
             Event::Agent(AgentEvent::TasksNotice { key, problem }) => {
@@ -1380,6 +1393,7 @@ mod tests {
 
     fn hello(tasks: bool) -> Event {
         Event::Agent(AgentEvent::Hello {
+            dispatch: false,
             version: "x".into(),
             hooks: protocol::Hooks::Installed,
             send_text: true,

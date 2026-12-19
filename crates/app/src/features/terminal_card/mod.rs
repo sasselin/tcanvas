@@ -1485,6 +1485,27 @@ impl TerminalCards {
         }
     }
 
+    /// A terminal started by an agent (`TaskCard::by_agent`): placed by the setting in its project,
+    /// which must exist, and nothing else moves. The tabs shown stay in front (a tab it becomes stays
+    /// behind), full screen and the open project stay as they are, no terminal gets or loses the
+    /// keyboard, and the activity view stays open.
+    fn create_behind(&mut self, world: &mut World, id: CardId, project: &str, cwd: String, start: Option<Start>) {
+        let Some(p) = world.project(project) else { return };
+        let full = p.tiles.full_screen.clone().filter(|f| p.tiles.contains(f));
+        let shown: Vec<CardId> = p.tiles.cards().into_iter().filter(|c| p.tiles.shows(c)).collect();
+        let mut card = Card::with_id(id.clone(), Some(cwd));
+        card.project = Some(project.to_string());
+        if let Some(start) = start {
+            self.commands.insert(id, CommandRun::Pending(start));
+        }
+        world.add_card(card);
+        if let Some(t) = world.tiles_mut(project) {
+            for c in full.iter().chain(shown.iter()) {
+                t.set_active(c);
+            }
+        }
+    }
+
     pub fn handle(&mut self, ev: &Event, world: &mut World, out: &mut Vec<Event>) {
         match ev {
             // The activity view opens over the tiles (or leaves them): a drag or a terminal waiting
@@ -1518,8 +1539,12 @@ impl TerminalCards {
                 // Never a second card for the same id (an event handled twice).
                 if world.card(&card.card).is_none() {
                     let start = Start::for_task(card.setup.as_deref(), &card.command, card.task.clone());
-                    // Opened by itself: placed by the setting, never by asking.
-                    self.new_card(world, Some(card.card.clone()), Some(&card.project), Some(card.cwd.clone()), start, Place::Setting, false, out);
+                    if card.by_agent {
+                        self.create_behind(world, card.card.clone(), &card.project, card.cwd.clone(), start);
+                    } else {
+                        // Opened by itself: placed by the setting, never by asking.
+                        self.new_card(world, Some(card.card.clone()), Some(&card.project), Some(card.cwd.clone()), start, Place::Setting, false, out);
+                    }
                 }
             }
             // A reply keeps the keyboard until the user leaves its field.
@@ -1984,6 +2009,7 @@ mod tests {
         }
         cards.handle(
             &Event::Agent(AgentEvent::Hello {
+                dispatch: false,
                 version: "1".into(),
                 hooks: protocol::Hooks::Installed,
                 send_text: true,
@@ -2202,6 +2228,7 @@ mod tests {
         assert_eq!(outcome_of(&send(&mut cards, &mut world, &id, "x", true), &id).0, Some(SendOutcome::Refused(SendRefusal::NoAgent)));
         cards.handle(
             &Event::Agent(AgentEvent::Hello {
+                dispatch: false,
                 version: "0.1".into(),
                 hooks: protocol::Hooks::Installed,
                 send_text: false,

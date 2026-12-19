@@ -21,6 +21,7 @@ use egui::{CentralPanel, Frame, Popup, Ui};
 use crate::features::activity::Activity;
 use crate::features::agent_link::{AgentLink, AgentMode};
 use crate::features::changes::Changes;
+use crate::features::dispatch::Dispatch;
 use crate::features::drawer::status_bar::{self, Wanted, Widths};
 use crate::features::drawer::{Drawer, Tab};
 use crate::features::filters::Filters;
@@ -81,6 +82,7 @@ pub struct App {
     persistence: Persistence,
     pub updates: Updates,
     usage: Usage,
+    dispatcher: Dispatch,
     shortcuts: Vec<Shortcut>,
     held_key: HeldKey,
     /// Escape was pressed while a tile was dragged or a new terminal waited for its place: it
@@ -127,6 +129,7 @@ impl App {
             agent: AgentLink::new(ctx.clone(), config.agent),
             updates: Updates::new(ctx.clone(), &config.config_dir, version::current(), config.update_check),
             usage: Usage::default(),
+            dispatcher: Dispatch::default(),
             persistence,
             shortcuts: Vec::new(),
             held_key: HeldKey::default(),
@@ -315,6 +318,7 @@ impl App {
         self.notifications.acknowledge_watched(&mut self.world);
         self.queue.poll(&mut self.world);
         self.usage.poll(&mut self.world);
+        self.dispatcher.poll(&ctx, &self.world, &mut events);
         self.updates.poll(&mut events);
 
         // The rail first: it takes the whole height, on the left of everything else.
@@ -610,6 +614,7 @@ impl App {
             self.activity.handle(&ev, w, &mut out);
             self.updates.handle(&ev);
             self.usage.handle(&ev);
+            self.dispatcher.handle(&ev, w, &mut out);
             self.shortcuts_help.handle(&ev);
             self.settings.handle(&ev, w);
             tiles::handle(&ev, w, &mut out);
