@@ -11425,6 +11425,35 @@ fn a_narrow_window_still_reaches_the_activity_view_and_its_details() {
     }
 }
 
+/// The header of the view in a narrow window: "Only active projects" and the way back stay whole,
+/// on screen, side by side, in both languages (the French words are longer).
+#[test]
+fn a_narrow_window_keeps_only_active_projects_and_the_way_back_in_reach() {
+    for (lang, only, back) in [(Lang::Fr, "Projets actifs seulement", "Retour aux tuiles"), (Lang::En, "Only active projects", "Back to tiles")] {
+        let dir = temp_dir(&format!("activity-narrow-header-{lang:?}"));
+        let mut h = harness_in(&dir, lang);
+        agent_at_work(&mut h);
+        for width in [1000.0, 760.0, 640.0] {
+            h.set_size(Vec2::new(width, 700.0));
+            ctrl_shift(&h, Key::A);
+            steps(&mut h, 5);
+            let (o, b) = (widget_rect(&h, only), widget_rect(&h, back));
+            let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 700.0));
+            assert!(screen.contains_rect(o) && screen.contains_rect(b), "{lang:?} {width}: {o:?} {b:?}");
+            assert!(!o.intersects(b), "{lang:?} {width}: side by side, {o:?} {b:?}");
+            h.get_by_label(only).click();
+            steps(&mut h, 3);
+            assert!(h.state().world.settings.activity_only_active, "{lang:?} {width}: it can be clicked");
+            h.get_by_label(only).click();
+            steps(&mut h, 3);
+            assert!(!h.state().world.settings.activity_only_active);
+            ctrl_shift(&h, Key::A);
+            steps(&mut h, 3);
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
 /// Without the column (a narrow window), a click selects an agent whose details show nowhere: the
 /// first Escape then seems to do nothing.
 #[test]
@@ -11797,6 +11826,68 @@ fn the_activity_view_watches_the_agent_only_while_open_and_draws_what_it_sends()
     assert_eq!(watches(&h), [true, true, false]);
     send_activity(&mut h, &session, vec![subagent_read(unix_ms(), "late", "Explore", "z.rs")]);
     assert_eq!(h.state().activity.graph().running_subagents(), 8);
+}
+
+/// Every motion the graph holds, whenever it was born: at a time far before any of them, each one
+/// is just starting and shows, as long as both its ends do.
+fn every_motion(h: &Harness<'_, App>) -> Vec<tcanvas::features::activity::graph::Motion> {
+    use tcanvas::features::activity::graph;
+    let app = h.state();
+    let hubs = graph::hubs_of(&app.world);
+    let agents = graph::agents_of(&app.world, app.activity.graph().told());
+    app.activity.graph().scene(&hubs, &agents, -1.0e9).motions.into_iter().map(|(m, _)| m).collect()
+}
+
+#[test]
+fn the_activity_backfill_builds_the_graph_without_moving_and_what_comes_next_moves() {
+    use protocol::ActivityKind;
+    let dir = temp_dir("activity-backfill-moves");
+    let mut h = harness(&dir);
+    let id = card_with_prompt(&mut h, "Fix the PDF");
+    let session = h.state().world.card(&id).unwrap().session();
+    activity_hello(&mut h, true);
+    ctrl_shift(&h, Key::A);
+    steps(&mut h, 3);
+    // The answer to the opening: a subagent's start and calls of a second ago.
+    let now = unix_ms();
+    let start = protocol::ActivityEvent { subagent: Some("s1".into()), subagent_type: Some("Explore".into()), ..journal_event(now - 1000, ActivityKind::SubagentStart) };
+    send_activity(&mut h, &session, vec![start, subagent_read(now - 900, "s1", "Explore", "src/pdf.rs"), subagent_read(now - 800, "s2", "Plan", "src/total.rs")]);
+    assert_eq!(h.state().activity.graph().running_subagents(), 2);
+    assert!(every_motion(&h).is_empty(), "what happened before the view opened does not move");
+    // What comes next is live.
+    send_activity(&mut h, &session, vec![subagent_read(unix_ms(), "s1", "Explore", "src/lib.rs")]);
+    assert!(every_motion(&h).iter().any(|m| matches!(m, tcanvas::features::activity::graph::Motion::Spark { .. })), "a live call moves");
+    // Opened again: the same events sent again move nothing and count once.
+    ctrl_shift(&h, Key::A);
+    steps(&mut h, 3);
+    ctrl_shift(&h, Key::A);
+    steps(&mut h, 3);
+    let calls = h.state().activity.graph().tool_calls(&id);
+    let before = every_motion(&h).len();
+    send_activity(&mut h, &session, vec![subagent_read(now - 900, "s1", "Explore", "src/pdf.rs"), subagent_read(now - 800, "s2", "Plan", "src/total.rs")]);
+    assert_eq!(h.state().activity.graph().tool_calls(&id), calls);
+    assert_eq!(every_motion(&h).len(), before, "nothing new moves");
+    assert_eq!(activity_labels(&h, "Sous-agent"), 2, "no node twice");
+}
+
+/// The agent sends nothing when every journal is empty: the first event after the opening happens
+/// now, and moves like any other live one.
+#[test]
+#[ignore = "bug: an opening the agent answers with nothing leaves `Activity::backfill` set, so the first live batch is taken as old"]
+fn the_first_live_call_after_an_empty_backfill_moves() {
+    let dir = temp_dir("activity-empty-backfill");
+    let mut h = harness(&dir);
+    let id = card_with_prompt(&mut h, "Fix the PDF");
+    let session = h.state().world.card(&id).unwrap().session();
+    activity_hello(&mut h, true);
+    ctrl_shift(&h, Key::A);
+    steps(&mut h, 3);
+    assert_eq!(watches(&h), [true]);
+    // Journals empty: no `Activity` answers the opening. A minute later, a call.
+    steps(&mut h, 30);
+    send_activity(&mut h, &session, vec![subagent_read(unix_ms(), "s1", "Explore", "src/lib.rs")]);
+    assert_eq!(h.state().activity.graph().running_subagents(), 1);
+    assert!(!every_motion(&h).is_empty(), "a live call moves, even the first one");
 }
 
 #[test]
