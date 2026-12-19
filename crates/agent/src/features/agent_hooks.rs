@@ -895,16 +895,21 @@ impl Adapter {
     }
 
     /// `config` with exactly our status entries for `exe` (the task entries left as they are).
-    fn merged(&self, mut config: Value, exe: &str) -> Value {
+    fn merged(&self, config: Value, exe: &str) -> Value {
+        self.merged_for(config, exe, self.events.iter().copied())
+    }
+
+    /// `config` with exactly our status entries for `exe` and `events`.
+    fn merged_for<'e>(&self, mut config: Value, exe: &str, events: impl Iterator<Item = (&'e str, Option<&'e str>)>) -> Value {
         self.strip(&mut config, Some(Part::Status));
         if self.format == Format::Flat {
             config.as_object_mut().expect("object").entry("version").or_insert(json!(1));
         }
         let hooks = config.as_object_mut().expect("object").entry("hooks").or_insert_with(|| json!({}));
-        for (event, matcher) in self.events {
-            let list = hooks.as_object_mut().expect("hooks is an object").entry(*event).or_insert_with(|| json!([]));
+        for (event, matcher) in events {
+            let list = hooks.as_object_mut().expect("hooks is an object").entry(event).or_insert_with(|| json!([]));
             if let Some(list) = list.as_array_mut() {
-                list.push(self.our_entry(hook_command(exe, event), *matcher));
+                list.push(self.our_entry(hook_command(exe, event), matcher));
             }
         }
         config
@@ -941,12 +946,15 @@ impl Adapter {
         self.skills.map(|s| home.join(s).join(task_skill::SKILL_NAME))
     }
 
-    /// Our status hooks are all there for `exe`.
-    pub fn installed_in(&self, home: &Path, exe: &str) -> bool {
-        match read_config(&home.join(self.file)) {
-            Ok(Some(config)) => self.merged(config.clone(), exe) == config,
-            _ => false,
+    /// Whether our status hooks for `exe` are all there, or only those of the mark (an install
+    /// from before the activity journal's events), or not.
+    pub fn state_in(&self, home: &Path, exe: &str) -> AgentHooks {
+        let Ok(Some(config)) = read_config(&home.join(self.file)) else { return AgentHooks::Missing };
+        if self.merged(config.clone(), exe) == config {
+            return AgentHooks::Installed;
         }
+        let of_the_mark = self.events.iter().copied().filter(|(e, _)| state_of(e, None).is_some());
+        if self.merged_for(config.clone(), exe, of_the_mark) == config { AgentHooks::Outdated } else { AgentHooks::Missing }
     }
 
     /// The task integration is there: a session start entry in any form, and the skill
@@ -1098,16 +1106,35 @@ pub fn detected(home: &Path) -> impl Iterator<Item = &'static Adapter> + '_ {
     ADAPTERS.iter().filter(move |a| a.detected(home))
 }
 
-/// Every detected agent has our status hooks for `exe`. `None` if no agent is detected.
-pub fn all_installed(home: &Path, exe: &str) -> Option<bool> {
-    let mut any = false;
+/// The status hooks of one coding agent.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum AgentHooks {
+    Installed,
+    /// Those that set the mark are there, not the activity's (an install from an older version):
+    /// waits are noticed, the activity is not recorded.
+    Outdated,
+    Missing,
+}
+
+/// The status hooks of every detected agent, the worst first: `Missing`, else `Outdated`, else
+/// `Installed`. `None` if no agent is detected.
+pub fn all_state(home: &Path, exe: &str) -> Option<AgentHooks> {
+    let mut worst = None;
     for a in detected(home) {
-        any = true;
-        if !a.installed_in(home, exe) {
-            return Some(false);
-        }
+        let state = a.state_in(home, exe);
+        worst = Some(match (worst, state) {
+            (_, AgentHooks::Missing) | (Some(AgentHooks::Missing), _) => AgentHooks::Missing,
+            (_, AgentHooks::Outdated) | (Some(AgentHooks::Outdated), _) => AgentHooks::Outdated,
+            _ => AgentHooks::Installed,
+        });
     }
-    any.then_some(true)
+    worst
+}
+
+/// Every detected agent has our status hooks for `exe`. `None` if no agent is detected.
+#[cfg(test)]
+pub fn all_installed(home: &Path, exe: &str) -> Option<bool> {
+    all_state(home, exe).map(|s| s == AgentHooks::Installed)
 }
 
 /// The task integration's state: installed when every detected agent has it.
@@ -1795,9 +1822,9 @@ mod tests {
         let _ = fs::remove_dir_all(home);
     }
 
-    /// An install from before the activity journal (no subagent events) reads as missing, so the
-    /// app offers to install the hooks again, as for a binary that moved; installing adds the two
-    /// events in place, and uninstalling removes them with the others.
+    /// An install from before the activity journal (no subagent events) reads as outdated, so the
+    /// app offers to update the hooks (waits are noticed meanwhile); installing adds the two events
+    /// in place, and uninstalling removes them with the others.
     #[test]
     fn an_install_without_the_subagent_events_is_offered_again() {
         for (i, a) in ADAPTERS.iter().enumerate().take(2) {
@@ -1815,6 +1842,9 @@ mod tests {
             }
             fs::write(&path, serde_json::to_string_pretty(&older).unwrap()).unwrap();
             assert_eq!(all_installed(&home, EXE), Some(false), "{}: to be installed again", a.name);
+            assert_eq!(all_state(&home, EXE), Some(AgentHooks::Outdated), "{}: the mark's hooks are there", a.name);
+            // Another binary's install is missing, not outdated.
+            assert_eq!(all_state(&home, "/elsewhere/tcanvas-agent"), Some(AgentHooks::Missing), "{}", a.name);
 
             assert_eq!(changed(&install_all(&home, EXE)), vec![a.name]);
             let v = read_json(&path);

@@ -3,22 +3,30 @@
 //! - Journal: `tcanvas-agent hook <event>` (`agent_hooks::hook_cli`) appends one
 //!   `protocol::ActivityEvent` per line, for a submitted prompt, a tool call that ended, a subagent
 //!   that starts or stops, to the pane's journal:
-//!   `~/.local/state/tcanvas/activity/<socket>-<server pid>/<pane number>.jsonl` (`TCANVAS_TEST_HOME`
-//!   replaces the home). The tmux server's socket and pid name the folder: pane ids start again at
-//!   `%0` with every server, and another server's journals are never mixed in. Only the event's
-//!   kind, ids, the tool's name and a short target are kept (`target_of`): never a tool's output
-//!   nor a file's contents. The journal is a channel of its own: it never changes the `@tc_agent`
-//!   mark nor its rules, and a failure to write it (a lock held too long, a full disk) only loses
-//!   that line, never the hook nor the agent.
+//!   `~/.local/state/tcanvas/activity/<socket>-<server pid>-<server start>/<pane number>.jsonl`
+//!   (`TCANVAS_TEST_HOME` replaces the home; the start is field 22 of `/proc/<pid>/stat`, read by
+//!   the hook and by `serve` alike). The tmux server names the folder: pane ids start again at `%0`
+//!   with every server, another server's journals are never mixed in, and a pid used again by a
+//!   later server (after a reboot) never finds the old journals. Only the event's kind, ids, the
+//!   agent's folder, the tool's name, whether it failed and a short target are kept (`target_of`),
+//!   with what looks like a secret masked (`redact`): never a tool's output nor a file's contents.
+//!   Every event goes through `ActivityEvent::sanitize` before it is written. The journal is a
+//!   channel of its own: it never changes the `@tc_agent` mark nor its rules, and a failure to
+//!   write it (a lock held too long, a full disk) only loses that line, never the hook nor the agent.
 //! - Size: past `MAX_JOURNAL_BYTES` a journal is rewritten with its last `KEEP_BYTES` of whole
 //!   lines (temporary file and rename, under the journal's `flock`, so concurrent hooks never lose
 //!   a line to the rewrite). The folder is 0700 and the files 0600: a command line may be private.
 //! - Serve: on `AgentCmd::WatchActivity { on: true }` a thread lists the panes of tcanvas's own
-//!   tmux server (`protocol::tmux_socket()`, `tc_*` sessions only) every `PANES_EVERY`, and every
-//!   `TICK` reads what their journals gained, sent as `AgentEvent::Activity` per session (so at
-//!   most four batches per second, `MAX_BATCH` events each). It starts with the last
+//!   tmux server (`protocol::tmux_socket()`, `tc_*` sessions only) every `PANES_EVERY` (a failed
+//!   listing keeps the last list), and every `TICK` reads what their journals gained, sanitized
+//!   again (a journal is a file, not a promise): one `AgentEvent::Activity` per tick for all
+//!   sessions, only when something happened (so four messages per second at most, `MAX_BATCH`
+//!   events per journal in each). Every `on: true`, even while on, starts over with the last
 //!   `BACKFILL_LINES` events of each journal. Off, the thread waits for the next command and reads
-//!   nothing. Starting also removes journals untouched for `PRUNE_AFTER`.
+//!   nothing.
+//! - Pruning (`prune`), when `serve` starts and at every `on: true`: a journal untouched for
+//!   `PRUNE_AFTER` goes, with its lock and temporary files (never before its journal), and so does
+//!   the folder of a tmux server that is gone once all of it is that old.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File, OpenOptions};
@@ -31,11 +39,11 @@ use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use protocol::activity::{PATH_MAX_CHARS, TARGET_MAX_CHARS};
-use protocol::{ActivityEvent, ActivityKind, ActivityTarget, AgentEvent, SESSION_PREFIX};
+use protocol::activity::{AGENT_ID_MAX_BYTES, HOST_MAX_BYTES, NAME_MAX_BYTES, PATH_MAX_CHARS, SESSION_ID_MAX_BYTES, TARGET_MAX_CHARS, is_hidden_char};
+use protocol::{ActivityEvent, ActivityKind, ActivityTarget, AgentEvent, SESSION_PREFIX, SessionActivity};
 use serde_json::Value;
 
-use super::agent_hooks::{is_hidden_char, typed_by_user};
+use super::agent_hooks::typed_by_user;
 
 /// The journals' folder, relative to the home.
 pub const JOURNAL_DIR: &str = ".local/state/tcanvas/activity";
@@ -50,15 +58,10 @@ pub const BACKFILL_LINES: usize = 200;
 pub const MAX_BATCH: usize = 200;
 const TICK: Duration = Duration::from_millis(250);
 const PANES_EVERY: Duration = Duration::from_secs(1);
-/// Journals untouched this long are removed when watching starts (two days: "today" survives).
+/// Journals untouched this long are removed (two days: "today" survives).
 const PRUNE_AFTER: Duration = Duration::from_secs(2 * 86_400);
 /// How long a hook waits for the journal's lock before giving the line up.
 const LOCK_WAIT: Duration = Duration::from_millis(200);
-
-const SESSION_ID_MAX_BYTES: usize = 512;
-const AGENT_ID_MAX_BYTES: usize = 64;
-const NAME_MAX_BYTES: usize = 128;
-const HOST_MAX_BYTES: usize = 253;
 
 // ---------------------------------------------------------------------------------------
 // Where the journals are
@@ -72,11 +75,39 @@ pub fn journal_root(home: &Path) -> PathBuf {
     home.join(JOURNAL_DIR)
 }
 
-/// The folder of one tmux server's journals: `<socket>-<pid>`. A socket name with anything but
-/// letters, digits, `.`, `_` and `-` (or starting with a dot) has none.
-pub fn server_dir(socket: &str, server_pid: u32) -> Option<String> {
+/// When process `pid` started (field 22 of `/proc/<pid>/stat`, in clock ticks since boot): with
+/// the pid, names one process for good.
+pub fn start_time(pid: u32) -> Option<u64> {
+    parse_start_time(&fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
+}
+
+/// Field 22 of a `/proc/<pid>/stat` line. The command name (field 2) is in parentheses and may
+/// hold spaces and parentheses itself: the fields are counted from the last `)`.
+pub fn parse_start_time(stat: &str) -> Option<u64> {
+    stat.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok()
+}
+
+/// The folder of one tmux server's journals: `<socket>-<pid>-<start>`. A socket name with
+/// anything but letters, digits, `.`, `_` and `-` (or starting with a dot) has none.
+pub fn server_dir(socket: &str, server_pid: u32, start: u64) -> Option<String> {
     let fine = !socket.is_empty() && socket.len() <= 64 && !socket.starts_with('.') && socket.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
-    fine.then(|| format!("{socket}-{server_pid}"))
+    fine.then(|| format!("{socket}-{server_pid}-{start}"))
+}
+
+/// The folder of the running tmux server `server_pid` (`None`: not running, or no such folder).
+pub fn live_server_dir(socket: &str, server_pid: u32) -> Option<String> {
+    server_dir(socket, server_pid, start_time(server_pid)?)
+}
+
+/// Whether the server a journal folder is named after still runs (the same pid, started at the
+/// same time).
+fn server_alive(dir_name: &str) -> bool {
+    let mut parts = dir_name.rsplitn(3, '-');
+    let (Some(start), Some(pid), Some(_socket)) = (parts.next(), parts.next(), parts.next()) else { return false };
+    match (start.parse::<u64>(), pid.parse::<u32>()) {
+        (Ok(start), Ok(pid)) => start_time(pid) == Some(start),
+        _ => false,
+    }
 }
 
 /// A pane's journal file name: `%12` -> `12.jsonl`. Anything but a tmux pane id has none.
@@ -85,8 +116,9 @@ pub fn pane_file(pane: &str) -> Option<String> {
     (!number.is_empty() && number.len() <= 10 && number.bytes().all(|b| b.is_ascii_digit())).then(|| format!("{number}.jsonl"))
 }
 
-pub fn journal_path(home: &Path, socket: &str, server_pid: u32, pane: &str) -> Option<PathBuf> {
-    Some(journal_root(home).join(server_dir(socket, server_pid)?).join(pane_file(pane)?))
+/// A pane's journal in the folder `server_dir` (`server_dir`'s name).
+pub fn journal_path(home: &Path, server_dir: &str, pane: &str) -> Option<PathBuf> {
+    Some(journal_root(home).join(server_dir).join(pane_file(pane)?))
 }
 
 /// The tmux server a hook runs under, from `$TMUX` (`<socket path>,<server pid>,<session>`): its
@@ -115,19 +147,20 @@ pub fn kind_of(event: &str) -> Option<ActivityKind> {
 
 /// The journal line of a hook event and its payload (`None`: nothing to write). Fields are read
 /// under the names each agent uses (snake_case, or camelCase for Copilot CLI); whatever is too
-/// long, empty or holds invisible characters is left out.
+/// long, empty or holds invisible characters is left out (`ActivityEvent::sanitize`).
 pub fn event_of(event: &str, value: Option<&Value>, at_ms: u64) -> Option<ActivityEvent> {
     let kind = kind_of(event)?;
     let obj = value.and_then(Value::as_object);
     let field = |names: &[&str]| obj.and_then(|o| names.iter().find_map(|n| o.get(*n).and_then(Value::as_str))).map(str::trim).filter(|s| !s.is_empty());
-    let id = |names: &[&str], max: usize| field(names).filter(|s| s.len() <= max && !s.chars().any(is_hidden_char)).map(String::from);
+    let id = |names: &[&str], max: usize| field(names).filter(|s| s.len() <= max).map(String::from);
     // A prompt the agent submitted by itself (a subagent or a task reporting) is no prompt of the user's.
     if kind == ActivityKind::Prompt && field(&["prompt"]).is_some_and(|p| !typed_by_user(p)) {
         return None;
     }
-    let tool = (kind == ActivityKind::Tool).then(|| id(&["tool_name", "toolName"], NAME_MAX_BYTES)).flatten();
-    let target = match (kind, obj) {
-        (ActivityKind::Tool, Some(o)) => {
+    let is_tool = kind == ActivityKind::Tool;
+    let tool = is_tool.then(|| id(&["tool_name", "toolName"], NAME_MAX_BYTES)).flatten();
+    let target = match (is_tool, obj) {
+        (true, Some(o)) => {
             let input = ["tool_input", "toolInput", "toolArgs"].iter().find_map(|n| o.get(*n)).map(|v| match v {
                 // Copilot CLI gives the arguments as a JSON text.
                 Value::String(s) => serde_json::from_str(s).unwrap_or(Value::Null),
@@ -137,23 +170,49 @@ pub fn event_of(event: &str, value: Option<&Value>, at_ms: u64) -> Option<Activi
         }
         _ => None,
     };
-    Some(ActivityEvent {
+    let failed = if is_tool { obj.and_then(|o| ["tool_response", "toolResponse", "toolResult"].iter().find_map(|n| o.get(*n))).and_then(failed_of) } else { None };
+    let cwd = matches!(kind, ActivityKind::Prompt | ActivityKind::SubagentStart).then(|| field(&["cwd"]).and_then(|c| short_path(c, None))).flatten();
+    let event = ActivityEvent {
         at_ms,
         kind,
         agent_session: id(&["session_id", "sessionId"], SESSION_ID_MAX_BYTES),
         subagent: id(&["agent_id", "agentId"], AGENT_ID_MAX_BYTES),
         subagent_type: id(&["agent_type", "agentType"], NAME_MAX_BYTES),
+        cwd,
         tool,
-        tool_use_id: if kind == ActivityKind::Tool { id(&["tool_use_id", "toolUseId"], NAME_MAX_BYTES) } else { None },
+        tool_use_id: if is_tool { id(&["tool_use_id", "toolUseId"], NAME_MAX_BYTES) } else { None },
         target,
-    })
+        failed,
+    };
+    Some(event.sanitize())
 }
 
-/// What a tool call was about, from its input: a file (`file_path`, `notebook_path`,
-/// `absolute_path`, the first file of a patch), a command's first line, a URL's host, a search
-/// pattern or query, else a `path`.
+/// Whether a tool call failed, from what the tool answered, when it says so: an error flag
+/// (`is_error`), an interruption, an exit code (Claude Code's `Bash`; Codex's when it gives one),
+/// `success`. `None`: not said (a plain text, an object without any of these).
+pub fn failed_of(response: &Value) -> Option<bool> {
+    let o = response.as_object()?;
+    let flag = |names: &[&str]| names.iter().find_map(|n| o.get(*n).and_then(Value::as_bool));
+    let code = ["exit_code", "exitCode", "returnCode"].iter().find_map(|n| o.get(*n).and_then(Value::as_i64));
+    let error = flag(&["is_error", "isError"]);
+    let success = flag(&["success"]);
+    if error == Some(true) || flag(&["interrupted"]) == Some(true) || code.is_some_and(|c| c != 0) || success == Some(false) {
+        return Some(true);
+    }
+    // An interruption that did not happen says nothing about the command's own result.
+    (code == Some(0) || error == Some(false) || success == Some(true)).then_some(false)
+}
+
+/// What a tool call was about, from its input: a delegated task's description (`Task`, `Agent`),
+/// a file (`file_path`, `notebook_path`, `absolute_path`, the first file of a patch), a command's
+/// first line, a URL's host, a search pattern or query, else a `path`. Texts are masked (`redact`).
 pub fn target_of(tool: &str, input: &Value, cwd: Option<&str>) -> Option<ActivityTarget> {
     let text = |name: &str| input.get(name).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+    if ["Task", "Agent"].contains(&tool)
+        && let Some(description) = text("description")
+    {
+        return short_text(description, TARGET_MAX_CHARS).map(|text| ActivityTarget::Text { text });
+    }
     if let Some(path) = ["file_path", "notebook_path", "absolute_path"].iter().find_map(|n| text(n)) {
         return short_path(path, cwd).map(|path| ActivityTarget::File { path });
     }
@@ -168,7 +227,7 @@ pub fn target_of(tool: &str, input: &Value, cwd: Option<&str>) -> Option<Activit
         return host_of(url).map(|host| ActivityTarget::Host { host });
     }
     if let Some(pattern) = text("pattern").or_else(|| text("query")) {
-        return cut(pattern, TARGET_MAX_CHARS).map(|pattern| ActivityTarget::Search { pattern });
+        return short_text(pattern, TARGET_MAX_CHARS).map(|pattern| ActivityTarget::Search { pattern });
     }
     text("path").and_then(|p| short_path(p, cwd)).map(|path| ActivityTarget::File { path })
 }
@@ -209,9 +268,195 @@ pub fn cut(text: &str, max: usize) -> Option<String> {
     Some(short)
 }
 
-/// The first line of a command that is not blank, at most `TARGET_MAX_CHARS`.
+/// A text kept as a target: invisible characters dropped, secrets masked, then cut.
+pub fn short_text(text: &str, max: usize) -> Option<String> {
+    let visible: String = text.chars().filter(|&c| c.is_whitespace() || !is_hidden_char(c)).collect();
+    cut(&redact(&visible), max)
+}
+
+/// The first line of a command that is not blank, masked and at most `TARGET_MAX_CHARS`.
 pub fn first_line(command: &str) -> Option<String> {
-    command.lines().find(|l| !l.trim().is_empty()).and_then(|l| cut(l, TARGET_MAX_CHARS))
+    command.lines().find(|l| !l.trim().is_empty()).and_then(|l| short_text(l, TARGET_MAX_CHARS))
+}
+
+// ---------------------------------------------------------------------------------------
+// Masking secrets
+
+/// The text, words joined by one space, with what looks like a secret replaced by `***`:
+/// - the user and password of a URL (`https://me:pw@host` -> `https://***@host`);
+/// - the value after `Authorization:`, `Bearer`, `Basic` or `Digest`, and after `token` when it
+///   holds a digit;
+/// - the value of `NAME=value` or `--name=value` when a part of the name (split at `_` and `-`)
+///   is or ends with KEY, TOKEN, SECRET, PASS, PASSWORD, PASSWD, CREDENTIAL(S) or AUTH, and the
+///   next word after such an option (`--password value`, `--api-key value`);
+/// - `-p<value>` (MySQL's password, four characters or more), the password of `-u user:pass`;
+/// - any run of base64 or hex-like characters holding 16 letters and digits in a row, both kinds,
+///   and 24 characters in all (keys, tokens, long hashes).
+///
+/// A quoted value is masked up to its closing quote. Ordinary commands stay as they are.
+pub fn redact(text: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    // The next word is a value to mask (after a keyword); a user:password (after `-u`).
+    let mut mask_next = false;
+    let mut user_next = false;
+    let mut token_next = false;
+    // Inside a masked quoted value: the quote that closes it.
+    let mut quoted: Option<char> = None;
+    for word in text.split_whitespace() {
+        if let Some(q) = quoted {
+            if word.ends_with(q) {
+                quoted = None;
+            }
+            continue;
+        }
+        let bare = word.trim_start_matches(['"', '\'']);
+        let lower = bare.to_ascii_lowercase();
+        if mask_next {
+            mask_next = false;
+            if ["bearer", "basic", "digest", "token"].contains(&lower.as_str()) {
+                out.push(word.to_string());
+                mask_next = true;
+                continue;
+            }
+            if is_value(word) {
+                let (masked, open) = mask_value(word);
+                out.push(masked);
+                quoted = open;
+                continue;
+            }
+        }
+        if token_next {
+            token_next = false;
+            if is_value(word) && word.bytes().any(|b| b.is_ascii_digit()) {
+                let (masked, open) = mask_value(word);
+                out.push(masked);
+                quoted = open;
+                continue;
+            }
+        }
+        if user_next {
+            user_next = false;
+            if let Some((user, _)) = word.split_once(':') {
+                out.push(format!("{user}:***"));
+                continue;
+            }
+        }
+        if let Some(at) = lower.find("authorization:") {
+            let end = at + "authorization:".len();
+            let rest = lower[end..].trim_end_matches(['"', '\'']);
+            if rest.is_empty() || ["bearer", "basic", "digest", "token"].contains(&rest) {
+                out.push(word.to_string());
+                mask_next = true;
+            } else {
+                // The value right after the colon.
+                let quote = word.chars().last().filter(|c| matches!(c, '"' | '\'')).map(String::from).unwrap_or_default();
+                out.push(format!("{}***{quote}", &word[..word.len() - bare.len() + end]));
+            }
+            continue;
+        }
+        if ["bearer", "basic", "digest"].contains(&lower.as_str()) {
+            out.push(word.to_string());
+            mask_next = true;
+            continue;
+        }
+        // `token` alone is also an ordinary word: what follows is masked when it holds a digit.
+        if lower == "token" {
+            out.push(word.to_string());
+            token_next = true;
+            continue;
+        }
+        if word == "-u" || word == "--user" {
+            out.push(word.to_string());
+            user_next = true;
+            continue;
+        }
+        if let Some(rest) = word.strip_prefix("-u").filter(|r| !word.starts_with("--") && r.contains(':')) {
+            let user = rest.split(':').next().unwrap_or_default();
+            out.push(format!("-u{user}:***"));
+            continue;
+        }
+        if word.starts_with("-p") && !word.starts_with("--") && word.len() >= 6 && !["-print", "-print0", "-printf", "-prune", "-path", "-perm", "-pthread", "-pedantic", "-pipe"].contains(&word) {
+            out.push("-p***".into());
+            continue;
+        }
+        if let Some((name, value)) = word.split_once('=') {
+            let name_bare = name.trim_start_matches(['"', '\'']).trim_start_matches('-');
+            if !value.is_empty() && name_bare.split(['_', '-']).any(secret_name) {
+                let (masked, open) = mask_value(value);
+                out.push(format!("{name}={masked}"));
+                quoted = open;
+                continue;
+            }
+        }
+        if let Some(option) = word.strip_prefix('-')
+            && !word.contains('=')
+            && option.trim_start_matches('-').rsplit(['_', '-']).next().is_some_and(secret_name)
+        {
+            out.push(word.to_string());
+            mask_next = true;
+            continue;
+        }
+        out.push(mask_runs(&mask_userinfo(word)));
+    }
+    out.join(" ")
+}
+
+/// A part of a name that says its value is a secret.
+fn secret_name(part: &str) -> bool {
+    let part = part.to_ascii_uppercase();
+    ["KEY", "TOKEN", "SECRET", "PASS", "PASSWORD", "PASSWD", "CREDENTIAL", "CREDENTIALS", "AUTH"].iter().any(|s| part.ends_with(s))
+}
+
+/// A word that can be an option's value: not another option, not a shell operator.
+fn is_value(word: &str) -> bool {
+    !word.starts_with('-') && !["|", "||", "&&", "&", ";", ">", ">>", "<", "2>", "2>&1"].contains(&word)
+}
+
+/// `***` in place of a value, its quotes kept; a quote left open: the quote that will close it.
+fn mask_value(value: &str) -> (String, Option<char>) {
+    match value.chars().next() {
+        Some(q @ ('"' | '\'')) if value.len() > 1 && value.ends_with(q) => (format!("{q}***{q}"), None),
+        Some(q @ ('"' | '\'')) => (format!("{q}***{q}"), Some(q)),
+        _ => match value.chars().last() {
+            Some(q @ ('"' | '\'')) => (format!("***{q}"), None),
+            _ => ("***".into(), None),
+        },
+    }
+}
+
+/// A URL's user and password masked: `scheme://user:pass@host` -> `scheme://***@host`.
+fn mask_userinfo(word: &str) -> String {
+    let Some(at_scheme) = word.find("://") else { return word.to_string() };
+    let rest = &word[at_scheme + 3..];
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    match authority.rfind('@') {
+        Some(at) if authority[..at].contains(':') => format!("{}://***{}", &word[..at_scheme], &rest[at..]),
+        _ => word.to_string(),
+    }
+}
+
+/// Runs of base64 or hex-like characters (letters, digits, `+`, `=`, `_`, `-`) that look like a
+/// key: 24 characters or more, with 16 letters and digits in a row, holding both.
+fn mask_runs(word: &str) -> String {
+    let in_run = |c: char| c.is_ascii_alphanumeric() || matches!(c, '+' | '=' | '_' | '-');
+    let looks_random =
+        |run: &str| run.len() >= 24 && run.split(|c: char| !c.is_ascii_alphanumeric()).any(|s| s.len() >= 16 && s.bytes().any(|b| b.is_ascii_digit()) && s.bytes().any(|b| b.is_ascii_alphabetic()));
+    let mut out = String::with_capacity(word.len());
+    let mut run = String::new();
+    let flush = |run: &mut String, out: &mut String| {
+        out.push_str(if looks_random(run) { "***" } else { run });
+        run.clear();
+    };
+    for c in word.chars() {
+        if in_run(c) {
+            run.push(c);
+        } else {
+            flush(&mut run, &mut out);
+            out.push(c);
+        }
+    }
+    flush(&mut run, &mut out);
+    out
 }
 
 /// A path relative to `cwd` when inside it, as given otherwise; at most `PATH_MAX_CHARS`, cut at
@@ -254,7 +499,8 @@ pub fn record(event: &str, value: Option<&Value>, pane: &str) {
     let at_ms = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
     let Some(line) = event_of(event, value, at_ms) else { return };
     let Some((socket, pid)) = std::env::var("TMUX").ok().as_deref().and_then(server_of) else { return };
-    let Some(path) = journal_path(&home(), &socket, pid, pane) else { return };
+    let Some(dir) = live_server_dir(&socket, pid) else { return };
+    let Some(path) = journal_path(&home(), &dir, pane) else { return };
     let _ = append(&path, &line);
 }
 
@@ -336,15 +582,17 @@ pub struct Tail {
 }
 
 /// The events `path` gained since `tail` (`None`: never read: its last `BACKFILL_LINES`), at most
-/// `MAX_BATCH`, and where the reading stands now. Lines that do not read are skipped; a line
-/// still being written waits.
+/// `MAX_BATCH`, sanitized, and where the reading stands now. Lines that do not read are skipped; a
+/// line still being written waits.
 pub fn read_journal(path: &Path, tail: Option<&Tail>) -> (Vec<ActivityEvent>, Option<Tail>) {
     let Ok(mut file) = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path) else { return (Vec::new(), tail.cloned()) };
     let Ok(meta) = file.metadata() else { return (Vec::new(), tail.cloned()) };
     if !meta.is_file() || meta.len() > 4 * MAX_JOURNAL_BYTES {
         return (Vec::new(), tail.cloned());
     }
-    let same = tail.filter(|t| t.dev == meta.dev() && t.ino == meta.ino() && t.offset <= meta.len());
+    // The same file, never shorter than what was read, still ending there with the last line read
+    // (a file truncated in place and written again up to that point is another journal).
+    let same = tail.filter(|t| t.dev == meta.dev() && t.ino == meta.ino() && t.offset <= meta.len() && ends_with_last(&mut file, t));
     let (start, backfill) = match (tail, same) {
         (_, Some(t)) => (t.offset, false),
         (None, None) => (0, true),
@@ -371,10 +619,22 @@ pub fn read_journal(path: &Path, tail: Option<&Tail>) -> (Vec<ActivityEvent>, Op
     lines.drain(..skipped);
     lines.truncate(MAX_BATCH);
     let read_bytes: usize = lines.iter().map(|l| l.len()).sum();
-    let last = lines.last().map(|l| l.strip_suffix(b"\n").unwrap_or(l).to_vec()).or_else(|| same.and_then(|t| t.last.clone()));
-    let events = lines.iter().filter(|l| l.len() <= MAX_LINE_BYTES + 1).filter_map(|l| serde_json::from_slice::<ActivityEvent>(l).ok()).collect();
+    // Nothing new: the last line read stays the one to find again (after a rewrite too).
+    let last = lines.last().map(|l| l.strip_suffix(b"\n").unwrap_or(l).to_vec()).or_else(|| tail.and_then(|t| t.last.clone()));
+    let events = lines.iter().filter(|l| l.len() <= MAX_LINE_BYTES + 1).filter_map(|l| serde_json::from_slice::<ActivityEvent>(l).ok()).map(ActivityEvent::sanitize).collect();
     let tail = Tail { dev: meta.dev(), ino: meta.ino(), offset: start + (skipped_bytes + read_bytes) as u64, last };
     (events, Some(tail))
+}
+
+/// Whether the bytes of `file` just before `tail.offset` are the last line read, with its end.
+fn ends_with_last(file: &mut File, tail: &Tail) -> bool {
+    let Some(last) = &tail.last else { return true };
+    let n = last.len() as u64 + 1;
+    if tail.offset < n {
+        return false;
+    }
+    let mut bytes = vec![0; n as usize];
+    file.seek(SeekFrom::Start(tail.offset - n)).is_ok() && file.read_exact(&mut bytes).is_ok() && bytes[..last.len()] == last[..] && bytes[last.len()] == b'\n'
 }
 
 /// A pane of tcanvas's tmux server: its id and its session.
@@ -401,13 +661,34 @@ pub fn parse_panes(out: &str) -> Option<(u32, Vec<Pane>)> {
     Some((pid?, panes))
 }
 
-fn list_panes() -> Option<(u32, Vec<Pane>)> {
-    let out = Command::new("tmux").arg("-L").arg(protocol::tmux_socket()).args(["list-panes", "-a", "-F", "#{pid}\t#{pane_id}\t#{session_name}"]).output().ok()?;
-    out.status.success().then(|| parse_panes(&String::from_utf8_lossy(&out.stdout))).flatten()
+/// The journal folder of tcanvas's tmux server and its panes; `None`: the listing failed.
+fn list_panes() -> Option<(Option<String>, Vec<Pane>)> {
+    let socket = protocol::tmux_socket();
+    let out = Command::new("tmux").arg("-L").arg(&socket).args(["list-panes", "-a", "-F", "#{pid}\t#{pane_id}\t#{session_name}"]).output().ok()?;
+    if !out.status.success() {
+        // No server (nothing to list) is no failure; anything else keeps the last list.
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return (stderr.contains("no server running") || stderr.contains("error connecting")).then(|| (None, Vec::new()));
+    }
+    let (pid, panes) = parse_panes(&String::from_utf8_lossy(&out.stdout))?;
+    Some((live_server_dir(&socket, pid), panes))
 }
 
-/// Removes the journals (and lock files) under `root` untouched since `max_age`, and the folders
-/// left empty. Links are never followed.
+/// Our files in a journal folder: journals, their locks and temporary files.
+fn ours(name: &str) -> bool {
+    name.ends_with(".jsonl") || name.ends_with(".lock") || name.ends_with(".jsonl.tmp")
+}
+
+/// The journal a lock or temporary file goes with (`3.lock`, `3.jsonl.tmp` -> `3.jsonl`).
+fn journal_of(name: &str) -> Option<String> {
+    let stem = name.strip_suffix(".lock").or_else(|| name.strip_suffix(".jsonl.tmp"))?;
+    Some(format!("{stem}.jsonl"))
+}
+
+/// Removes, under `root`, the journals untouched since `max_age`, their lock and temporary files
+/// (only once their journal is that old or gone, and they are too), the folders of tmux servers
+/// that are gone once all our files in them are that old, and the folders left empty. Links are
+/// never followed; files that are not ours stay.
 pub fn prune(root: &Path, max_age: Duration) {
     let now = SystemTime::now();
     let old = |m: &fs::Metadata| m.modified().ok().and_then(|t| now.duration_since(t).ok()).is_some_and(|age| age > max_age);
@@ -416,26 +697,42 @@ pub fn prune(root: &Path, max_age: Duration) {
         if !dir.file_type().is_ok_and(|t| t.is_dir()) {
             continue;
         }
-        if let Ok(files) = fs::read_dir(dir.path()) {
-            for file in files.flatten() {
-                let name = file.file_name();
-                let ours = name.to_str().is_some_and(|n| n.ends_with(".jsonl") || n.ends_with(".lock") || n.ends_with(".jsonl.tmp"));
-                if ours && file.file_type().is_ok_and(|t| t.is_file()) && file.metadata().is_ok_and(|m| old(&m)) {
-                    let _ = fs::remove_file(file.path());
-                }
+        let Ok(entries) = fs::read_dir(dir.path()) else { continue };
+        // Our files and whether each is old.
+        let files: Vec<(String, PathBuf, bool)> = entries
+            .flatten()
+            .filter(|f| f.file_type().is_ok_and(|t| t.is_file()))
+            .filter_map(|f| {
+                let name = f.file_name().into_string().ok().filter(|n| ours(n))?;
+                Some((name, f.path(), f.metadata().is_ok_and(|m| old(&m))))
+            })
+            .collect();
+        let gone = files.iter().all(|(_, _, old)| *old) && !server_alive(&dir.file_name().to_string_lossy());
+        let journal_old = |journal: &str| files.iter().find(|(n, _, _)| n == journal).is_none_or(|(_, _, old)| *old);
+        for (name, path, is_old) in &files {
+            let remove = gone
+                || match journal_of(name) {
+                    Some(journal) => *is_old && journal_old(&journal),
+                    None => *is_old,
+                };
+            if remove {
+                let _ = fs::remove_file(path);
             }
         }
         let _ = fs::remove_dir(dir.path());
     }
 }
 
-/// The thread that sends the activity while it is asked for: `true` starts, `false` stops.
+/// The thread that sends the activity while it is asked for: `true` starts (or starts over),
+/// `false` stops. It prunes the journals once when it starts.
 pub fn spawn(send: impl Fn(&AgentEvent) + Send + 'static) -> Sender<bool> {
     let (tx, rx) = mpsc::channel::<bool>();
     thread::spawn(move || {
+        prune(&journal_root(&home()), PRUNE_AFTER);
         let mut on = false;
         let mut tails: HashMap<PathBuf, Tail> = HashMap::new();
-        let mut panes: Option<(Instant, u32, Vec<Pane>)> = None;
+        // When the panes were last listed, the server's journal folder, its panes.
+        let mut panes: Option<(Instant, Option<String>, Vec<Pane>)> = None;
         loop {
             let asked = if on {
                 match rx.recv_timeout(TICK) {
@@ -453,27 +750,30 @@ pub fn spawn(send: impl Fn(&AgentEvent) + Send + 'static) -> Sender<bool> {
                 while let Ok(v) = rx.try_recv() {
                     wanted = v;
                 }
-                if wanted != on {
-                    on = wanted;
-                    tails.clear();
-                    panes = None;
-                    if on {
-                        prune(&journal_root(&home()), PRUNE_AFTER);
-                    }
+                // Every `on: true` starts over: the app may have lost what it had.
+                on = wanted;
+                tails.clear();
+                panes = None;
+                if on {
+                    prune(&journal_root(&home()), PRUNE_AFTER);
                 }
             }
             if !on {
                 continue;
             }
             if panes.as_ref().is_none_or(|(at, _, _)| at.elapsed() >= PANES_EVERY) {
-                panes = list_panes().map(|(pid, list)| (Instant::now(), pid, list)).or(Some((Instant::now(), 0, Vec::new())));
+                panes = match (list_panes(), panes.take()) {
+                    (Some((dir, list)), _) => Some((Instant::now(), dir, list)),
+                    // A failed listing keeps the panes known so far.
+                    (None, Some((_, dir, list))) => Some((Instant::now(), dir, list)),
+                    (None, None) => Some((Instant::now(), None, Vec::new())),
+                };
             }
-            let Some((_, pid, list)) = panes.as_ref() else { continue };
-            let socket = protocol::tmux_socket();
+            let Some((_, Some(dir), list)) = panes.as_ref() else { continue };
             let home = home();
             let mut batches: BTreeMap<&str, Vec<ActivityEvent>> = BTreeMap::new();
             for pane in list {
-                let Some(path) = journal_path(&home, &socket, *pid, &pane.id) else { continue };
+                let Some(path) = journal_path(&home, dir, &pane.id) else { continue };
                 let (events, tail) = read_journal(&path, tails.get(&path));
                 match tail {
                     Some(t) => tails.insert(path, t),
@@ -484,11 +784,18 @@ pub fn spawn(send: impl Fn(&AgentEvent) + Send + 'static) -> Sender<bool> {
                 }
             }
             // Journals of panes gone are forgotten.
-            tails.retain(|path, _| list.iter().any(|p| journal_path(&home, &socket, *pid, &p.id).as_deref() == Some(path.as_path())));
-            for (session, mut events) in batches {
-                events.sort_by_key(|e| e.at_ms);
-                send(&AgentEvent::Activity { session: session.to_string(), events });
+            tails.retain(|path, _| list.iter().any(|p| journal_path(&home, dir, &p.id).as_deref() == Some(path.as_path())));
+            if batches.is_empty() {
+                continue;
             }
+            let sessions = batches
+                .into_iter()
+                .map(|(session, mut events)| {
+                    events.sort_by_key(|e| e.at_ms);
+                    SessionActivity { session: session.to_string(), events }
+                })
+                .collect();
+            send(&AgentEvent::Activity { sessions });
         }
     });
     tx
@@ -508,12 +815,31 @@ mod tests {
         for bad in ["12", "%", "%1/../x", "%-1", "%12a", "%99999999999"] {
             assert_eq!(pane_file(bad), None, "{bad}");
         }
-        assert_eq!(server_dir("tcanvas", 9).as_deref(), Some("tcanvas-9"));
+        assert_eq!(server_dir("tcanvas", 9, 1234).as_deref(), Some("tcanvas-9-1234"));
         for bad in ["", "..", ".hidden", "a/b", "a b"] {
-            assert_eq!(server_dir(bad, 9), None, "{bad}");
+            assert_eq!(server_dir(bad, 9, 1), None, "{bad}");
         }
         let home = Path::new("/home/me");
-        assert_eq!(journal_path(home, "tcanvas", 9, "%3").unwrap(), Path::new("/home/me/.local/state/tcanvas/activity/tcanvas-9/3.jsonl"));
+        assert_eq!(journal_path(home, "tcanvas-9-1234", "%3").unwrap(), Path::new("/home/me/.local/state/tcanvas/activity/tcanvas-9-1234/3.jsonl"));
+    }
+
+    /// A server's folder holds its start time: a pid used again by a later server (a reboot)
+    /// names another folder, and the old journals are never sent for the new panes.
+    #[test]
+    fn a_server_is_its_pid_and_its_start() {
+        let stat = "4242 (tmux: server) S 1 4242 4242 0 -1 4194624 1 0 0 0 0 0 0 0 20 0 1 0 987654 1000 100";
+        assert_eq!(parse_start_time(stat), Some(987654));
+        // A command name with spaces and parentheses.
+        assert_eq!(parse_start_time("7 (a) b (c)) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 55 1 1"), Some(55));
+        assert_eq!(parse_start_time("garbage"), None);
+        let me = std::process::id();
+        let start = start_time(me).expect("this process has a start time");
+        let dir = live_server_dir("tcanvas", me).unwrap();
+        assert_eq!(dir, format!("tcanvas-{me}-{start}"));
+        assert!(server_alive(&dir));
+        assert!(!server_alive(&format!("tcanvas-{me}-{}", start + 1)), "same pid, another start: another server");
+        assert!(!server_alive(&format!("tcanvas-{me}")), "a folder of the older form is never a live server");
+        assert_eq!(start_time(u32::MAX), None);
     }
 
     #[test]
@@ -532,13 +858,15 @@ mod tests {
                 agent_session: Some("4f1c".into()),
                 subagent: None,
                 subagent_type: None,
+                cwd: None,
                 tool: Some("Edit".into()),
                 tool_use_id: Some("toolu_01ABC".into()),
                 target: Some(ActivityTarget::File { path: "src/pdf.rs".into() }),
+                failed: Some(false),
             }
         );
         let line = serde_json::to_string(&e).unwrap();
-        assert!(!line.contains("secret") && !line.contains("success"), "never the input's contents nor the output: {line}");
+        assert!(!line.contains("secret") && !line.contains("success") && !line.contains("/home/me/api\""), "never the input's contents nor the output: {line}");
 
         let mut sub = main.clone();
         sub["agent_id"] = json!("a1b2c3");
@@ -555,9 +883,10 @@ mod tests {
         let start = json!({"session_id": "4f1c", "cwd": "/home/me/api", "hook_event_name": "SubagentStart", "agent_id": "a1b2c3", "agent_type": "general-purpose"});
         let e = event_of("SubagentStart", Some(&start), 1).unwrap();
         assert_eq!((e.kind, e.subagent.as_deref(), e.subagent_type.as_deref(), e.tool, e.target), (ActivityKind::SubagentStart, Some("a1b2c3"), Some("general-purpose"), None, None));
+        assert_eq!(e.cwd.as_deref(), Some("/home/me/api"), "the folder ties a closed terminal's subagent to its project");
         let stop = json!({"session_id": "4f1c", "hook_event_name": "SubagentStop", "agent_id": "a1b2c3", "agent_type": "general-purpose", "agent_transcript_path": "/x/agent-a1b2c3.jsonl", "last_assistant_message": "private"});
         let e = event_of("SubagentStop", Some(&stop), 2).unwrap();
-        assert_eq!((e.kind, e.subagent.as_deref()), (ActivityKind::SubagentStop, Some("a1b2c3")));
+        assert_eq!((e.kind, e.subagent.as_deref(), e.cwd.as_deref()), (ActivityKind::SubagentStop, Some("a1b2c3"), None));
         assert!(!serde_json::to_string(&e).unwrap().contains("private"));
         // Codex: the same events, its parent's session id, a turn id.
         let codex = json!({"session_id": "019a-codex", "turn_id": "t1", "cwd": "/home/me/api", "hook_event_name": "SubagentStart", "agent_id": "c9", "agent_type": "worker", "permission_mode": "default", "model": "gpt-5"});
@@ -605,7 +934,9 @@ mod tests {
     fn prompts_are_the_users_only_and_carry_no_text() {
         let typed = json!({"session_id": "4f1c", "prompt": "add the taxes to the PDF total"});
         let e = event_of("UserPromptSubmit", Some(&typed), 1).unwrap();
-        assert_eq!((e.kind, e.agent_session.as_deref(), e.target.as_ref()), (ActivityKind::Prompt, Some("4f1c"), None));
+        assert_eq!((e.kind, e.agent_session.as_deref(), e.target.as_ref(), e.cwd.as_deref()), (ActivityKind::Prompt, Some("4f1c"), None, None));
+        let with_cwd = json!({"session_id": "4f1c", "cwd": "/home/me/api", "prompt": "go"});
+        assert_eq!(event_of("UserPromptSubmit", Some(&with_cwd), 1).unwrap().cwd.as_deref(), Some("/home/me/api"));
         assert!(!serde_json::to_string(&e).unwrap().contains("taxes"));
         let automatic = json!({"session_id": "4f1c", "prompt": "<task-notification>done</task-notification>"});
         assert_eq!(event_of("UserPromptSubmit", Some(&automatic), 1), None);
@@ -634,7 +965,88 @@ mod tests {
         assert_eq!(target_of("Grep", &json!({"pattern": "fn total", "path": "/w/src"}), Some("/w")), Some(ActivityTarget::Search { pattern: "fn total".into() }));
         assert_eq!(target_of("WebSearch", &json!({"query": "egui painter"}), None), Some(ActivityTarget::Search { pattern: "egui painter".into() }));
         assert_eq!(target_of("LS", &json!({"path": "/w/src"}), Some("/w")), Some(ActivityTarget::File { path: "src".into() }));
-        assert_eq!(target_of("Task", &json!({"description": "x", "prompt": "y"}), None), None);
+        assert_eq!(target_of("Task", &json!({"description": "Find the PDF code", "prompt": "long private brief"}), None), Some(ActivityTarget::Text { text: "Find the PDF code".into() }));
+        assert_eq!(target_of("Agent", &json!({"description": "Check with key sk-ant-api03-AbC1234567890defGhi"}), None), Some(ActivityTarget::Text { text: "Check with key ***".into() }));
+        let long = target_of("Task", &json!({"description": "word ".repeat(40)}), None).unwrap();
+        assert!(matches!(&long, ActivityTarget::Text { text } if text.chars().count() == TARGET_MAX_CHARS), "{long:?}");
+        // Another tool's description is no target.
+        assert_eq!(target_of("Bash", &json!({"description": "x"}), None), None);
+    }
+
+    #[test]
+    fn a_tool_call_says_whether_it_failed_when_its_answer_does() {
+        let call = |response: Value| event_of("PostToolUse", Some(&json!({"tool_name": "Bash", "tool_input": {"command": "x"}, "tool_response": response})), 1).unwrap().failed;
+        // Claude Code's Bash.
+        assert_eq!(call(json!({"stdout": "", "stderr": "", "interrupted": true})), Some(true));
+        assert_eq!(call(json!({"stdout": "", "stderr": "boom", "interrupted": false})), None, "not interrupted says nothing of the result");
+        assert_eq!(call(json!({"stdout": "", "exit_code": 2})), Some(true));
+        assert_eq!(call(json!({"stdout": "", "exit_code": 0})), Some(false));
+        assert_eq!(call(json!({"is_error": true})), Some(true));
+        assert_eq!(call(json!({"success": true})), Some(false));
+        assert_eq!(call(json!({"success": false})), Some(true));
+        // Codex: an exit code when it gives one, else nothing said.
+        assert_eq!(call(json!({"exitCode": 1})), Some(true));
+        assert_eq!(call(json!("plain output")), None);
+        assert_eq!(event_of("PostToolUse", Some(&json!({"tool_name": "Bash"})), 1).unwrap().failed, None);
+        // Never on other events.
+        assert_eq!(event_of("SubagentStop", Some(&json!({"tool_response": {"is_error": true}})), 1).unwrap().failed, None);
+    }
+
+    #[test]
+    fn secrets_are_masked() {
+        let cases = [
+            ("git clone https://me:hunter2@example.com/r.git", "git clone https://***@example.com/r.git"),
+            ("curl -H 'Authorization: Bearer abc.def' https://x", "curl -H 'Authorization: Bearer ***' https://x"),
+            ("curl -H \"Authorization: token abc\" x", "curl -H \"Authorization: token ***\" x"),
+            ("curl -H 'Authorization:Basic dXNlcjpwYXNz' x", "curl -H 'Authorization:Basic ***' x"),
+            ("curl -H 'authorization:abc' x", "curl -H 'authorization:***' x"),
+            ("http GET x Bearer abc", "http GET x Bearer ***"),
+            ("gh auth login --with-token token 1234abcd", "gh auth login --with-token token ***"),
+            ("API_KEY=abc cargo run", "API_KEY=*** cargo run"),
+            ("export GITHUB_TOKEN=ghp_1", "export GITHUB_TOKEN=***"),
+            ("PGPASSWORD='a b c' psql", "PGPASSWORD='***' psql"),
+            ("env aws_secret_access_key=\"x\" y", "env aws_secret_access_key=\"***\" y"),
+            ("tool --password=pw --user me", "tool --password=*** --user me"),
+            ("tool --password pw next", "tool --password *** next"),
+            ("tool --api-key \"k1 k2\" next", "tool --api-key \"***\" next"),
+            ("mysql -uroot -psecretpw db", "mysql -uroot -p*** db"),
+            ("curl -u admin:pw https://x", "curl -u admin:*** https://x"),
+            ("curl -uadmin:pw https://x", "curl -uadmin:*** https://x"),
+            ("CREDENTIALS=a OAUTH_TOKEN=b AUTH=c x", "CREDENTIALS=*** OAUTH_TOKEN=*** AUTH=*** x"),
+            ("echo eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0", "echo ***.***"),
+            ("git show 3f2a9c1d8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39", "git show ***"),
+            ("use sk-ant-api03-AbC1234567890defGhi-xyz", "use ***"),
+            ("cat /home/me/x/AKIAIOSFODNN7EXAMPLEKEYS99/conf", "cat /home/me/x/***/conf"),
+        ];
+        for (raw, masked) in cases {
+            assert_eq!(redact(raw), masked, "{raw}");
+        }
+        // Ordinary commands stay readable.
+        for plain in [
+            "cargo test --workspace -p tcanvas-agent",
+            "git commit -m \"fix: refresh the token list\"",
+            "rg -n 'fn total' src/features/activity.rs",
+            "mkdir -p a/b && cp -pr a c",
+            "find . -name '*.rs' -print -prune -path x",
+            "ssh -p 2222 me@host",
+            "git log --author=me --since=2.days",
+            "export PATH=$PATH:/home/me/.cargo/bin RUST_LOG=debug",
+            "curl https://docs.rs/tcanvas?q=1",
+            "ls -la /home/me/projects/some-long-directory-name-here",
+            "cargo test test_some_very_long_function_name_2",
+            "npm run build -- --max-tokens 100",
+            "docker run 550e8400-e29b-41d4-a716-446655440000",
+            "git checkout feature/internationalization-of-the-ui",
+            "gcc -pthread -pedantic -pipe x.c",
+            "sort -u file",
+        ] {
+            assert_eq!(redact(plain), plain);
+        }
+        // Through the targets: before the cut, so that a cut never leaves half a secret.
+        let long = format!("{}TOKEN=abcdefghijklmnop", "x ".repeat(35));
+        assert!(first_line(&long).unwrap().ends_with("TOKEN=***"), "{:?}", first_line(&long));
+        assert_eq!(target_of("Grep", &json!({"pattern": "password=hunter2"}), None), Some(ActivityTarget::Search { pattern: "password=***".into() }));
+        assert_eq!(first_line("echo API_\u{200b}KEY=abc").as_deref(), Some("echo API_KEY=***"), "an invisible character hides nothing");
     }
 
     struct Scratch(PathBuf);
@@ -655,9 +1067,11 @@ mod tests {
             agent_session: Some("s".into()),
             subagent: None,
             subagent_type: None,
+            cwd: None,
             tool: Some("Bash".into()),
             tool_use_id: None,
             target: Some(ActivityTarget::Command { line: "x".repeat(60) }),
+            failed: None,
         }
     }
 
@@ -733,6 +1147,25 @@ mod tests {
         assert_eq!(events.iter().map(|e| e.at_ms).collect::<Vec<_>>(), (1000 + MAX_BATCH as u64..1000 + MAX_BATCH as u64 + 5).collect::<Vec<_>>());
     }
 
+    /// What is read back from a journal is sanitized again: anyone of the user's could have
+    /// written the file.
+    #[test]
+    fn what_a_journal_holds_is_sanitized_when_read() {
+        let dir = scratch("read-sanitize");
+        let path = dir.0.join("tcanvas-1-1/0.jsonl");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let forged = format!(
+            "{}\n{}\n",
+            json!({"at_ms": 1, "kind": "tool", "tool": "Bash\u{202e}", "agent_session": "s".repeat(600), "target": {"kind": "Command", "line": "x".repeat(500)}, "cwd": "/w\u{7}"}),
+            json!({"at_ms": 2, "kind": "tool", "tool": "Edit", "target": {"kind": "File", "path": "src/a.rs"}})
+        );
+        fs::write(&path, forged).unwrap();
+        let (events, _) = read_journal(&path, None);
+        assert_eq!(events.len(), 2);
+        assert_eq!((events[0].tool.as_ref(), events[0].agent_session.as_ref(), events[0].target.as_ref(), events[0].cwd.as_ref()), (None, None, None, None));
+        assert_eq!(events[1].target, Some(ActivityTarget::File { path: "src/a.rs".into() }));
+    }
+
     #[test]
     fn panes_of_tcanvas_sessions_only() {
         let out = "77\t%0\ttc_a\n77\t%1\tmine\n77\t%2\ttc_b\tx\nbad line\n";
@@ -742,23 +1175,66 @@ mod tests {
         assert_eq!(parse_panes(""), None);
     }
 
+    fn age(path: &Path, secs: u64) {
+        File::options().write(true).open(path).unwrap().set_modified(SystemTime::now() - Duration::from_secs(secs)).unwrap();
+    }
+
     #[test]
     fn old_journals_are_pruned() {
         let dir = scratch("prune");
-        let server = dir.0.join("tcanvas-1");
+        let hour = Duration::from_secs(3600);
+        // A live server (this process stands for it): its journals go one by one.
+        let server = dir.0.join(live_server_dir("tcanvas", std::process::id()).unwrap());
         append(&server.join("1.jsonl"), &tool(1)).unwrap();
         fs::write(server.join("notes.txt"), "kept").unwrap();
-        prune(&dir.0, Duration::from_secs(3600));
+        prune(&dir.0, hour);
         assert!(server.join("1.jsonl").exists(), "recent: kept");
-        let long_ago = SystemTime::now() - Duration::from_secs(3 * 3600);
         for name in ["1.jsonl", "1.lock", "notes.txt"] {
-            File::options().write(true).open(server.join(name)).unwrap().set_modified(long_ago).unwrap();
+            age(&server.join(name), 3 * 3600);
         }
-        prune(&dir.0, Duration::from_secs(3600));
+        prune(&dir.0, hour);
         assert!(!server.join("1.jsonl").exists() && !server.join("1.lock").exists());
         assert!(server.join("notes.txt").exists(), "only our files");
         fs::remove_file(server.join("notes.txt")).unwrap();
-        prune(&dir.0, Duration::from_secs(3600));
+        prune(&dir.0, hour);
         assert!(!server.exists(), "an empty folder goes");
+
+        // A lock or a temporary file never goes before its journal, even old.
+        append(&server.join("2.jsonl"), &tool(1)).unwrap();
+        fs::write(server.join("2.jsonl.tmp"), "").unwrap();
+        age(&server.join("2.lock"), 3 * 3600);
+        age(&server.join("2.jsonl.tmp"), 3 * 3600);
+        prune(&dir.0, hour);
+        assert!(server.join("2.lock").exists() && server.join("2.jsonl.tmp").exists(), "its journal is recent");
+        // A recent lock stays even without its journal: a hook may be about to write it.
+        fs::remove_file(server.join("2.jsonl")).unwrap();
+        fs::remove_file(server.join("2.jsonl.tmp")).unwrap();
+        fs::write(server.join("2.lock"), "").unwrap();
+        prune(&dir.0, hour);
+        assert!(server.join("2.lock").exists(), "a recent lock stays");
+        age(&server.join("2.lock"), 3 * 3600);
+        prune(&dir.0, hour);
+        assert!(!server.exists(), "an old lock without its journal goes");
+
+        // A server that is gone (or a folder of the older form): all of it goes once it is old.
+        for name in ["tcanvas-1-1", "tcanvas-77"] {
+            let gone = dir.0.join(name);
+            append(&gone.join("3.jsonl"), &tool(1)).unwrap();
+            prune(&dir.0, hour);
+            assert!(gone.join("3.jsonl").exists(), "{name}: recent");
+            age(&gone.join("3.jsonl"), 3 * 3600);
+            age(&gone.join("3.lock"), 3 * 3600);
+            prune(&dir.0, hour);
+            assert!(!gone.exists(), "{name}: old and gone");
+        }
+        // A link in place of a folder is never followed.
+        let elsewhere = dir.0.join("elsewhere");
+        append(&elsewhere.join("4.jsonl"), &tool(1)).unwrap();
+        age(&elsewhere.join("4.jsonl"), 3 * 3600);
+        let root = dir.0.join("root");
+        fs::create_dir_all(&root).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, root.join("tcanvas-5-5")).unwrap();
+        prune(&root, hour);
+        assert!(elsewhere.join("4.jsonl").exists());
     }
 }

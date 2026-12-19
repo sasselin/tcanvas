@@ -7,7 +7,7 @@ pub mod activity;
 pub mod coding_agent;
 pub mod task_command;
 
-pub use activity::{ActivityEvent, ActivityKind, ActivityTarget};
+pub use activity::{ActivityEvent, ActivityKind, ActivityTarget, SessionActivity};
 
 /// A branch name git accepts, by the rules of `git check-ref-format --branch` (the agent asks
 /// git itself), never one that could pass for an option or a revision.
@@ -1979,6 +1979,11 @@ pub enum AgentEvent {
         /// The agent answers `AgentCmd::WatchActivity` (missing from older agents).
         #[serde(default)]
         activity: bool,
+        /// With `Hooks::Missing`: what misses is only what a newer agent adds to an install of
+        /// ours (the activity's events), so waits are noticed already. A field of its own, so that
+        /// an older app still reads `hooks` (missing from older agents).
+        #[serde(default)]
+        hooks_outdated: bool,
     },
     /// A subscribed task list, on subscribing and whenever it changes.
     Tasks(Box<TaskBoard>),
@@ -2003,6 +2008,9 @@ pub enum AgentEvent {
     /// Hooks state after `AgentCmd::InstallHooks`.
     HooksChanged {
         hooks: Hooks,
+        /// As `Hello::hooks_outdated`.
+        #[serde(default)]
+        hooks_outdated: bool,
     },
     /// The task integration's state after `AgentCmd::SetTaskHooks`; `problem`
     /// (`Problem::HooksFailed`): what failed, per agent, while the others were done.
@@ -2151,11 +2159,11 @@ pub enum AgentEvent {
         path: String,
         detail: String,
     },
-    /// What the coding agents of a session did since the last batch, oldest first, while
-    /// `AgentCmd::WatchActivity` is on (a few batches per second at most).
+    /// What the coding agents did since the last batch, per session, while
+    /// `AgentCmd::WatchActivity` is on: one message per tick of the agent's reading (four per
+    /// second at most), only when something happened.
     Activity {
-        session: String,
-        events: Vec<ActivityEvent>,
+        sessions: Vec<SessionActivity>,
     },
 }
 
@@ -2165,8 +2173,8 @@ pub enum AgentCmd {
     Kill {
         session: String,
     },
-    /// Start (`on`) or stop sending `AgentEvent::Activity`. Started, the agent first sends the
-    /// latest events of each journal, then the new ones.
+    /// Start (`on`) or stop sending `AgentEvent::Activity`. Each `on: true` (even while already
+    /// on) starts over: the agent sends the latest events of each journal again, then the new ones.
     WatchActivity {
         on: bool,
     },
@@ -2989,12 +2997,15 @@ mod tests {
                 review: true,
                 merge: true,
                 activity: true,
+                hooks_outdated: hooks == Hooks::Missing,
                 shell: None,
             };
             assert_eq!(decode::<AgentEvent>(&encode(&ev)).unwrap(), ev);
-            let ev = AgentEvent::HooksChanged { hooks };
+            let ev = AgentEvent::HooksChanged { hooks, hooks_outdated: hooks == Hooks::Missing };
             assert_eq!(decode::<AgentEvent>(&encode(&ev)).unwrap(), ev);
         }
+        // An older agent's answer: not outdated.
+        assert_eq!(decode::<AgentEvent>(r#"{"type":"HooksChanged","hooks":"Missing"}"#).unwrap(), AgentEvent::HooksChanged { hooks: Hooks::Missing, hooks_outdated: false });
         let ev = AgentEvent::Error { problem: Problem::HooksFailed { detail: "read-only".into() } };
         assert_eq!(decode::<AgentEvent>(&encode(&ev)).unwrap(), ev);
         for task_hooks in [TaskHooks::Installed, TaskHooks::Missing, TaskHooks::Unsupported] {

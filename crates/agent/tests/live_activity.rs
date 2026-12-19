@@ -69,15 +69,26 @@ impl Agent {
         }
         panic!("expected: {what}");
     }
-    /// The activity of `session` until `n` events came (failing on more).
+    /// The activity of `session` until `n` events came (failing on more, and on any activity of
+    /// another session).
     fn activity(&self, session: &str, n: usize) -> Vec<ActivityEvent> {
         let mut got = Vec::new();
         while got.len() < n {
-            let AgentEvent::Activity { events, .. } = self.wait("activity", |ev| matches!(ev, AgentEvent::Activity { session: s, .. } if s == session)) else { unreachable!() };
-            got.extend(events);
+            let AgentEvent::Activity { sessions } = self.wait("activity", |ev| matches!(ev, AgentEvent::Activity { .. })) else { unreachable!() };
+            for s in sessions {
+                assert_eq!(s.session, session, "only the watched card's session: {:?}", s.events);
+                assert!(!s.events.is_empty(), "a session without events is not sent");
+                got.extend(s.events);
+            }
         }
         assert_eq!(got.len(), n, "{got:#?}");
         got
+    }
+    /// Waits until the agent read every command sent so far: a listing asked last is answered
+    /// only once the commands before it went where they go.
+    fn read_all(&mut self) {
+        self.send(&AgentCmd::ListDir { path: "/".into() });
+        self.wait("the listing after the commands", |ev| matches!(ev, AgentEvent::DirListing(_)));
     }
     /// Nothing about the activity for a while.
     fn no_activity(&self, for_: Duration) {
@@ -127,7 +138,10 @@ fn hook_events_reach_the_app_only_while_it_watches() {
     let server_pid = server.tmux(&["display", "-p", "#{pid}"]);
     let pane = server.tmux(&["display", "-p", "-t", session, "#{pane_id}"]);
     let other_pane = server.tmux(&["display", "-p", "-t", "mine", "#{pane_id}"]);
-    let journal = |pane: &str| home.join(format!(".local/state/tcanvas/activity/{socket}-{server_pid}/{}.jsonl", pane.trim_start_matches('%')));
+    // The server's start time (field 22 of its stat) names the folder with its pid.
+    let stat = std::fs::read_to_string(format!("/proc/{server_pid}/stat")).unwrap();
+    let start = stat.rsplit_once(')').unwrap().1.split_whitespace().nth(19).unwrap().to_string();
+    let journal = |pane: &str| home.join(format!(".local/state/tcanvas/activity/{socket}-{server_pid}-{start}/{}.jsonl", pane.trim_start_matches('%')));
 
     // Payloads: a prompt, a tool of the main agent, a subagent that runs a command, and stops.
     let dir = home.join("payloads");
@@ -161,6 +175,37 @@ fn hook_events_reach_the_app_only_while_it_watches() {
     assert!(!text.contains("private") && !text.contains("taxes") && !text.contains("second line"), "never contents: {text}");
     // The subagent's events left the mark to the tool calls.
     assert!(server.tmux(&["display", "-p", "-t", session, "#{@tc_agent}"]).starts_with("working "));
+
+    // After a turn end, a subagent that starts and stops changes neither the mark nor the
+    // pending question (`ready` or `background` stays as the turn end left it).
+    let mark = || (server.tmux(&["display", "-p", "-t", session, "#{@tc_agent}"]), server.tmux(&["display", "-p", "-t", session, "#{@tc_agent_question}"]));
+    let sub = dir.join("sub.json");
+    std::fs::write(&sub, serde_json::json!({"session_id": "s1", "cwd": "/home/me/api", "agent_id": "a2", "agent_type": "Explore"}).to_string()).unwrap();
+    // A stand-in agent reading the terminal (a turn end is `ready` only for an agent that can be
+    // typed to): each line it reads is a hook it runs, until `quit`.
+    std::fs::write(dir.join("agent.sh"), format!("while read event file; do [ \"$event\" = quit ] && break; '{AGENT}' hook $event <\"$file\" >/dev/null; done\n")).unwrap();
+    server.type_line(session, &format!("sh '{}'", dir.join("agent.sh").display()));
+    let mut lines = payloads.len();
+    for (state, behind) in [("ready", serde_json::json!([])), ("background", serde_json::json!([{"type": "subagent", "status": "running"}]))] {
+        let stop = dir.join(format!("stop-{state}.json"));
+        std::fs::write(&stop, serde_json::json!({"session_id": "s1", "cwd": "/home/me/api", "hook_event_name": "Stop", "background_tasks": behind}).to_string()).unwrap();
+        server.type_line(session, "UserPromptSubmit /dev/null");
+        server.type_line(session, &format!("Stop {}", stop.display()));
+        lines += 1;
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !mark().0.starts_with(&format!("{state} ")) {
+            assert!(Instant::now() < deadline, "no turn end ({state}): {:?}", mark());
+            thread::sleep(Duration::from_millis(50));
+        }
+        let after_stop = mark();
+        server.type_line(session, &format!("SubagentStart {}", sub.display()));
+        server.type_line(session, &format!("SubagentStop {}", sub.display()));
+        lines += 2;
+        wait_lines(&journal(&pane), lines);
+        assert_eq!(mark(), after_stop, "{state}: subagent events never move the mark");
+    }
+    server.type_line(session, "quit");
+    let journaled = lines;
     // The other session's pane writes its own journal, never sent.
     server.type_line("mine", &format!("'{AGENT}' hook PostToolUse <'{}' >/dev/null", later.display()));
     wait_lines(&journal(&other_pane), 1);
@@ -179,14 +224,17 @@ fn hook_events_reach_the_app_only_while_it_watches() {
     agent.no_activity(Duration::from_millis(800));
 
     agent.send(&AgentCmd::WatchActivity { on: true });
-    let got = agent.activity(session, payloads.len());
+    let got = agent.activity(session, journaled);
     let kinds: Vec<ActivityKind> = got.iter().map(|e| e.kind).collect();
-    assert_eq!(kinds, [ActivityKind::Prompt, ActivityKind::Tool, ActivityKind::SubagentStart, ActivityKind::Tool, ActivityKind::SubagentStop]);
+    use ActivityKind::*;
+    assert_eq!(kinds, [Prompt, Tool, SubagentStart, Tool, SubagentStop, Prompt, SubagentStart, SubagentStop, Prompt, SubagentStart, SubagentStop]);
+    assert_eq!((got[0].cwd.as_deref(), got[2].cwd.as_deref()), (Some("/home/me/api"), None), "the prompt's folder; the subagent's payload had none");
+    assert_eq!((got[5].cwd.as_deref(), got[6].cwd.as_deref()), (None, Some("/home/me/api")));
     assert_eq!(got[1].target, Some(ActivityTarget::File { path: "src/pdf.rs".into() }));
     assert_eq!((got[1].subagent.as_deref(), got[1].tool_use_id.as_deref()), (None, Some("toolu_1")));
     assert_eq!((got[3].subagent.as_deref(), got[3].subagent_type.as_deref()), (Some("a1"), Some("Explore")));
     assert_eq!(got[3].target, Some(ActivityTarget::Command { line: "cargo test".into() }));
-    assert!(got.iter().all(|e| e.agent_session.as_deref() == Some("s1")));
+    assert!(got.iter().filter(|e| e.cwd.is_some() || e.kind != Prompt).all(|e| e.agent_session.as_deref() == Some("s1")));
 
     // A new event: sent once, alone.
     server.type_line(session, &format!("'{AGENT}' hook PostToolUse <'{}' >/dev/null", later.display()));
@@ -194,16 +242,21 @@ fn hook_events_reach_the_app_only_while_it_watches() {
     assert_eq!(got[0].target, Some(ActivityTarget::Host { host: "docs.rs".into() }));
     agent.no_activity(Duration::from_millis(800));
 
-    // Stopped: nothing more is sent.
+    // Asked again while on: everything again (the app may have lost it), then nothing more.
+    agent.send(&AgentCmd::WatchActivity { on: true });
+    assert_eq!(agent.activity(session, journaled + 1).len(), journaled + 1);
+    agent.no_activity(Duration::from_millis(800));
+
+    // Stopped: nothing more is sent. The line is written once the agent has read the stop.
     agent.send(&AgentCmd::WatchActivity { on: false });
-    thread::sleep(Duration::from_millis(400));
+    agent.read_all();
     server.type_line(session, &format!("'{AGENT}' hook PostToolUse <'{}' >/dev/null", later.display()));
-    wait_lines(&journal(&pane), payloads.len() + 2);
+    wait_lines(&journal(&pane), journaled + 2);
     agent.no_activity(Duration::from_millis(1200));
 
     // Watching again starts with the journal's latest events, those written meanwhile included.
     agent.send(&AgentCmd::WatchActivity { on: true });
-    let got = agent.activity(session, payloads.len() + 2);
+    let got = agent.activity(session, journaled + 2);
     assert_eq!(got.last().unwrap().target, Some(ActivityTarget::Host { host: "docs.rs".into() }));
     agent.no_activity(Duration::from_millis(800));
 }

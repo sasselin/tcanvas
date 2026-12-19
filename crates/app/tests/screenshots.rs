@@ -969,6 +969,7 @@ fn tasks() {
         review: true,
         merge: true,
         activity: false,
+        hooks_outdated: false,
         shell: None,
     };
     h.state_mut().dispatch(vec![Event::Agent(hello), Event::Agent(AgentEvent::Tasks(Box::new(board)))]);
@@ -1001,6 +1002,7 @@ fn queue() {
         review: true,
         merge: true,
         activity: false,
+        hooks_outdated: false,
         shell: None,
     };
     h.state_mut().dispatch(vec![Event::Agent(hello), Event::Agent(AgentEvent::Tasks(Box::new(board)))]);
@@ -1035,6 +1037,7 @@ fn reply() {
         review: true,
         merge: true,
         activity: false,
+        hooks_outdated: false,
         shell: None,
     };
     h.state_mut().dispatch(vec![Event::Agent(hello)]);
@@ -1080,6 +1083,7 @@ fn task_start() {
         review: true,
         merge: true,
         activity: false,
+        hooks_outdated: false,
         shell: None,
     };
     let main = protocol::Worktree {
@@ -1744,6 +1748,7 @@ fn mockup_canvas(name: &str) -> Harness<'static, App> {
         review: true,
         merge: true,
         activity: false,
+        hooks_outdated: false,
         shell: None,
     };
     let inbox = |n: &str, title: &str| task(n, n, title, TaskStatus::Inbox, Priority::None);

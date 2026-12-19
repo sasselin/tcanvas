@@ -797,6 +797,7 @@ mod tests {
             review: true,
             merge: true,
             activity: false,
+            hooks_outdated: false,
             shell: None,
         };
         s.handle(&Event::Agent(hello), &mut w, &mut vec![]);

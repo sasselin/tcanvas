@@ -1031,6 +1031,7 @@ mod tests {
                 review: true,
                 merge: true,
                 activity: false,
+                hooks_outdated: false,
                 shell: None,
             }),
             &mut world(),
@@ -1278,6 +1279,7 @@ mod tests {
             review,
             merge: review,
             activity: false,
+            hooks_outdated: false,
             shell: None,
         })
     }
@@ -1502,6 +1504,7 @@ mod tests {
                 review: true,
                 merge: true,
                 activity: false,
+                hooks_outdated: false,
                 shell: None,
             }),
             &mut w,

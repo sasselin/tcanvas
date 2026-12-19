@@ -167,12 +167,16 @@ tcanvas-agent uninstall-hooks    # removes the coding agent hooks
   is shown as waiting after a few seconds without screen output. They also give a card its
   agent's last prompt, and let a started task's status follow its agent.
 - The same hooks keep a short **activity journal** per terminal
-  (`~/.local/state/tcanvas/activity/`): each prompt you submit, each tool call that ended (its
-  name and a short target: a file path, a command's first line, a search pattern, a URL's host)
-  and, for Claude Code and Codex, each subagent that starts or stops (`SubagentStart`,
-  `SubagentStop`). Never a tool's output nor a file's contents; each journal is capped in size,
-  and those untouched for two days are removed. An install from an older version shows "hooks"
-  again: **Install** adds the subagent events (Codex asks once to approve the changed hooks).
+  (`~/.local/state/tcanvas/activity/`): each prompt you submit (not its text, only the folder),
+  each tool call that ended (its name, whether it failed when the agent says so, and a short
+  target: a file path, a command's first line, a search pattern, a URL's host, a delegated
+  task's description) and, for Claude Code and Codex, each subagent that starts or stops
+  (`SubagentStart`, `SubagentStop`). Never a tool's output nor a file's contents, and what looks
+  like a secret in a target (a password in a URL, `Authorization:` and `Bearer` values,
+  `API_KEY=...`, `--password ...`, long tokens) is masked as `***`. Each journal is capped in
+  size; when the agent starts and whenever the app starts watching, journals untouched for two
+  days are removed. An install from an older version shows "hooks" again: **Update** adds the
+  subagent events (Codex asks once to approve the changed hooks).
 
 The **task integration** is a separate opt-in: **Enable** in the Tasks panel, or
 `tcanvas-agent install-hooks --tasks` (`uninstall-hooks --tasks` removes it). For each coding

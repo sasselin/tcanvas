@@ -403,6 +403,7 @@ fn missing_shell_hooks_can_be_installed_from_the_status_bar() {
             review: true,
             merge: true,
             activity: false,
+            hooks_outdated: false,
             shell: None,
         })
     };
@@ -431,7 +432,7 @@ fn missing_shell_hooks_can_be_installed_from_the_status_bar() {
         steps(&mut h, 2);
         assert_eq!(installs(&h), 2);
 
-        h.state_mut().dispatch(vec![Event::Agent(AgentEvent::HooksChanged { hooks: protocol::Hooks::Installed })]);
+        h.state_mut().dispatch(vec![Event::Agent(AgentEvent::HooksChanged { hooks: protocol::Hooks::Installed, hooks_outdated: false })]);
         steps(&mut h, 2);
         assert!(h.query_by_label(label).is_none());
         assert!(h.query_by_label(button).is_none());
@@ -3011,6 +3012,7 @@ fn group_with_messages(h: &mut Harness<'_, App>, messages: &[(&str, &str, bool)]
             review: true,
             merge: true,
             activity: false,
+            hooks_outdated: false,
             shell: None,
         }),
         Event::Agent(AgentEvent::Session(SessionInfo {
@@ -3923,6 +3925,7 @@ fn agent_hello(h: &mut Harness<'_, App>) {
         review: true,
         merge: true,
         activity: false,
+        hooks_outdated: false,
         shell: None,
     });
     h.state_mut().dispatch(vec![hello]);
@@ -4330,6 +4333,7 @@ fn the_tasks_panel_in_english() {
         review: true,
         merge: true,
         activity: false,
+        hooks_outdated: false,
         shell: None,
     });
     h.state_mut().dispatch(vec![hello]);
@@ -4352,6 +4356,7 @@ fn coding_agents_get_the_tasks_only_once_enabled_from_the_panel() {
             review: true,
             merge: true,
             activity: false,
+            hooks_outdated: false,
             shell: None,
         })
     };
@@ -6028,6 +6033,7 @@ fn starting_tasks_needs_bash_or_zsh_and_a_safe_command() {
         review: true,
         merge: true,
         activity: false,
+        hooks_outdated: false,
         shell: Some(protocol::ShellKind::Fish),
     });
     h.state_mut().dispatch(vec![fish, task_board("p-shop", shop_tasks())]);
@@ -6969,6 +6975,7 @@ fn an_older_agent_disables_review_and_merges_tags_and_crossed_histories_are_said
             review,
             merge: review,
             activity: false,
+            hooks_outdated: false,
             shell: None,
         })
     };
@@ -7287,6 +7294,7 @@ fn the_merge_button_says_why_it_cannot_merge() {
         review: true,
         merge: false,
         activity: false,
+        hooks_outdated: false,
         shell: None,
     })]);
     steps(&mut h, 3);
@@ -7789,7 +7797,7 @@ fn hooks_and_agent_problems_show_with_their_button() {
     for label in ["hooks", "agent absent", "tmux absent", "Installer", "Réessayer"] {
         assert!(h.query_by_label(label).is_none(), "{label}: all is well");
     }
-    let hooks = |hooks| Event::Agent(AgentEvent::HooksChanged { hooks });
+    let hooks = |hooks| Event::Agent(AgentEvent::HooksChanged { hooks, hooks_outdated: false });
     h.state_mut().dispatch(vec![hooks(protocol::Hooks::Missing)]);
     steps(&mut h, 2);
     assert!(h.query_by_label("hooks").is_some());
@@ -7827,7 +7835,7 @@ fn problems_stay_within_reach_in_a_narrow_window() {
         std::fs::create_dir_all(dir.join("layout.json.tmp")).unwrap();
         h.state_mut().save_now();
         let tmux = Event::Agent(AgentEvent::Error { problem: protocol::Problem::TmuxMissing { detail: "not found".into() } });
-        h.state_mut().dispatch(vec![tmux, Event::Agent(AgentEvent::HooksChanged { hooks: protocol::Hooks::Missing }), Event::ShowChanges]);
+        h.state_mut().dispatch(vec![tmux, Event::Agent(AgentEvent::HooksChanged { hooks: protocol::Hooks::Missing, hooks_outdated: false }), Event::ShowChanges]);
         if agent_missing {
             h.state_mut().agent_failed("no WSL");
         }

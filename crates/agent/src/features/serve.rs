@@ -59,16 +59,19 @@ fn serve() -> io::Result<()> {
             stop();
         }
     });
-    // Reads nothing until the app asks for the activity (`AgentCmd::WatchActivity`).
+    // Prunes the old journals once, then reads nothing until the app asks for the activity
+    // (`AgentCmd::WatchActivity`).
     let activity = activity::spawn(|ev| {
         if send(ev).is_err() {
             stop();
         }
     });
     let cmds = spawn_stdin_reader(watcher, sender, lists, activity);
+    let (hooks, hooks_outdated) = hooks::state();
     send(&AgentEvent::Hello {
         version: env!("CARGO_PKG_VERSION").into(),
-        hooks: hooks::state(),
+        hooks,
+        hooks_outdated,
         send_text: true,
         tasks: true,
         task_hooks: Some(hooks::task_state()),
@@ -95,7 +98,8 @@ fn serve() -> io::Result<()> {
                 // Forwarded straight to the changes thread by the stdin reader.
                 AgentCmd::InstallHooks => match hooks::install() {
                     Ok(done) => {
-                        send(&AgentEvent::HooksChanged { hooks: hooks::state() })?;
+                        let (hooks, hooks_outdated) = hooks::state();
+                        send(&AgentEvent::HooksChanged { hooks, hooks_outdated })?;
                         // The agents that failed, while the others were done.
                         if let Some(detail) = agent_hooks::failures(&done.agents) {
                             send(&AgentEvent::Error { problem: Problem::HooksFailed { detail } })?;

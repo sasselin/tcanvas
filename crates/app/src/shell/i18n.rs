@@ -454,6 +454,9 @@ pub struct Texts {
     pub hooks_missing: &'static str,
     pub hooks_missing_hint: &'static str,
     pub install_hooks: &'static str,
+    /// The coding agent hooks are there, but not the events a newer version adds (the activity's).
+    pub hooks_outdated_hint: &'static str,
+    pub update_hooks: &'static str,
     pub hooks_failed: fn(&str) -> String,
     pub agent_missing: &'static str,
     /// Windows: the agent runs in WSL.
@@ -1534,6 +1537,8 @@ pub const EN: Texts = Texts {
     hooks_missing: "hooks",
     hooks_missing_hint: "Without the shell hooks (bash or zsh), no exit codes or command durations. Without the coding agent hooks (Claude Code, Codex, Gemini CLI, Copilot CLI, Qwen Code), an agent waiting for you is only noticed after a few quiet seconds.\nInstalling adds one line to ~/.bashrc or ~/.zshrc and a hook to each agent's settings (the original is kept as .tcanvas.bak); new terminals pick them up.",
     install_hooks: "Install",
+    hooks_outdated_hint: "Update the hooks: adds the activity events (subagents that start and stop) to Claude Code and Codex. Waits are noticed already. New agent sessions pick them up (Codex asks once to approve the changed hooks).",
+    update_hooks: "Update",
     hooks_failed: |e| format!("cannot install the hooks: {e}"),
     agent_missing: "agent missing",
     agent_missing_hint: |why| format!("{why}\n\ntcanvas needs WSL with a Linux distribution (wsl --install in PowerShell).\nRetrying automatically every 10 s."),
@@ -2571,6 +2576,8 @@ pub const FR: Texts = Texts {
     hooks_missing: "hooks",
     hooks_missing_hint: "Sans les hooks du shell (bash ou zsh), pas de code de sortie ni de durée de commande. Sans les hooks des agents de code (Claude Code, Codex, Gemini CLI, Copilot CLI, Qwen Code), un agent qui vous attend n'est repéré qu'après quelques secondes sans affichage.\nL'installation ajoute une ligne à ~/.bashrc ou ~/.zshrc et un hook dans les réglages de chaque agent (l'original est gardé en .tcanvas.bak) ; les nouveaux terminaux en profitent.",
     install_hooks: "Installer",
+    hooks_outdated_hint: "Mettre à jour les hooks : ajoute les événements d'activité (sous-agents qui démarrent et s'arrêtent) à Claude Code et Codex. Les attentes sont déjà repérées. Les nouvelles sessions des agents en profitent (Codex demande une fois d'approuver les hooks modifiés).",
+    update_hooks: "Mettre à jour",
     hooks_failed: |e| format!("installation des hooks impossible : {e}"),
     agent_missing: "agent absent",
     agent_missing_hint: |why| format!("{why}\n\ntcanvas a besoin de WSL avec une distribution Linux (wsl --install dans PowerShell).\nNouvel essai automatique toutes les 10 s."),

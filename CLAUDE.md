@@ -67,9 +67,11 @@ Cargo workspace (`Cargo.toml`, edition 2024, resolver 3):
   (`tasks/start.rs`, `Follow`). The hook also appends prompts, tool calls (name and a short target)
   and subagent starts and stops (`SubagentStart`/`SubagentStop`, installed for Claude Code and
   Codex, which never move the mark) to the pane's activity journal
-  (`~/.local/state/tcanvas/activity/<socket>-<server pid>/<pane>.jsonl`, capped and rewritten
-  atomically): a separate channel whose failures never touch the mark nor the hook's answer. An
-  install lacking an event reads as `Hooks::Missing`, so the app offers to install again.
+  (`~/.local/state/tcanvas/activity/<socket>-<server pid>-<server start>/<pane>.jsonl`, capped
+  and rewritten atomically, secrets in targets masked, `ActivityEvent::sanitize` on write and on
+  read): a separate channel whose failures never touch the mark nor the hook's answer. An install
+  lacking only those events is sent as `Hooks::Missing` with `hooks_outdated` (an older app still
+  reads it), and the app offers an update rather than an install.
   `install-hooks --tasks` is the separate, opt-in task integration
   (session start hook running `task prime`, plus the skill for Claude Code and Codex).
 - `crates/app` - package `tcanvas` (lib + Windows exe). `src/lib.rs` declares the modules;
