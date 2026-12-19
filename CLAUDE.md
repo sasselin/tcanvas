@@ -235,14 +235,14 @@ Every slice ships with automated tests; a feature is not finished without them.
 - **Unit tests**: inline `#[cfg(test)] mod tests` next to the pure logic (input mapping,
   tile tree, layout, persistence, protocol round trips, agent parsing, ...).
 - **Agent integration tests** (`crates/agent/tests/live_*.rs`: tmux, changes, agent hooks,
-  activity, send, worktrees, create, recipe, cleanup, review, merge, tasks, task CLI, dispatch): a real tmux server
+  activity, send, worktrees, create, recipe, cleanup, review, merge, tasks, task CLI, dispatch and its edges): a real tmux server
   on a throwaway socket via `TCANVAS_TMUX_SOCKET`, throwaway git repositories with
   `GIT_CONFIG_GLOBAL=/dev/null` and `GIT_CONFIG_NOSYSTEM=1`, and a scratch `HOME` (plus
   `TCANVAS_TEST_HOME`) wherever something writes to the home.
 - **Headless UI tests** (`crates/app/tests/ui.rs`): `egui_kittest` harness around the real
   `App`, with launcher and agent disabled through `Config` and a temp config dir.
 - **End to end** (`crates/app/tests/e2e_*.rs`: `tmux`, `command`, `send_text`, `recipe`,
-  `task_start`, `reply`, `activity`): real PTY + real tmux (throwaway socket) + real `tcanvas-agent`. On Linux they
+  `task_start`, `reply`, `activity`, `dispatch`): real PTY + real tmux (throwaway socket) + real `tcanvas-agent`. On Linux they
   build the agent themselves; on Windows they need `TCANVAS_E2E_AGENT` (set by
   `scripts/test-windows.sh`) and are skipped without it.
 - `crates/app/tests/english_only.rs`: the language rule above.

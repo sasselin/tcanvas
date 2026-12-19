@@ -718,8 +718,9 @@ The end-to-end test opens a real terminal, types into it, checks the
 "waiting for input" status and the notification, **closes and reopens the app** and checks that it is the same shell, then closes
 the terminal. It also links a project to a temporary git repository, checks that a terminal from
 the project opens there and that a file written from that terminal shows up in the changes. Other
-end-to-end tests start a card with a command, send text to a session, apply a worktree recipe and
-start a task in its own worktree. They use a throwaway tmux server, throwaway git repositories and
+end-to-end tests start a card with a command, send text to a session, apply a worktree recipe,
+start a task in its own worktree, and have the dispatcher's terminal start one from the command
+line. They use a throwaway tmux server, throwaway git repositories and
 a scratch home, and never touch your sessions, repositories or settings.
 
 ## Contributing

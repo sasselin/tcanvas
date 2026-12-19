@@ -4,18 +4,24 @@
 //! configuration) and a scratch `HOME` for everything: the projects file, the spool of requests,
 //! the task lists and what the cards run.
 //!
-//! The person works in a third project (`notes`), typing in its terminal. From outside every
-//! project (as the dispatcher's own folder is), `tcanvas-agent task add --project shop` files tasks
-//! and `tcanvas-agent task start <ref> --project shop` asks the app to start them. Checks:
+//! The person works in a third project (`notes`), typing in its terminal. The dispatcher's project
+//! (`disp`, as "New dispatcher" leaves it: remembered in the settings, starts by agents on) has a
+//! terminal; the command line runs as if in that terminal's pane (`TMUX` and `TMUX_PANE` name it)
+//! from the dispatcher's own folder, in no other project: `tcanvas-agent task add --project shop`
+//! files tasks and `tcanvas-agent task start <ref> --project shop` asks the app to start them.
+//! Checks:
 //! - the CLI prints "Started" with the session, the task's card exists in `shop` in a new worktree,
 //!   with the fake coding agent on it; the open project and the keyboard did not move; a toast says
 //!   it; the task's notes say it; a hostile title ran nothing;
-//! - the same task again: refused; a project without a task command: refused (by the app);
+//! - the same command outside the dispatcher's terminal: refused (not the dispatcher);
+//! - the same task again: refused; a project without a task command: refused (by the app), saying
+//!   what the person must set up;
 //!   "Let agents start tasks" off: refused as turned off; a task waiting for an unfinished one:
 //!   refused by the command itself, at once;
 //! - a 4th start while 3 started tasks still run: refused (too many);
 //! - `--project` with a path inside a task's worktree, and no `--project` from inside it;
-//! - a name that is the start of two projects' names: ambiguous; the exact name wins;
+//! - a name that is the start of two projects' names: ambiguous for a read; the exact name wins;
+//!   a start of a name never names a project for a write;
 //! - the app gone: refused at once ("not running"), nothing queued.
 //!
 //! On Windows, the Linux agent must be provided: `TCANVAS_E2E_AGENT=/wsl/path/tcanvas-agent`
@@ -129,6 +135,8 @@ i=0; while [ ! -e "$HOME/release" ] && [ $i -lt 1800 ]; do i=$((i+1)); sleep 0.1
 struct Cli {
     agent: String,
     home: String,
+    /// `TMUX` and `TMUX_PANE` of the dispatcher's terminal: the commands run as if in its pane.
+    pane: Option<(String, String)>,
 }
 
 struct Ran {
@@ -140,9 +148,10 @@ struct Ran {
 
 impl Cli {
     fn command(&self, cwd: &str, args: &[&str]) -> Command {
-        let script = r#"cd "$1" && a="$3" && export HOME="$2" TCANVAS_TEST_HOME="$2" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 && unset TMUX TMUX_PANE && shift 3 && exec "$a" "$@""#;
+        let script = r#"cd "$1" && a="$3" && export HOME="$2" TCANVAS_TEST_HOME="$2" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 && unset TMUX TMUX_PANE && if [ -n "$4" ]; then export TMUX="$4" TMUX_PANE="$5"; fi && shift 5 && exec "$a" "$@""#;
+        let (tmux, pane) = self.pane.clone().unwrap_or_default();
         let mut c = in_wsl("sh");
-        c.args(["-c", script, "sh", cwd, &self.home, &self.agent]).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        c.args(["-c", script, "sh", cwd, &self.home, &self.agent, &tmux, &pane]).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         c
     }
 
@@ -241,7 +250,7 @@ fn a_task_started_from_the_command_line() {
     cleanup.folders.push(notes.clone());
     let script = format!("{home}/fake-agent.sh");
     sh(r#"printf '%s' "$2" > "$1""#, &[&script, FAKE_AGENT]);
-    let cli = Cli { agent: agent.clone(), home: home.clone() };
+    let mut cli = Cli { agent: agent.clone(), home: home.clone(), pane: None };
     // The dispatcher's own folder: in no project.
     let outside = format!("{home}/dispatcher");
 
@@ -256,16 +265,35 @@ fn a_task_started_from_the_command_line() {
         world.projects.push(project("blog", "blog", &blog, Vec::new()));
         // Its name starts as the shop's does.
         world.projects.push(project("shopadmin", "shop admin", &notes, Vec::new()));
+        // The dispatcher's project, as "New dispatcher" leaves it.
+        world.projects.push(project("disp", "Dispatcher", &format!("{home}/dispatcher"), Vec::new()));
+        world.settings.dispatcher = Some("disp".into());
+        world.settings.agents_start_tasks = true;
     }
-    // The person works in `notes`, in its terminal.
+    // The dispatcher's terminal, then the person works in `notes`, in its terminal.
+    h.state_mut().dispatch(vec![Event::NewCard { project: Some("disp".into()), command: None, setup: None, cwd: None }]);
     h.state_mut().dispatch(vec![Event::EnterSpace("notes".into()), Event::NewCard { project: Some("notes".into()), command: None, setup: None, cwd: None }]);
-    wait(&mut h, "the agent, the notes terminal and the shop's task list", 90, |h| {
+    wait(&mut h, "the agent, the terminals and the shop's task list", 90, |h| {
         let app = h.state();
         matches!(app.agent_state(), LinkState::Connected { .. })
             && app.world.cards.iter().any(|c| c.project.as_deref() == Some("notes") && app.cards.is_running(&c.id))
+            && app.world.cards.iter().any(|c| c.project.as_deref() == Some("disp") && app.cards.is_running(&c.id))
             && app.tasks.board("shop").is_some_and(|b| b.list.is_some())
             && app.worktrees.list("shop").is_some()
     });
+    // The commands run as if in the dispatcher's pane.
+    let disp = h.state().world.cards.iter().find(|c| c.project.as_deref() == Some("disp")).unwrap().session();
+    let socket_path = sh(r#"echo "${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)/$1""#, &[&cleanup.socket]);
+    let mut pane_id = String::new();
+    let start = Instant::now();
+    while !pane_id.starts_with('%') {
+        assert!(start.elapsed() < Duration::from_secs(30), "no pane for {disp}: {pane_id:?}");
+        h.step();
+        let out = in_wsl("tmux").args(["-L", &cleanup.socket, "list-panes", "-t", &format!("={disp}"), "-F", "#{pane_id}"]).output().unwrap();
+        pane_id = String::from_utf8_lossy(&out.stdout).lines().next().unwrap_or_default().trim().to_string();
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    cli.pane = Some((format!("{socket_path},0,0"), pane_id));
     let typing = h.state().world.cards.iter().find(|c| c.project.as_deref() == Some("notes")).unwrap().id.clone();
     h.state_mut().dispatch(vec![Event::GoToCard(typing.clone())]);
     h.step();
@@ -286,6 +314,9 @@ fn a_task_started_from_the_command_line() {
     let ambiguous = cli.run(&outside, &["task", "list", "--project", "sho"]);
     assert_eq!(ambiguous.code, Some(1));
     assert!(ambiguous.stderr.contains("ambiguous") && ambiguous.stderr.contains("shop admin (id shopadmin)"), "{}", ambiguous.stderr);
+    let unique = cli.run(&outside, &["task", "add", "--project", "shop a", "--", "Nope"]);
+    assert_eq!(unique.code, Some(1), "a start of a name never names a project to write to: {}", unique.stdout);
+    assert!(unique.stderr.contains("No project named exactly"), "{}", unique.stderr);
 
     // 1. A start, from outside every project, with a title written to hurt.
     let title = "Fix \"quotes\" 'single' $(touch pwned-title) `touch pwned-tick`; {task}";
@@ -315,6 +346,16 @@ fn a_task_started_from_the_command_line() {
     let pwned = sh(r#"find "$1" "$2" "$3" -maxdepth 1 -name 'pwned*'"#, &[&home, &worktree, &outside]);
     assert!(pwned.is_empty(), "the task's text ran: {pwned}");
 
+    // 1b. Outside the dispatcher's terminal: refused, nothing opens.
+    let elsewhere_ref = cli.add(&outside, "shop", "Not from the dispatcher", &[]);
+    wait(&mut h, "that task in the app's list", 30, |h| h.state().tasks.board("shop").and_then(|b| b.list.as_ref()).is_some_and(|l| l.tasks.iter().any(|t| t.reference == elsewhere_ref)));
+    let pane = cli.pane.take();
+    let elsewhere = cli.run_with(&mut h, &outside, &["task", "start", &elsewhere_ref, "--project", "shop", "--wait", "60", "--json"]);
+    cli.pane = pane;
+    assert_eq!(elsewhere.code, Some(1), "{}{}", elsewhere.stdout, elsewhere.stderr);
+    assert!(elsewhere.stdout.contains("\"not_dispatcher\"") && elsewhere.stdout.contains("dispatcher's terminals"), "{}", elsewhere.stdout);
+    assert_eq!(h.state().world.cards.iter().filter(|c| c.project.as_deref() == Some("shop")).count(), 1, "nothing opened");
+
     // 2. The same task again: refused (its card runs).
     let again = cli.run_with(&mut h, &outside, &["task", "start", &first, "--project", "shop", "--wait", "60"]);
     assert_eq!(again.code, Some(1), "{}{}", again.stdout, again.stderr);
@@ -326,7 +367,7 @@ fn a_task_started_from_the_command_line() {
     wait(&mut h, "the blog's task in the app's list", 30, |h| h.state().tasks.board("blog").and_then(|b| b.list.as_ref()).is_some_and(|l| l.tasks.iter().any(|t| t.reference == post)));
     let refused = cli.run_with(&mut h, &outside, &["task", "start", &post, "--project", "blog", "--wait", "60"]);
     assert_eq!(refused.code, Some(1), "{}{}", refused.stdout, refused.stderr);
-    assert!(refused.stdout.starts_with("Not started:"), "{}", refused.stdout);
+    assert!(refused.stdout.contains("The project blog has no task command: the person sets one in its Tasks tab"), "{}", refused.stdout);
     assert!(!h.state().world.cards.iter().any(|c| c.project.as_deref() == Some("blog")), "nothing opened");
 
     // 4. "Let agents start tasks" off: refused, said so.
