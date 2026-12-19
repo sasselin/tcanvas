@@ -160,8 +160,9 @@ pub fn today(agents: &[AgentSeen], book: &UsageBook, now: f64) -> Option<Today> 
     let mut usage = Usage::default();
     for (card, u) in &book.agents {
         usage = usage.plus(u.today);
-        // A closed terminal's agent still counts today, of the kind that counted it.
-        let kind = agents.iter().find(|a| &a.card == card).map(|a| a.kind).or(u.kind).unwrap_or(AgentKind::Other);
+        // Of the kind that counted it (a terminal's second agent of the day too); else as the graph
+        // sees it (a closed terminal's still counts today).
+        let kind = u.kind.or_else(|| agents.iter().find(|a| &a.card == card).map(|a| a.kind)).unwrap_or(AgentKind::Other);
         let entry = by_kind.entry(kind).or_default();
         *entry = entry.plus(u.today);
     }

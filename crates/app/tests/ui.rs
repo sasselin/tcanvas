@@ -11569,7 +11569,34 @@ fn the_activity_view_shows_todays_tokens_and_cost_and_the_tasks() {
     assert!(h.query_by_label("6,00 $").is_some(), "this task, its subagent included");
     assert!(h.query_by_label("dont 2,00 $ en sous-agents").is_some());
     assert!(h.query_by_label("2,00 $").is_some(), "the live subagent's cost");
+    assert_eq!(h.state().activity.usage().agents[&id].subagents["a7"].cost, Some(2.0));
     assert!(h.query_by_label_contains("Opus 5.5").is_some(), "its model");
+    // New prices apply to the open view at once.
+    let mut settings = h.state().world.settings.clone();
+    settings.prices = tcanvas::features::settings::PriceTable(vec![tcanvas::features::settings::PriceRow::new("opus", 1.0, 0.0, 0.0, 0.0)]);
+    h.state_mut().dispatch(vec![Event::SetSettings(settings)]);
+    steps(&mut h, 3);
+    assert!(h.query_by_label("1,50 $").is_some(), "this task at the new price");
+    assert!(h.query_by_label("2,50 $").is_some(), "today at the new price");
+}
+
+#[test]
+fn the_activity_view_takes_the_events_of_today_from_the_agents_midnight() {
+    use protocol::ActivityKind;
+    let dir = temp_dir("activity-midnight");
+    let mut h = harness(&dir);
+    let id = card_with_prompt(&mut h, "Fix the PDF");
+    let session = h.state().world.card(&id).unwrap().session();
+    activity_hello(&mut h, true);
+    // Midnight was an hour ago, by the agent's clock.
+    let now = unix_ms();
+    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::UsageToday { day: "2026-12-19".into(), since_ms: now - 3_600_000, sessions: vec![] })]);
+    ctrl_shift(&h, Key::A);
+    steps(&mut h, 3);
+    let started = |at: u64, id: &str| protocol::ActivityEvent { subagent: Some(id.into()), subagent_type: Some("Explore".into()), ..journal_event(at, ActivityKind::SubagentStart) };
+    // Two hours ago is yesterday, though within twelve hours; ten minutes ago is today.
+    send_activity(&mut h, &session, vec![started(now - 2 * 3_600_000, "yesterday"), started(now - 600_000, "today")]);
+    assert_eq!(h.state().activity.graph().running_subagents(), 1, "only today's");
 }
 
 #[test]

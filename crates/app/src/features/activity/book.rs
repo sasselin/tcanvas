@@ -7,9 +7,9 @@
 //!   the cut of the events the view takes (`intake`): the app has no time zone of its own.
 //! - A session of the day without a terminal (closed, or a conversation never seen live, whose
 //!   session is empty) goes to the project whose folder holds its `cwd`.
-//! - The requests of the last minute are kept with their time on the graph's clock: a batch that
-//!   just arrived ends now (the agent reads transcripts a little after they are written), so its
-//!   grains run as it comes.
+//! - The requests of the last minute are kept with their time on the graph's clock: a batch (the
+//!   requests read since the agent's last report) ends now, its spacing kept. Never by the app's own
+//!   clock against the agent's: the clocks of WSL and Windows may be far apart.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
@@ -17,12 +17,13 @@ use protocol::usage::sum_tokens;
 use protocol::{AgentEvent, DayUsage, ModelTokens, SessionUsage, UsageSource};
 
 use super::graph::{AgentKind, MINUTE};
-use super::stats::{AgentUsage, Request, Usage, UsageBook};
+use super::stats::{Request, Usage, UsageBook};
 use crate::features::settings::PriceTable;
 use crate::shell::world::{ProjectId, World};
 
-/// A request read at most this long after it was made arrives live: its grain runs now.
-const FRESH_SECS: f64 = 10.0;
+/// A midnight is believed only this close to the app's clock (a wrong one would empty the graph);
+/// one told by an earlier agent holds that long, until the new agent tells its own.
+const DAY_SLACK_MS: u64 = 26 * 3600 * 1000;
 /// Requests kept per session (the last minute's, at most).
 const MAX_REQUESTS: usize = 600;
 
@@ -33,6 +34,8 @@ pub struct Feed {
     sessions: HashMap<String, SessionUsage>,
     /// The day's totals and when the day started (Unix ms, 0: unknown).
     today: Option<(u64, Vec<DayUsage>)>,
+    /// The last midnight told, kept across a new agent until it tells its own.
+    since: u64,
     /// The requests of the last minute, by tcanvas session.
     requests: HashMap<String, VecDeque<Request>>,
     /// Goes up with every change.
@@ -41,20 +44,27 @@ pub struct Feed {
 
 impl Feed {
     /// Takes an event of the agent at `now` (the graph's clock) and `now_ms` (Unix time).
-    pub fn take(&mut self, ev: &AgentEvent, now: f64, now_ms: u64) {
+    pub fn take(&mut self, ev: &AgentEvent, now: f64) {
         match ev {
             AgentEvent::Usage(u) => {
-                self.add_requests(u, now, now_ms);
+                self.add_requests(u, now);
                 let u = SessionUsage { recent: Vec::new(), ..u.as_ref().clone() };
                 self.sessions.insert(u.session.clone(), u);
             }
-            AgentEvent::UsageToday { since_ms, sessions, .. } => self.today = Some((*since_ms, sessions.clone())),
+            AgentEvent::UsageToday { since_ms, sessions, .. } => {
+                self.today = Some((*since_ms, sessions.clone()));
+                self.since = *since_ms;
+            }
             AgentEvent::Gone { session } => {
                 self.sessions.remove(session);
                 self.requests.remove(session);
             }
-            // A new agent sends everything again.
-            AgentEvent::Hello { .. } => {
+            // A new agent sends everything again (its midnight is kept until it tells its own; one
+            // without token counts tells none).
+            AgentEvent::Hello { usage, .. } => {
+                if !usage {
+                    self.since = 0;
+                }
                 self.sessions.clear();
                 self.requests.clear();
                 self.today = None;
@@ -68,22 +78,23 @@ impl Feed {
         self.revision
     }
 
-    /// When today started (local midnight, the agent's clock), once the agent said.
-    pub fn since_ms(&self) -> Option<u64> {
-        self.today.as_ref().map(|(since, _)| *since).filter(|s| *s > 0)
+    /// When today started (local midnight, the agent's clock), as the agent last said, if that is
+    /// within a day or so of `now_ms`.
+    pub fn since_ms(&self, now_ms: u64) -> Option<u64> {
+        let s = self.since;
+        (s > 0 && s <= now_ms.saturating_add(DAY_SLACK_MS) && now_ms.saturating_sub(s) <= DAY_SLACK_MS).then_some(s)
     }
 
-    fn add_requests(&mut self, u: &SessionUsage, now: f64, now_ms: u64) {
+    fn add_requests(&mut self, u: &SessionUsage, now: f64) {
         if u.recent.is_empty() {
             return;
         }
-        let age = |at_ms: u64| now_ms.saturating_sub(at_ms) as f64 / 1000.0;
-        // The newest of the batch: when it is fresh, the batch moves so that it ends now.
-        let newest = u.recent.iter().map(|r| age(r.at_ms)).fold(f64::INFINITY, f64::min);
-        let shift = if newest < FRESH_SECS { newest } else { 0.0 };
+        // Seconds before the newest of the batch, which ends now.
+        let newest = u.recent.iter().map(|r| r.at_ms).max().unwrap_or(0);
+        let before = |at_ms: u64| newest.saturating_sub(at_ms) as f64 / 1000.0;
         let list = self.requests.entry(u.session.clone()).or_default();
         for r in &u.recent {
-            let at = now - (age(r.at_ms) - shift).max(0.0);
+            let at = now - before(r.at_ms);
             if now - at < MINUTE {
                 list.push_back(Request { at, tokens: r.tokens.total(), subagent: r.subagent.clone() });
             }
@@ -118,8 +129,15 @@ impl Feed {
             for (i, d) in days.iter().enumerate() {
                 let today = usage_of(&d.tokens, prices);
                 let card = (!d.session.is_empty()).then(|| world.card_by_session(&d.session)).flatten();
-                let key = card.map_or_else(|| format!("day:{i}"), |c| c.id.clone());
-                let entry = book.agents.entry(key).or_insert_with(|| AgentUsage { kind: Some(kind_of(d.source)), ..AgentUsage::default() });
+                // A terminal's other coding agent of the day (Codex after Claude Code) stays apart,
+                // with its own kind.
+                let live = self.sessions.get(&d.session).is_none_or(|u| u.source == d.source);
+                let key = match card {
+                    Some(c) if live => c.id.clone(),
+                    _ => format!("day:{i}"),
+                };
+                let entry = book.agents.entry(key).or_default();
+                entry.kind.get_or_insert(kind_of(d.source));
                 entry.today = entry.today.plus(today);
                 if entry.project.is_none() {
                     entry.project = match card {
@@ -235,7 +253,7 @@ mod tests {
         let mut u = session(&a.session(), "s1");
         u.task = Some(models(1_000_000));
         u.subagents = vec![SubagentUsage { id: "x".into(), task: models(300_000), ..Default::default() }, SubagentUsage { id: "old".into(), total: models(5), task: vec![], ..Default::default() }];
-        feed.take(&AgentEvent::Usage(Box::new(u)), 0.0, NOW_MS);
+        feed.take(&AgentEvent::Usage(Box::new(u)), 0.0);
         let book = feed.book(&w, 0.0);
         let agent = &book.agents[&a.id];
         assert_eq!((agent.task.input, agent.task.cost), (700_000, Some(0.7)), "without its subagents");
@@ -249,7 +267,7 @@ mod tests {
         assert_eq!(feed.book(&w, 0.0).agents[&a.id].task.cost, None);
         // A model named by the agent is untrusted text: cut, its invisible characters written out.
         let odd = SessionUsage { model: Some(format!("gpt\u{202e}{}", "x".repeat(200))), ..session(&a.session(), "s1") };
-        feed.take(&AgentEvent::Usage(Box::new(odd)), 0.0, NOW_MS);
+        feed.take(&AgentEvent::Usage(Box::new(odd)), 0.0);
         let model = feed.book(&w, 0.0).agents[&a.id].model.clone().unwrap();
         assert!(model.chars().count() <= 41 && !model.contains('\u{202e}'), "{model}");
     }
@@ -267,37 +285,92 @@ mod tests {
             day("", Some("/home/me/api/web/app"), 800),
             day("", Some("/home/me/apiary"), 1600),
         ];
-        feed.take(&AgentEvent::UsageToday { day: "2026-12-19".into(), since_ms: NOW_MS - 3_600_000, sessions: days }, 0.0, NOW_MS);
-        assert_eq!(feed.since_ms(), Some(NOW_MS - 3_600_000));
+        feed.take(&AgentEvent::UsageToday { day: "2026-12-19".into(), since_ms: NOW_MS - 3_600_000, sessions: days }, 0.0);
+        assert_eq!(feed.since_ms(NOW_MS), Some(NOW_MS - 3_600_000));
         let book = feed.book(&w, 0.0);
         let total = |project: &str| book.agents.values().filter(|u| u.project.as_deref() == Some(project)).map(|u| u.today.input).sum::<u64>();
         assert_eq!((total(a.project.as_deref().unwrap()), total(b.project.as_deref().unwrap())), (500, 1000));
         assert_eq!(book.agents.values().filter(|u| u.project.is_none()).map(|u| u.today.input).sum::<u64>(), 1600, "outside every project: in today only");
         assert!(book.agents.values().all(|u| u.kind == Some(AgentKind::Codex)));
         // An older agent names no midnight.
-        feed.take(&AgentEvent::UsageToday { day: "2026-12-19".into(), since_ms: 0, sessions: vec![] }, 0.0, NOW_MS);
-        assert_eq!(feed.since_ms(), None);
+        feed.take(&AgentEvent::UsageToday { day: "2026-12-19".into(), since_ms: 0, sessions: vec![] }, 0.0);
+        assert_eq!(feed.since_ms(NOW_MS), None);
+    }
+
+    #[test]
+    fn a_midnight_holds_across_a_new_agent_and_only_if_it_is_plausible() {
+        let mut feed = Feed::default();
+        let midnight = NOW_MS - 3_600_000;
+        let today = |since_ms| AgentEvent::UsageToday { day: "2026-12-19".into(), since_ms, sessions: vec![] };
+        feed.take(&today(midnight), 0.0);
+        // A new agent: the midnight holds until it tells its own (its activity may come first).
+        let hello = |usage| AgentEvent::Hello {
+            version: "1".into(),
+            hooks: protocol::Hooks::Installed,
+            send_text: true,
+            tasks: true,
+            task_hooks: None,
+            task_links: true,
+            shell: None,
+            worktree_refresh: true,
+            review: true,
+            merge: true,
+            activity: true,
+            hooks_outdated: false,
+            usage,
+        };
+        feed.take(&hello(true), 0.0);
+        assert_eq!(feed.since_ms(NOW_MS), Some(midnight));
+        assert_eq!(feed.since_ms(midnight + 27 * 3_600_000), None, "a day later it no longer holds");
+        feed.take(&hello(false), 0.0);
+        assert_eq!(feed.since_ms(NOW_MS), None, "an agent without token counts tells no midnight");
+        // A midnight far from the app's clock (a wrong unit, a clock that jumped) is not believed: it
+        // would empty the graph.
+        feed.take(&today(NOW_MS * 1000), 0.0);
+        assert_eq!(feed.since_ms(NOW_MS), None);
+        feed.take(&today(NOW_MS - 3 * 86_400_000), 0.0);
+        assert_eq!(feed.since_ms(NOW_MS), None);
+    }
+
+    #[test]
+    fn a_terminals_two_agents_of_the_day_keep_their_kinds_and_two_terminals_one_conversation_count_once() {
+        let (w, a, b) = world();
+        let mut feed = Feed::default();
+        // `a` ran Codex this morning, Claude Code now.
+        feed.take(&AgentEvent::Usage(Box::new(session(&a.session(), "s1"))), 0.0);
+        let day = |session: &str, source, input| DayUsage { session: session.into(), source, cwd: None, tokens: models(input) };
+        // `b` resumed `a`'s conversation: the agent counts its requests once, in one session.
+        feed.take(&AgentEvent::Usage(Box::new(session(&b.session(), "s1"))), 0.0);
+        let sessions = vec![day(&a.session(), UsageSource::ClaudeCode, 100), day(&a.session(), UsageSource::Codex, 10)];
+        feed.take(&AgentEvent::UsageToday { day: "2026-12-19".into(), since_ms: NOW_MS, sessions }, 0.0);
+        let book = feed.book(&w, 0.0);
+        let mut kinds: Vec<(Option<AgentKind>, u64)> = book.agents.values().filter(|u| u.today.input > 0).map(|u| (u.kind, u.today.input)).collect();
+        kinds.sort_by_key(|k| k.1);
+        assert_eq!(kinds, vec![(Some(AgentKind::Codex), 10), (Some(AgentKind::ClaudeCode), 100)]);
+        assert_eq!(book.agents.values().map(|u| u.today.input).sum::<u64>(), 110, "once");
+        assert!(book.agents.values().filter(|u| u.today.input > 0).all(|u| u.project == a.project));
     }
 
     #[test]
     fn requests_land_on_the_graphs_clock_and_last_a_minute() {
         let (w, a, _) = world();
         let mut feed = Feed::default();
-        // Read two seconds late: the batch ends now, its spacing kept.
+        // A batch ends now, its spacing kept, whatever the agent's clock says (WSL's may be far behind
+        // or ahead of the app's).
         let mut u = session(&a.session(), "s1");
-        u.recent = vec![request(NOW_MS - 3000, 10, None), request(NOW_MS - 2000, 20, Some("x"))];
-        feed.take(&AgentEvent::Usage(Box::new(u.clone())), 100.0, NOW_MS);
+        u.recent = vec![request(NOW_MS - 91_000, 10, None), request(NOW_MS - 90_000, 20, Some("x"))];
+        feed.take(&AgentEvent::Usage(Box::new(u.clone())), 100.0);
         let book = feed.book(&w, 100.0);
         let r = &book.agents[&a.id].requests;
         assert_eq!(r.iter().map(|r| (r.at, r.tokens, r.subagent.clone())).collect::<Vec<_>>(), vec![(99.0, 10, None), (100.0, 20, Some("x".into()))]);
         assert_eq!(book.tokens_per_minute(100.0), Some(30));
-        // Old ones (the agent's first read) keep their time; a minute later all are gone.
-        u.recent = vec![request(NOW_MS - 50_000, 5, None)];
-        feed.take(&AgentEvent::Usage(Box::new(u)), 100.0, NOW_MS);
+        // Older ones of a batch keep their distance to its newest; a minute later all are gone.
+        u.recent = vec![request(NOW_MS - 50_000, 5, None), request(NOW_MS, 5, None)];
+        feed.take(&AgentEvent::Usage(Box::new(u)), 100.0);
         assert_eq!(feed.book(&w, 100.0).agents[&a.id].requests.first().map(|r| r.at), Some(50.0));
         assert!(feed.book(&w, 161.0).agents[&a.id].requests.is_empty());
         // The terminal is gone, then a new agent: nothing left.
-        feed.take(&AgentEvent::Gone { session: a.session() }, 100.0, NOW_MS);
+        feed.take(&AgentEvent::Gone { session: a.session() }, 100.0);
         assert!(feed.book(&w, 100.0).is_empty());
         assert!(feed.requests.is_empty());
     }
@@ -308,7 +381,7 @@ mod tests {
         let mut feed = Feed::default();
         let mut u = session(&a.session(), "s1");
         u.recent = (0..2 * MAX_REQUESTS as u64).map(|n| request(NOW_MS - 1000 + n / 4, 1, None)).collect();
-        feed.take(&AgentEvent::Usage(Box::new(u)), 0.0, NOW_MS);
+        feed.take(&AgentEvent::Usage(Box::new(u)), 0.0);
         assert_eq!(feed.book(&w, 0.0).agents[&a.id].requests.len(), MAX_REQUESTS);
     }
 

@@ -52,9 +52,9 @@ pub struct Activity {
     layout: Layout,
     usage: UsageBook,
     /// What the agent said of the token counts, and what `usage` was made from (its revision, the
-    /// world's; `None`: given by hand, `set_usage`, and kept).
+    /// world's, the cards' folders; `None`: given by hand, `set_usage`, and kept).
     feed: book::Feed,
-    booked: Option<(u64, u64)>,
+    booked: Option<(u64, u64, u64)>,
     intake: Intake,
     /// The agent whose details the column shows.
     selected: Option<NodeKey>,
@@ -84,7 +84,7 @@ impl Default for Activity {
             layout: Layout::default(),
             usage: UsageBook::default(),
             feed: book::Feed::default(),
-            booked: Some((0, u64::MAX)),
+            booked: Some((0, u64::MAX, 0)),
             intake: Intake::default(),
             selected: None,
             hovered: None,
@@ -135,10 +135,14 @@ impl Activity {
     }
 
     /// Makes the book again from what the agent said, when that or the world (cards, projects,
-    /// prices) changed.
+    /// prices) changed, or a terminal's folder (a closed session goes to the project of its folder).
     fn rebook(&mut self, world: &World) {
         let Some(booked) = self.booked else { return };
-        let key = (self.feed.revision(), world.revision);
+        let mut folders = std::collections::hash_map::DefaultHasher::new();
+        for c in &world.cards {
+            std::hash::Hash::hash(&c.info.as_ref().and_then(|i| i.cwd.as_deref()), &mut folders);
+        }
+        let key = (self.feed.revision(), world.revision, std::hash::Hasher::finish(&folders));
         if booked != key {
             self.usage = self.feed.book(world, self.now());
             self.booked = Some(key);
@@ -175,7 +179,7 @@ impl Activity {
             let Some(card) = world.card_by_session(&s.session) else { continue };
             let command = card.info.as_ref().and_then(|i| i.command.clone());
             let card = card.id.clone();
-            let taken = self.intake.take(&card, &s.session, &s.events, intake::cut_ms(self.feed.since_ms(), now_ms));
+            let taken = self.intake.take(&card, &s.session, &s.events, intake::cut_ms(self.feed.since_ms(now_ms), now_ms));
             let told = self.graph.told().get(&card).map(|(_, c)| c);
             if !taken.is_empty() && told != Some(&command) {
                 // Its hooks speak: a coding agent, even when its command line does not tell which,
@@ -218,7 +222,7 @@ impl Activity {
         if let Event::Agent(agent) = ev {
             // Token counts are kept while the view is closed too: today is the agent's, and the
             // requests of the last minute are few.
-            self.feed.take(agent, self.now(), unix_ms());
+            self.feed.take(agent, self.now());
         }
         match ev {
             Event::ToggleActivity if world.activity_open => {

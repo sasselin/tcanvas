@@ -377,8 +377,9 @@ through it in the last minute, and each model request runs up it as a grain; eac
 project's cost today. The column on the right gives today (since local midnight, closed terminals
 included), with a line of the last minute's tokens, the cost per hour at that pace and the split by
 coding agent; then each project's tokens and cost, largest first. A selected agent shows this task's
-tokens (input, output, cache) and cost, its subagents included, and each live subagent's cost. Nothing is drawn faster than needed: at full rate only while
-something travels, about 30 frames a second while glows only breathe, once a second in a window
+tokens (input, output, cache) and cost, its subagents included, and each live subagent's cost.
+
+Nothing is drawn faster than needed: at full rate only while something travels, about 30 frames a second while glows only breathe, once a second in a window
 without the focus. **Animate the activity view** in Settings turns the motion off.
 
 The icon (`assets/icon.svg`, with an `icon-small.svg` variant for 16–32 px) is embedded in the

@@ -221,7 +221,8 @@ Every slice ships with automated tests; a feature is not finished without them.
     named points until the test lets it go on.
   - `TCANVAS_MERGE_CEILING_SECS`, `TCANVAS_WRITE_LIMIT_SECS`: time limits of the merge's and the
     cleanup's git commands.
-  - `TCANVAS_SCREENSHOTS_DIR`, `TCANVAS_DEMO_FRAMES` (screenshot scenes): output folders.
+  - `TCANVAS_SCREENSHOTS_DIR`, `TCANVAS_DEMO_FRAMES`, `TCANVAS_ACTIVITY_FRAMES` (screenshot scenes):
+    output folders.
   - `TCANVAS_TIMING` (app UI tests): also checks the frame time of the busy activity view, which
     is only printed otherwise (a loaded machine makes any limit flaky).
 
