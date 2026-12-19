@@ -1647,22 +1647,106 @@ fn file(path: &str) -> Target {
     Target::File(path.into())
 }
 
-#[test]
-#[ignore = "renders README screenshots; run ./scripts/screenshots.sh"]
-fn activity() {
-    let mut h = harness("activity");
-    demo_canvas(&mut h);
-    // The shop's API waits for an answer (amber), its front end and the infra are at work, the blog is quiet.
-    expects_message(&mut h, "t0", "Add rate limiting to the login route");
-    agent_prompt(&mut h, "t3", TermStatus::Running, "Show the taxes in the cart total");
-    report(&mut h, "t10", TermStatus::Running, Some("claude"));
-    agent_prompt(&mut h, "t10", TermStatus::Running, "Move the database to a private subnet");
-    steps(&mut h, 2);
-    let feed = |h: &mut Harness<'_, App>, inputs: Vec<ActivityInput>| {
-        for input in inputs {
-            h.state_mut().activity.feed(input);
-        }
+/// Unix time now, in milliseconds.
+fn unix_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64
+}
+
+/// Tokens of one model, mostly read from the cache as a coding agent's are.
+fn spent(model: &str, k: u64) -> Vec<protocol::ModelTokens> {
+    let tokens = protocol::Tokens { input: 8 * k, output: 36 * k, cache_read: 2_240 * k, cache_write: 144 * k };
+    vec![protocol::ModelTokens { model: model.into(), tokens }]
+}
+
+/// A subagent of the activity scene and its task's tokens.
+fn subagent(id: &str, kind: &str, k: u64) -> protocol::SubagentUsage {
+    protocol::SubagentUsage {
+        id: id.into(),
+        agent_type: Some(kind.into()),
+        model: Some("claude-sonnet-5-5".into()),
+        total: spent("claude-sonnet-5-5", k),
+        task: spent("claude-sonnet-5-5", k),
+        last_at_ms: unix_ms(),
+    }
+}
+
+/// What the agent counts of a Claude Code card of the activity scene: its task (subagents
+/// included) and its subagents.
+fn activity_session(card: &str) -> protocol::SessionUsage {
+    let (model, task, subagents) = match card {
+        "t0" => ("claude-opus-5-5", 1_800, vec![]),
+        "t3" => ("claude-sonnet-5-5", 2_400, vec![subagent("w1", "Explore", 520), subagent("w2", "Explore", 380), subagent("w3", "Plan", 260)]),
+        "t10" => ("claude-opus-5-5", 1_100, vec![subagent("i1", "general-purpose", 310)]),
+        _ => ("claude-haiku-5-5", 400, vec![]),
     };
+    let mut all = spent(model, task);
+    for s in &subagents {
+        all.extend(s.task.iter().cloned());
+    }
+    protocol::SessionUsage {
+        session: format!("tc_{card}"),
+        source: protocol::UsageSource::ClaudeCode,
+        agent_session: format!("s-{card}"),
+        model: Some(model.into()),
+        conversation: all.clone(),
+        task: Some(all),
+        task_since_ms: Some(unix_ms() - 600_000),
+        subagents,
+        recent: vec![],
+    }
+}
+
+/// The token counts of the activity scene: each Claude Code card's, and the day's, closed terminals
+/// included (a Codex session of the shop's API that ended this morning).
+fn activity_usage(h: &mut Harness<'_, App>) {
+    let mut events: Vec<Event> = ["t0", "t3", "t6", "t10"].iter().map(|c| Event::Agent(AgentEvent::Usage(Box::new(activity_session(c))))).collect();
+    let day = |session: &str, source, cwd: Option<&str>, tokens| protocol::DayUsage { session: session.into(), source, cwd: cwd.map(String::from), tokens };
+    let claude = protocol::UsageSource::ClaudeCode;
+    let sessions = vec![
+        day("tc_t0", claude, None, spent("claude-opus-5-5", 9_800)),
+        day("tc_t3", claude, None, spent("claude-sonnet-5-5", 8_360)),
+        day("tc_t6", claude, None, spent("claude-haiku-5-5", 1_900)),
+        day("tc_t10", claude, None, [spent("claude-opus-5-5", 3_400), spent("claude-sonnet-5-5", 310)].concat()),
+        day("", protocol::UsageSource::Codex, Some("/home/me/shop-api"), spent("gpt-5-codex", 2_600)),
+    ];
+    let midnight = unix_ms() - 10 * 3_600_000;
+    events.push(Event::Agent(AgentEvent::UsageToday { day: "2026-12-19".into(), since_ms: midnight, sessions }));
+    h.state_mut().dispatch(events);
+}
+
+/// Model requests of `card`'s agent (or of its subagents), `age_ms` ago, of `k` thousand tokens.
+fn requests(h: &mut Harness<'_, App>, card: &str, list: &[(Option<&str>, u64, u64)]) {
+    let now = unix_ms();
+    let recent = list
+        .iter()
+        .map(|(sub, k, age_ms)| protocol::ModelRequest {
+            at_ms: now - age_ms,
+            model: "claude-sonnet-5-5".into(),
+            subagent: sub.map(String::from),
+            tokens: protocol::Tokens { input: 0, output: k * 1000 / 20, cache_read: k * 1000 * 19 / 20, cache_write: 0 },
+        })
+        .collect();
+    let usage = protocol::SessionUsage { recent, ..activity_session(card) };
+    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Usage(Box::new(usage)))]);
+}
+
+/// The last minute of requests, so that the column's line has a shape.
+fn activity_minute(h: &mut Harness<'_, App>) {
+    for (card, sub, phase) in [("t3", None, 0u64), ("t3", Some("w1"), 1), ("t3", Some("w2"), 2), ("t10", None, 3), ("t10", Some("i1"), 4), ("t0", None, 5)] {
+        let list: Vec<(Option<&str>, u64, u64)> = (0..24u64).map(|i| (sub, 15 + (i * 37 + phase * 11) % 35, 1_000 + i * 2_400 + phase * 400 + (i * i * 97) % 900)).collect();
+        requests(h, card, &list);
+    }
+}
+
+/// The activity scene: four projects at work, their agents, subagents and files, and what they used.
+fn activity_scene(h: &mut Harness<'_, App>) {
+    demo_canvas(h);
+    // The shop's API waits for an answer (amber), its front end and the infra are at work, the blog is quiet.
+    expects_message(h, "t0", "Add rate limiting to the login route");
+    agent_prompt(h, "t3", TermStatus::Running, "Show the taxes in the cart total");
+    report(h, "t10", TermStatus::Running, Some("claude"));
+    agent_prompt(h, "t10", TermStatus::Running, "Move the database to a private subnet");
+    steps(h, 2);
     let started = |card: &str, id: &str, kind: &str| ActivityInput::SubagentStarted { card: card.into(), id: id.into(), kind: kind.into() };
     let task = |card: &str, id: &str, text: &str| ActivityInput::Tool {
         card: card.into(),
@@ -1674,7 +1758,7 @@ fn activity() {
         delegated: Some(id.into()),
     };
     feed(
-        &mut h,
+        h,
         vec![
             call("t0", None, "Read", file("src/routes/auth.rs")),
             call("t0", None, "Write", file("src/middleware/rate_limit.rs")),
@@ -1701,17 +1785,33 @@ fn activity() {
             call("t6", None, "Edit", file("content/posts/rust-errors.md")),
         ],
     );
+    activity_usage(h);
+    activity_minute(h);
     // Only the active projects: the two where no agent works are left out (the status bar says so).
     let settings = h.state().world.settings.clone();
     h.state_mut().dispatch(vec![Event::SetSettings(Settings { activity_only_active: true, ..settings })]);
-    ctrl_shift(&h, Key::A);
-    // The graph settles, then one agent is selected: its details show on the right.
-    steps(&mut h, 90);
+    ctrl_shift(h, Key::A);
+    // The graph settles.
+    steps(h, 90);
+}
+
+fn feed(h: &mut Harness<'_, App>, inputs: Vec<ActivityInput>) {
+    for input in inputs {
+        h.state_mut().activity.feed(input);
+    }
+}
+
+#[test]
+#[ignore = "renders README screenshots; run ./scripts/screenshots.sh"]
+fn activity() {
+    let mut h = harness("activity");
+    activity_scene(&mut h);
+    // One agent is selected: its details show on the right.
     h.get_by_label_contains("Claude Code agent, shop-web").click();
     steps(&mut h, 2);
     h.event(egui::Event::PointerGone);
     steps(&mut h, 30);
-    // What happens as the picture is taken: files touched, a command that fails.
+    // What happens as the picture is taken: files touched, a command that fails, model requests.
     feed(
         &mut h,
         vec![
@@ -1722,11 +1822,74 @@ fn activity() {
             ActivityInput::Tool { card: "t3".into(), subagent: None, subagent_kind: None, tool: "Bash".into(), target: Target::Command("npm run typecheck".into()), failed: true, delegated: None },
         ],
     );
+    requests(&mut h, "t3", &[(None, 60, 0), (Some("w2"), 40, 0)]);
+    requests(&mut h, "t10", &[(Some("i1"), 50, 0)]);
     steps(&mut h, 8);
     assert!(h.state().world.activity_open);
     assert!(h.state().activity.selected().is_some(), "an agent selected: its column shows");
     assert_eq!(h.state().activity.graph().running_subagents(), 4);
+    assert!(!h.state().activity.usage().is_empty(), "tokens and cost shown");
     render(&mut h, "activity");
+}
+
+/// Frames of the animated activity view, assembled into `activity.webp` by `./scripts/screenshots.sh`.
+fn activity_frames_dir() -> PathBuf {
+    std::env::var_os("TCANVAS_ACTIVITY_FRAMES").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/activity-frames"))
+}
+
+/// Frames per second of `activity.webp`.
+const ACTIVITY_FPS: usize = 12;
+/// Its length, in seconds.
+const ACTIVITY_SECS: usize = 5;
+/// Its scale: the demo's room, drawn smaller.
+const ACTIVITY_PIXELS_PER_POINT: f32 = 0.75;
+
+#[test]
+#[ignore = "renders README screenshots; run ./scripts/screenshots.sh"]
+fn activity_live() {
+    // Smaller than the stills: the image must stay light.
+    let mut h = harness_sized("activity_live", DEMO_SIZE, ACTIVITY_PIXELS_PER_POINT);
+    activity_scene(&mut h);
+    h.event(egui::Event::PointerGone);
+    // Settled for good.
+    steps(&mut h, 240);
+    let dir = activity_frames_dir();
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // The view's clock moves a twelfth of a second per frame, however long a frame takes to render:
+    // the image moves as the view does.
+    let start = h.state().activity.now();
+    // What the agents do, frame by frame: tool calls (sparks to files, rings) and model requests
+    // (grains up the lines). The same few seconds, to loop.
+    // Files already in the graph: the layout stays still, only what travels moves (and the image
+    // stays light).
+    let files = [
+        ("t3", Some("w1"), "Read", "src/hooks/useCart.ts"),
+        ("t10", None, "Edit", "modules/vpc/subnets.tf"),
+        ("t3", Some("w2"), "Read", "src/lib/tax/regions.ts"),
+        ("t3", None, "Read", "src/components/CartSummary.tsx"),
+        ("t10", Some("i1"), "Read", "modules/rds/main.tf"),
+        ("t3", Some("w2"), "Read", "src/lib/tax/rates.ts"),
+    ];
+    let asks = [("t3", None), ("t10", Some("i1")), ("t3", Some("w1")), ("t10", None), ("t3", Some("w2")), ("t3", Some("w3"))];
+    for frame in 0..ACTIVITY_FPS * ACTIVITY_SECS {
+        h.state_mut().activity.set_clock(Some(start + frame as f64 / ACTIVITY_FPS as f64));
+        if frame % 7 == 2 {
+            let (card, sub, tool, path) = files[(frame / 7) % files.len()];
+            feed(&mut h, vec![call(card, sub, tool, file(path))]);
+        }
+        if frame % 5 == 0 {
+            let (card, sub) = asks[(frame / 5) % asks.len()];
+            requests(&mut h, card, &[(sub, 20 + (frame as u64 * 13) % 30, 0)]);
+        }
+        if frame == ACTIVITY_FPS * 3 {
+            feed(&mut h, vec![call("t10", None, "Bash", Target::Command("terraform plan".into()))]);
+        }
+        h.step();
+        let image = h.render().expect("wgpu render (is a GPU adapter available?)");
+        image.save(dir.join(format!("{frame:04}.png"))).unwrap();
+    }
+    eprintln!("wrote {} frames to {}", ACTIVITY_FPS * ACTIVITY_SECS, dir.display());
 }
 
 /// Keeps the fixtures honest in the normal test run, without rendering.

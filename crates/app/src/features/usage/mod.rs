@@ -7,7 +7,7 @@
 //! A card shows its model, tokens and cost on its title bar (`terminal_card`); the header shows its
 //! project's total (drawn here, its room given by `projects::header::fit`).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use egui::{FontId, Id, Sense, Ui, vec2};
 use protocol::usage::sum_tokens;
@@ -45,7 +45,7 @@ impl Usage {
                 let u = SessionUsage { recent: Vec::new(), ..u.as_ref().clone() };
                 self.sessions.insert(u.session.clone(), u);
             }
-            Event::Agent(AgentEvent::UsageToday { day, sessions }) => self.today = Some((day.clone(), sessions.clone())),
+            Event::Agent(AgentEvent::UsageToday { day, sessions, .. }) => self.today = Some((day.clone(), sessions.clone())),
             Event::Agent(AgentEvent::Gone { session }) => {
                 self.sessions.remove(session);
             }
@@ -70,11 +70,15 @@ impl Usage {
         let prices = &world.settings.prices;
         let mut cards = BTreeMap::new();
         let mut projects: BTreeMap<String, UsageFigures> = BTreeMap::new();
+        // Two terminals that follow one conversation (resumed in both) count it once in their project.
+        let mut counted: HashSet<(&str, protocol::UsageSource, &str)> = HashSet::new();
         for card in &world.cards {
             let Some(u) = self.sessions.get(&card.session()) else { continue };
             let today = self.today.as_ref().map(|(_, all)| all.iter().filter(|d| d.session == u.session).flat_map(|d| d.tokens.iter().cloned()).collect::<Vec<_>>());
             let usage = card_usage(u, today.as_deref(), prices);
-            if let Some(project) = &card.project {
+            if let Some(project) = &card.project
+                && counted.insert((project.as_str(), u.source, u.agent_session.as_str()))
+            {
                 let total = projects.entry(project.clone()).or_insert(UsageFigures { tokens: Default::default(), cost: Cost { dollars: 0.0, priced: true } });
                 total.tokens.add(&usage.conversation.tokens);
                 total.cost.add(usage.conversation.cost);
@@ -210,7 +214,7 @@ mod tests {
         SessionUsage {
             session: session.into(),
             source: UsageSource::ClaudeCode,
-            agent_session: "s".into(),
+            agent_session: format!("s-{session}"),
             model: Some(model.into()),
             conversation: vec![ModelTokens { model: model.into(), tokens: Tokens { input, output: 0, cache_read: 0, cache_write: 0 } }],
             task: None,
@@ -274,6 +278,26 @@ mod tests {
     }
 
     #[test]
+    fn two_terminals_following_one_conversation_count_it_once_in_their_project() {
+        i18n::set(Lang::En);
+        let mut w = World::default();
+        let p = w.new_project("api".into());
+        let (a, b, c) = (Card::new(None), Card::new(None), Card::new(None));
+        for card in [&a, &b, &c] {
+            w.add_card(Card { project: Some(p.clone()), ..card.clone() });
+        }
+        let mut slice = Usage::default();
+        // `a` and `b` resumed the same conversation; `c` has its own.
+        for (card, agent_session) in [(&a, "same"), (&b, "same"), (&c, "other")] {
+            let u = SessionUsage { agent_session: agent_session.into(), ..usage(&card.session(), "claude-opus-5-5", 1_000_000) };
+            slice.handle(&Event::Agent(AgentEvent::Usage(Box::new(u))));
+        }
+        slice.poll(&mut w);
+        assert_eq!(w.project_usage[&p].figures.tokens.input, 2_000_000);
+        assert_eq!(w.card_usage.len(), 3, "each card still shows it");
+    }
+
+    #[test]
     fn prices_of_the_settings_apply_and_today_shows_in_the_hint() {
         i18n::set(Lang::En);
         let mut w = World::default();
@@ -288,7 +312,7 @@ mod tests {
             cwd: None,
             tokens: vec![ModelTokens { model: "claude-opus-5-5".into(), tokens: Tokens { input: 2_000_000, ..Tokens::default() } }],
         };
-        slice.handle(&Event::Agent(AgentEvent::UsageToday { day: "2026-12-18".into(), sessions: vec![today] }));
+        slice.handle(&Event::Agent(AgentEvent::UsageToday { day: "2026-12-18".into(), since_ms: 0, sessions: vec![today] }));
         w.settings.prices = PriceTable(vec![crate::features::settings::PriceRow::new("opus", 10.0, 0.0, 0.0, 0.0)]);
         slice.poll(&mut w);
         assert_eq!(w.card_usage[&a.id].chip_short, "~$10.00");

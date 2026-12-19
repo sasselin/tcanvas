@@ -11517,6 +11517,183 @@ fn the_activity_view_in_english() {
     assert!(h.query_by_label("Go to its terminal").is_some() && h.query_by_label("Open project").is_some());
 }
 
+/// The token counts of `agent_at_work`'s card: this task 1.5M input tokens of Opus 5.5 ($4 per
+/// million), a third of it by its subagent `a7`, a request just now; today 2M in its terminal, 0.25M
+/// in a closed one of its folder, 0.25M elsewhere.
+fn agent_usage(h: &mut Harness<'_, App>, id: &str) {
+    let session = h.state().world.card(id).unwrap().session();
+    let opus = |input: u64| vec![protocol::ModelTokens { model: "claude-opus-5-5".into(), tokens: protocol::Tokens { input, ..Default::default() } }];
+    let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    let usage = protocol::SessionUsage {
+        session: session.clone(),
+        source: protocol::UsageSource::ClaudeCode,
+        agent_session: "4f1c".into(),
+        model: Some("claude-opus-5-5".into()),
+        conversation: opus(2_000_000),
+        task: Some(opus(1_500_000)),
+        task_since_ms: Some(now_ms - 60_000),
+        subagents: vec![protocol::SubagentUsage { id: "a7".into(), agent_type: Some("Explore".into()), model: None, total: opus(500_000), task: opus(500_000), last_at_ms: now_ms }],
+        recent: vec![protocol::ModelRequest { at_ms: now_ms, model: "claude-opus-5-5".into(), subagent: None, tokens: protocol::Tokens { input: 30_000, ..Default::default() } }],
+    };
+    let day = |session: &str, cwd: Option<&str>, input| protocol::DayUsage { session: session.into(), source: protocol::UsageSource::ClaudeCode, cwd: cwd.map(String::from), tokens: opus(input) };
+    let today = AgentEvent::UsageToday {
+        day: "2026-12-19".into(),
+        since_ms: now_ms - 3_600_000,
+        sessions: vec![day(&session, None, 2_000_000), day("tc_closed", Some("/home/me/api/src"), 250_000), day("", Some("/srv/elsewhere"), 250_000)],
+    };
+    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Usage(Box::new(usage))), Event::Agent(today)]);
+}
+
+#[test]
+fn the_activity_view_shows_todays_tokens_and_cost_and_the_tasks() {
+    let dir = temp_dir("activity-usage");
+    let mut h = harness(&dir);
+    let id = agent_at_work(&mut h);
+    agent_usage(&mut h, &id);
+    ctrl_shift(&h, Key::A);
+    steps(&mut h, 5);
+    let book = h.state().activity.usage();
+    assert_eq!(book.agents[&id].task.input, 1_000_000, "the agent's own part of the task");
+    // Today: every session, closed ones included; its line of the last minute.
+    assert!(h.query_by_label("AUJOURD'HUI").is_some());
+    assert!(h.query_by_label("10,00 $").is_some(), "today's cost");
+    assert!(h.query_by_label("2,5M jetons").is_some(), "today's tokens");
+    assert!(h.query_by_label("Jetons de la dernière minute").is_some());
+    assert!(h.query_by_label("30k jetons / min").is_some());
+    // By project: the closed terminal of its folder counts in it, not the one elsewhere.
+    assert!(h.query_by_label("9,00 $").is_some(), "the project's cost today");
+    // Selected: the task with its subagents, and the subagent's own cost.
+    h.get_by_label_contains("Agent Claude Code, terminals").click();
+    steps(&mut h, 3);
+    assert!(h.query_by_label("Cette tâche").is_some());
+    assert!(h.query_by_label("6,00 $").is_some(), "this task, its subagent included");
+    assert!(h.query_by_label("dont 2,00 $ en sous-agents").is_some());
+    assert!(h.query_by_label("2,00 $").is_some(), "the live subagent's cost");
+    assert_eq!(h.state().activity.usage().agents[&id].subagents["a7"].cost, Some(2.0));
+    assert!(h.query_by_label_contains("Opus 5.5").is_some(), "its model");
+    // New prices apply to the open view at once.
+    let mut settings = h.state().world.settings.clone();
+    settings.prices = tcanvas::features::settings::PriceTable(vec![tcanvas::features::settings::PriceRow::new("opus", 1.0, 0.0, 0.0, 0.0)]);
+    h.state_mut().dispatch(vec![Event::SetSettings(settings)]);
+    steps(&mut h, 3);
+    assert!(h.query_by_label("1,50 $").is_some(), "this task at the new price");
+    assert!(h.query_by_label("2,50 $").is_some(), "today at the new price");
+}
+
+#[test]
+fn the_activity_view_takes_the_events_of_today_from_the_agents_midnight() {
+    use protocol::ActivityKind;
+    let dir = temp_dir("activity-midnight");
+    let mut h = harness(&dir);
+    let id = card_with_prompt(&mut h, "Fix the PDF");
+    let session = h.state().world.card(&id).unwrap().session();
+    activity_hello(&mut h, true);
+    // Midnight was an hour ago, by the agent's clock.
+    let now = unix_ms();
+    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::UsageToday { day: "2026-12-19".into(), since_ms: now - 3_600_000, sessions: vec![] })]);
+    ctrl_shift(&h, Key::A);
+    steps(&mut h, 3);
+    let started = |at: u64, id: &str| protocol::ActivityEvent { subagent: Some(id.into()), subagent_type: Some("Explore".into()), ..journal_event(at, ActivityKind::SubagentStart) };
+    // Two hours ago is yesterday, though within twelve hours; ten minutes ago is today.
+    send_activity(&mut h, &session, vec![started(now - 2 * 3_600_000, "yesterday"), started(now - 600_000, "today")]);
+    assert_eq!(h.state().activity.graph().running_subagents(), 1, "only today's");
+}
+
+#[test]
+fn the_activity_views_tokens_in_english() {
+    let dir = temp_dir("activity-usage-en");
+    let mut h = harness_in(&dir, Lang::En);
+    let id = agent_at_work(&mut h);
+    agent_usage(&mut h, &id);
+    ctrl_shift(&h, Key::A);
+    steps(&mut h, 5);
+    assert!(h.query_by_label("$10.00").is_some() && h.query_by_label("2.5M tokens").is_some());
+    assert!(h.query_by_label("Tokens over the last minute").is_some());
+    h.get_by_label_contains("Claude Code agent, terminals").click();
+    steps(&mut h, 3);
+    assert!(h.query_by_label("incl. $2.00 in subagents").is_some());
+}
+
+/// A model the price table does not know: tokens without any cost, in both languages.
+#[test]
+fn a_model_without_a_price_shows_its_tokens_and_no_cost_in_the_activity_view() {
+    for (lang, today, tokens) in [(Lang::Fr, "AUJOURD'HUI", "2,5M jetons"), (Lang::En, "TODAY", "2.5M tokens")] {
+        let dir = temp_dir(&format!("activity-no-price-{lang:?}"));
+        let mut h = harness_in(&dir, lang);
+        let mut settings = h.state().world.settings.clone();
+        settings.prices = tcanvas::features::settings::PriceTable(vec![tcanvas::features::settings::PriceRow::new("gpt", 1.0, 0.0, 0.0, 0.0)]);
+        h.state_mut().dispatch(vec![Event::SetSettings(settings)]);
+        let id = agent_at_work(&mut h);
+        agent_usage(&mut h, &id);
+        ctrl_shift(&h, Key::A);
+        steps(&mut h, 5);
+        assert!(h.query_by_label(today).is_some(), "{lang:?}");
+        assert!(h.query_by_label(tokens).is_some(), "{lang:?}: the tokens still count");
+        assert!(h.query_by_label_contains("$").is_none(), "{lang:?}: no cost anywhere");
+        assert_eq!(h.state().activity.usage().agents[&id].task.cost, None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// A subagent doing something with a long text, in a narrow column: its cost keeps its room and
+/// stays on screen, the action is cut short.
+#[test]
+fn a_subagents_long_action_never_pushes_its_cost_out_of_the_column() {
+    use tcanvas::features::activity::graph::{ActivityInput, Target};
+    for lang in [Lang::Fr, Lang::En] {
+        let dir = temp_dir(&format!("activity-long-action-{lang:?}"));
+        let mut h = harness_in(&dir, lang);
+        let id = agent_at_work(&mut h);
+        let line = format!("cargo test --workspace {}", "--features very-long-feature-name ".repeat(12));
+        h.state_mut().activity.feed(ActivityInput::Tool {
+            delegated: None,
+            failed: false,
+            subagent_kind: Some("Explore".into()),
+            card: id.clone(),
+            subagent: Some("a7".into()),
+            tool: "Bash".into(),
+            target: Target::Command(line),
+        });
+        agent_usage(&mut h, &id);
+        for width in [1440.0, 900.0] {
+            h.set_size(Vec2::new(width, 800.0));
+            steps(&mut h, 3);
+            if !h.state().world.activity_open {
+                ctrl_shift(&h, Key::A);
+                steps(&mut h, 5);
+            }
+            if h.state().activity.selected().is_none() {
+                h.get_by_label_contains(if lang == Lang::Fr { "Agent Claude Code, terminals" } else { "Claude Code agent, terminals" }).click();
+                steps(&mut h, 3);
+            }
+            let cost = if lang == Lang::Fr { "2,00 $" } else { "$2.00" };
+            let r = widget_rect(&h, cost);
+            assert!(r.max.x <= width + 0.5 && r.min.x >= 0.0 && r.width() > 1.0, "{lang:?} {width}: the subagent's cost on screen, {r:?}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// The agent starts again (an update): what it counted goes until it counts again, and the hub's
+/// cost with it.
+#[test]
+fn a_new_agent_clears_the_activity_views_tokens_until_it_counts_again() {
+    let dir = temp_dir("activity-usage-hello");
+    let mut h = harness(&dir);
+    let id = agent_at_work(&mut h);
+    agent_usage(&mut h, &id);
+    ctrl_shift(&h, Key::A);
+    steps(&mut h, 5);
+    assert!(h.query_by_label("AUJOURD'HUI").is_some());
+    activity_hello(&mut h, true);
+    steps(&mut h, 3);
+    assert!(h.query_by_label("AUJOURD'HUI").is_none(), "no counts from the new agent yet");
+    assert!(h.state().activity.usage().is_empty());
+    agent_usage(&mut h, &id);
+    steps(&mut h, 3);
+    assert!(h.query_by_label("10,00 $").is_some(), "counted again");
+}
+
 // --- The activity view: edges, other states of the app, many agents ---
 
 /// A terminal of `project` that runs Claude Code, with this status.

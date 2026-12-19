@@ -16,13 +16,20 @@ fi
 
 cargo test -p tcanvas --test screenshots -- --ignored --test-threads=1 "$@"
 
-# The animated demo: the frames rendered by the `demo` scene, assembled with ffmpeg
-# (apt install ffmpeg) into a GIF with its own palette, at 12 frames per second.
+# The animated images, from the frames their scenes render, at 12 frames per second: `demo` into a
+# GIF with its own palette (ffmpeg, apt install ffmpeg); `activity_live` into a lossy animated WebP
+# (its glows and moving lines would make a GIF of several megabytes).
 frames=target/demo-frames
 if [[ -f "$frames/0000.png" && "$frames/0000.png" -nt docs/screenshots/demo.gif ]]; then
     ffmpeg -loglevel error -y -framerate 12 -i "$frames/%04d.png" \
         -vf "split[a][b];[a]palettegen=max_colors=256:stats_mode=diff[p];[b][p]paletteuse=dither=none:diff_mode=rectangle" \
         -loop 0 docs/screenshots/demo.gif
     echo "wrote docs/screenshots/demo.gif ($(du -h docs/screenshots/demo.gif | cut -f1))"
+fi
+frames=target/activity-frames
+if [[ -f "$frames/0000.png" && "$frames/0000.png" -nt docs/screenshots/activity.webp ]]; then
+    ffmpeg -loglevel error -y -framerate 12 -i "$frames/%04d.png" \
+        -c:v libwebp_anim -lossless 0 -quality 70 -compression_level 6 -loop 0 docs/screenshots/activity.webp
+    echo "wrote docs/screenshots/activity.webp ($(du -h docs/screenshots/activity.webp | cut -f1))"
 fi
 git status --short docs/screenshots

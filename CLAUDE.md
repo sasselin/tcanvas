@@ -221,7 +221,8 @@ Every slice ships with automated tests; a feature is not finished without them.
     named points until the test lets it go on.
   - `TCANVAS_MERGE_CEILING_SECS`, `TCANVAS_WRITE_LIMIT_SECS`: time limits of the merge's and the
     cleanup's git commands.
-  - `TCANVAS_SCREENSHOTS_DIR`, `TCANVAS_DEMO_FRAMES` (screenshot scenes): output folders.
+  - `TCANVAS_SCREENSHOTS_DIR`, `TCANVAS_DEMO_FRAMES`, `TCANVAS_ACTIVITY_FRAMES` (screenshot scenes):
+    output folders.
   - `TCANVAS_TIMING` (app UI tests): also checks the frame time of the busy activity view, which
     is only printed otherwise (a loaded machine makes any limit flaky).
 
@@ -300,8 +301,12 @@ pull request with what was done about each (fixed, or why not).
   reading the command the app sent (`agent_sent()`). Some images are kept current without being
   in the README (`new-worktree.png`, `cleanup.png`).
 - The `activity` scene (`activity.png`) shows the activity view with several projects' agents, their
-  subagents, files glowing, a failed command, a wait and one agent's details; what moves is fed by
-  hand (`Activity::feed`) just before the picture, since the view's clock is the wall clock.
+  subagents, files glowing, a failed command, a wait, the day's tokens and cost and one agent's details;
+  what moves is fed by hand (`Activity::feed`, token counts as `AgentEvent::Usage`/`UsageToday`) just
+  before the picture, since the view's clock is the wall clock. `activity_live` draws the README's
+  `activity.webp` on a clock set by hand (`Activity::set_clock`, a twelfth of a second per frame,
+  however slow lavapipe is), assembled by `screenshots.sh` as a lossy animated WebP: as a GIF, its
+  glows and moving lines weigh megabytes. Keep it a few hundred KB.
 - The `mockup` scene renders the content of the interface's mockups (issue #79) at their size, one
   pixel per point, into `mockup-*.png` (ignored by git): compare them with the mockups side by side.
 - The WSL GPU driver crashes in headless rendering: the script uses Mesa's lavapipe
@@ -378,7 +383,11 @@ pull request with what was done about each (fixed, or why not).
   that runs; a task told before its subagent's start is kept for it (`pending_tasks`), and a start
   told late keeps it. A subagent's name is its task when told (cut to `view::TITLE_CHARS` on the
   graph, to the column's width in the details, whole in its accessibility name and tooltip), its type
-  second; else its type; its rank among the same name (as far as the graph shows it) tells them apart. The status bar's last event is one of an agent shown, within `ACTIVE_GRACE`. Text from the journals is untrusted:
+  second; else its type; its rank among the same name (as far as the graph shows it) tells them apart. The status bar's last event is one of an agent shown, within `ACTIVE_GRACE`. Tokens and
+  cost are the `usage` agent's numbers, priced by `activity::book` with the settings' table: "today" is
+  the agent's (local midnight, `UsageToday::since_ms`; the app has no time zone), which is also the cut
+  of the journal events the view takes (`intake::cut_ms`; 12 hours with an older agent). A session of
+  the day without a terminal goes to the project whose folder holds its `cwd`. Text from the journals is untrusted:
   `graph::shown` writes invisible characters out and cuts it before it is drawn or named. A click
   selects only while its column shows (760 points); a terminal that opens by itself (a worktree's, a
   task's) leaves the view open; Ctrl+Shift+F, Z and the arrows wait; a drawer tab's shortcut closes

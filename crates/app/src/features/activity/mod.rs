@@ -7,8 +7,11 @@
 //! What it draws comes from the `World` (projects, cards and their statuses, the one source of
 //! "waiting for you") and from what it is told of the agents' work (`ActivityInput`, `feed`):
 //! `graph` turns them into nodes and links, `layout` places them, `stats` counts, `view` paints.
-//! Tokens and cost come later (`set_usage`): until then no row shows them.
+//! Tokens and cost come from the agent's token counts (`AgentEvent::Usage`, `UsageToday`), priced
+//! by `book`: until they come no row shows them. "Today" starts at the local midnight the agent
+//! tells with them.
 
+pub mod book;
 pub mod graph;
 pub mod intake;
 pub mod layout;
@@ -48,6 +51,10 @@ pub struct Activity {
     graph: Graph,
     layout: Layout,
     usage: UsageBook,
+    /// What the agent said of the token counts, and what `usage` was made from (its revision, the
+    /// world's, the cards' folders; `None`: given by hand, `set_usage`, and kept).
+    feed: book::Feed,
+    booked: Option<(u64, u64, u64)>,
     intake: Intake,
     /// The agent whose details the column shows.
     selected: Option<NodeKey>,
@@ -55,6 +62,8 @@ pub struct Activity {
     hovered: Option<NodeKey>,
     /// The graph's clock: seconds since the slice was made.
     clock: Instant,
+    /// A clock set by hand instead (scenes: a picture per step of the animated image).
+    set_clock: Option<f64>,
     /// What the still view was laid out for (the graph's revision, the number of nodes).
     laid_out: Option<(u64, usize)>,
     /// Whether the agent sends the activity (`Hello::activity`); `None` before it said hello.
@@ -74,10 +83,13 @@ impl Default for Activity {
             graph: Graph::default(),
             layout: Layout::default(),
             usage: UsageBook::default(),
+            feed: book::Feed::default(),
+            booked: Some((0, u64::MAX, 0)),
             intake: Intake::default(),
             selected: None,
             hovered: None,
             clock: Instant::now(),
+            set_clock: None,
             laid_out: None,
             source: None,
             told: false,
@@ -93,8 +105,15 @@ fn unix_ms() -> u64 {
 }
 
 impl Activity {
-    fn now(&self) -> f64 {
-        self.clock.elapsed().as_secs_f64()
+    /// The graph's clock: seconds since the slice was made, or as set by hand (`set_clock`).
+    pub fn now(&self) -> f64 {
+        self.set_clock.unwrap_or_else(|| self.clock.elapsed().as_secs_f64())
+    }
+
+    /// Sets the graph's clock by hand (`None`: the real one again), for scenes that draw the view
+    /// a step at a time.
+    pub fn set_clock(&mut self, secs: Option<f64>) {
+        self.set_clock = secs;
     }
 
     /// Takes what happened in the agents' work, now.
@@ -104,9 +123,30 @@ impl Activity {
         self.told = true;
     }
 
-    /// Takes the token counts of every agent (`stats::UsageBook`).
+    /// Takes the token counts of every agent (`stats::UsageBook`) by hand, instead of the agent's.
     pub fn set_usage(&mut self, usage: UsageBook) {
         self.usage = usage;
+        self.booked = None;
+    }
+
+    /// The token counts shown (tests).
+    pub fn usage(&self) -> &UsageBook {
+        &self.usage
+    }
+
+    /// Makes the book again from what the agent said, when that or the world (cards, projects,
+    /// prices) changed, or a terminal's folder (a closed session goes to the project of its folder).
+    fn rebook(&mut self, world: &World) {
+        let Some(booked) = self.booked else { return };
+        let mut folders = std::collections::hash_map::DefaultHasher::new();
+        for c in &world.cards {
+            std::hash::Hash::hash(&c.info.as_ref().and_then(|i| i.cwd.as_deref()), &mut folders);
+        }
+        let key = (self.feed.revision(), world.revision, std::hash::Hasher::finish(&folders));
+        if booked != key {
+            self.usage = self.feed.book(world, self.now());
+            self.booked = Some(key);
+        }
     }
 
     pub fn graph(&self) -> &Graph {
@@ -139,7 +179,7 @@ impl Activity {
             let Some(card) = world.card_by_session(&s.session) else { continue };
             let command = card.info.as_ref().and_then(|i| i.command.clone());
             let card = card.id.clone();
-            let taken = self.intake.take(&card, &s.session, &s.events, now_ms);
+            let taken = self.intake.take(&card, &s.session, &s.events, intake::cut_ms(self.feed.since_ms(now_ms), now_ms));
             let told = self.graph.told().get(&card).map(|(_, c)| c);
             if !taken.is_empty() && told != Some(&command) {
                 // Its hooks speak: a coding agent, even when its command line does not tell which,
@@ -179,6 +219,11 @@ impl Activity {
     }
 
     pub fn handle(&mut self, ev: &Event, world: &mut World, out: &mut Vec<Event>) {
+        if let Event::Agent(agent) = ev {
+            // Token counts are kept while the view is closed too: today is the agent's, and the
+            // requests of the last minute are few.
+            self.feed.take(agent, self.now());
+        }
         match ev {
             Event::ToggleActivity if world.activity_open => {
                 self.close(world, out);
@@ -304,6 +349,7 @@ impl Activity {
     /// (Escape is the view's).
     pub fn ui(&mut self, ui: &mut Ui, world: &World, keys_free: bool, events: &mut Vec<Event>) {
         let now = self.now();
+        self.rebook(world);
         self.graph.prune(now, |c| world.card(c).is_some());
         self.intake.forget(|s| world.card_by_session(s).is_some());
         self.layout.forget_hubs(|p| world.project(p).is_some());

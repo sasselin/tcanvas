@@ -2033,6 +2033,10 @@ pub enum AgentEvent {
     /// included (`day`: that date, `YYYY-MM-DD`): on start and when it changes.
     UsageToday {
         day: String,
+        /// When that day started: local midnight, Unix milliseconds (0 from an older agent). The app
+        /// has no time zone of its own: the activity view takes "today" from here.
+        #[serde(default)]
+        since_ms: u64,
         sessions: Vec<DayUsage>,
     },
     Gone {
@@ -3063,9 +3067,12 @@ mod tests {
         assert_eq!(decode::<AgentEvent>(&encode(&ev)).unwrap(), ev);
         let ev = AgentEvent::UsageToday {
             day: "2026-12-18".into(),
+            since_ms: 1_797_552_000_000,
             sessions: vec![DayUsage { session: "tc_a".into(), source: UsageSource::Codex, cwd: Some("/home/me/shop".into()), tokens: model("gpt-5-codex") }],
         };
         assert_eq!(decode::<AgentEvent>(&encode(&ev)).unwrap(), ev);
+        let older = r#"{"type":"UsageToday","day":"2026-12-18","sessions":[]}"#;
+        assert!(matches!(decode::<AgentEvent>(older).unwrap(), AgentEvent::UsageToday { since_ms: 0, .. }), "an older agent names no midnight");
         let old = r#"{"type":"Hello","version":"0.2","hooks":"Installed","send_text":true,"tasks":true,"merge":true}"#;
         assert!(matches!(decode::<AgentEvent>(old).unwrap(), AgentEvent::Hello { usage: false, merge: true, .. }));
     }

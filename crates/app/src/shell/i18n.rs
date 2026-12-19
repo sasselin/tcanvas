@@ -1587,11 +1587,15 @@ pub struct Texts {
     /// A number of tokens, already short ("149M").
     pub activity_tokens: fn(&str) -> String,
     pub activity_tokens_rate: fn(&str) -> String,
+    /// The column's line of tokens over the last minute (its accessibility name).
+    pub activity_line_a11y: &'static str,
     pub activity_cost_rate: fn(&str) -> String,
     /// A number made short: 2.5M, 106k.
     pub activity_compact: fn(u64) -> String,
     /// An API-equivalent cost, in dollars.
     pub activity_cost: fn(f64) -> String,
+    /// A project's cost today, under its hub.
+    pub activity_hub_today: fn(&str) -> String,
     pub activity_by_project: &'static str,
     /// Agents at work, waiting.
     pub activity_project_agents: fn(usize, usize) -> String,
@@ -2739,9 +2743,11 @@ pub const EN: Texts = Texts {
     activity_estimate_hint: "What these tokens would cost at the API's prices: a subscription pays none of it",
     activity_tokens: |n| format!("{n} tokens"),
     activity_tokens_rate: |n| format!("{n} tokens / min"),
+    activity_line_a11y: "Tokens over the last minute",
     activity_cost_rate: |c| format!("{c} / h"),
     activity_compact: |n| compact(n, '.'),
     activity_cost: |c| format!("${c:.2}"),
+    activity_hub_today: |c| format!("{c} today"),
     activity_by_project: "By project",
     activity_project_agents: |running, waiting| if waiting == 0 { format!("{running} running") } else { format!("{running} running · {waiting} waiting") },
     activity_calls_rate: |n| if n == 1 { "1 tool call / min".into() } else { format!("{n} tool calls / min") },
@@ -3888,9 +3894,11 @@ pub const FR: Texts = Texts {
     activity_estimate_hint: "Ce que ces jetons coûteraient au prix de l'API : un abonnement n'en paie rien",
     activity_tokens: |n| format!("{n} jetons"),
     activity_tokens_rate: |n| format!("{n} jetons / min"),
+    activity_line_a11y: "Jetons de la dernière minute",
     activity_cost_rate: |c| format!("{c} / h"),
     activity_compact: |n| compact(n, ','),
     activity_cost: |c| format!("{} $", format!("{c:.2}").replace('.', ",")),
+    activity_hub_today: |c| format!("{c} aujourd'hui"),
     activity_by_project: "Par projet",
     activity_project_agents: |running, waiting| if waiting == 0 { format!("{running} au travail") } else { format!("{running} au travail · {waiting} en attente") },
     activity_calls_rate: |n| if n <= 1 { format!("{n} appel d'outil / min") } else { format!("{n} appels d'outils / min") },
