@@ -787,6 +787,7 @@ mod tests {
         // A new agent's hello does the same.
         let id = send_creation(&mut s, &w, "r2", std::time::Instant::now());
         let hello = AgentEvent::Hello {
+            dispatch: false,
             version: "1".into(),
             hooks: protocol::Hooks::Installed,
             send_text: true,
@@ -841,6 +842,7 @@ mod tests {
             command: "claude \"$TCANVAS_TASK\"".into(),
             setup: Some("npm ci".into()),
             task: crate::shell::event::TaskEnv { reference: "k3f".into(), title: "Invoice".into(), prompt: "p".into() },
+            by_agent: false,
         };
         let task = create::SentTask { task: "pdf".into(), branch: "task/invoice-k3f".into(), card };
         s.sent.push(create::Sent { id: 77, project: "p".into(), command: None, setup: Some("npm ci".into()), repo: None, location: None, task: Some(Box::new(task)) });

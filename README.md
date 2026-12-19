@@ -223,8 +223,10 @@ cargo build --release -p tcanvas -p tcanvas-agent
 Agent commands: `tcanvas-agent` (server mode, used by the app), `tcanvas-agent install-hooks
 [--tasks]`, `tcanvas-agent uninstall-hooks [--tasks]`, `tcanvas-agent hook <event>` (called by
 coding agent hooks), `tcanvas-agent hooks [bash|zsh]` (print the hooks without installing them),
-`tcanvas-agent kill <session>` (stop every process of a session, then the session itself), and
-`tcanvas-agent task <command>` (the current project's task list, see [Tasks](#tasks)).
+`tcanvas-agent kill <session>` (stop every process of a session, then the session itself),
+`tcanvas-agent task <command>` (the current project's task list, see [Tasks](#tasks)),
+`tcanvas-agent projects [--json]` and `tcanvas-agent install-dispatcher <folder>` (see
+[Dispatcher](#dispatcher)).
 
 ## Usage
 
@@ -259,7 +261,7 @@ coding agent hooks), `tcanvas-agent hooks [bash|zsh]` (print the hooks without i
 | **Unified** · **Side by side** in the Changes panel | Show removed and added lines in one column · the old text on the left, the new one on the right (kept after a restart). Both sides scroll together |
 | **Wrap** in the Changes panel | Continue long diff lines on the next row instead of scrolling sideways |
 | Magnifier at the bottom | The text filter (`Ctrl+Shift+F`) |
-| Gear at the right end of the status bar | **Settings**: in General, the language of the interface (the system's, English or French, applied at once) and **Animate the activity view** (on by default; off, the graph stays still and is drawn again on each event); in Layout, where a new terminal goes (split, grid, choose each time), the share the split one keeps, larger text in full screen (off by default), closing the bottom panel in full screen (on by default), the smallest tile (also **Layout settings…** in the Layout menu, which opens on Layout) |
+| Gear at the right end of the status bar | **Settings**: in General, the language of the interface (the system's, English or French, applied at once) and **Animate the activity view** (on by default; off, the graph stays still and is drawn again on each event), **Let agents start tasks** (off by default; **New dispatcher** turns it on) and **New dispatcher** (see [Dispatcher](#dispatcher)); in Layout, where a new terminal goes (split, grid, choose each time), the share the split one keeps, larger text in full screen (off by default), closing the bottom panel in full screen (on by default), the smallest tile (also **Layout settings…** in the Layout menu, which opens on Layout) |
 | *n* **waiting**, *n* **idle**... at the bottom · Ctrl+click | Dim the terminals in other statuses · add it to the filter |
 | A project in the rail | **Open that project alone**, its tiles as they were; the other projects are hidden. Amber disc: something waits for you there, green disc: something runs, bell: a long command finished and you have not looked at it yet, pencil: files are being written there |
 | Drag a project in the rail · right-click | Move it (and its `Ctrl+Shift+1`…`9`) · the project's menu, and **sort** them all by name |
@@ -521,6 +523,52 @@ moves it to active, and the end of a turn that committed, with the branch ahead 
 it to review. Nothing ever moves a task to done or canceled, and a status you set by hand stays
 until the agent's next prompt.
 
+### Dispatcher
+
+A dispatcher is one coding agent session (Claude Code) that knows every tcanvas project: tell it a
+job in plain words ("in shop, fix the invoice bug from the last email") and it finds the project,
+gathers the context with your own connectors and the project's code, writes one task there and
+starts it, as **Start** does. When something is missing it asks you instead of guessing. It starts
+work and never merges nor pushes: every result goes through your review.
+
+- The app shares its projects with WSL (`~/.local/share/tcanvas/projects.json`, only you can read
+  it; a folder written `~/...` is read in your WSL home); `tcanvas-agent projects` lists them.
+- Every `tcanvas-agent task` command takes `--project <id|name|folder>` to work on another
+  project's list; `list`, `show` and `prime` also take a unique start of a name, the commands
+  that write need the id, the whole name or a folder. `task add --title-stdin` reads the title
+  from the standard input (with `--description-stdin` too: the first line is the title, the rest
+  the description), so that no text gathered from elsewhere lands in a command line.
+- `tcanvas-agent task start <ref> --project <p>` asks the running app to start a task (an inbox or
+  todo task with nothing to wait for, never started before). Refused when the app is not running,
+  and limited: at most 6 starts an hour and 3 tasks started this way still running (while their
+  terminal is open, or until they reach review). Exit code 3: no answer in time, the task is still
+  starting (`task show` tells). Each refusal says what you must do (for instance "the project has
+  no task command: set one in its Tasks tab"), and `--json` prints one JSON object whatever
+  happens.
+- `tcanvas-agent install-dispatcher <folder>` prepares the dispatcher's own folder: the
+  `tcanvas-dispatch` skill in `<folder>/.claude/skills/`, a short `CLAUDE.md` and a
+  `.claude/settings.json` that lets Claude Code run `tcanvas-agent projects` and `tcanvas-agent
+  task` there without asking each time (the last two only if there are none; never in your home's
+  settings).
+
+**Settings > General > New dispatcher** makes it once: the agent prepares the WSL folder
+`~/tcanvas-dispatcher` as above, then a project named **Dispatcher** opens on it with a terminal
+running Claude Code, and **Let agents start tasks** is turned on. Once it exists, the same button
+(**Open the dispatcher**) goes to it. Its waits are those of any coding agent: amber, in "Your
+turn".
+
+Only the dispatcher's own terminals (the terminals of that project) may start tasks, and only while
+**Let agents start tasks** is on (it is off by default, and turning it off refuses the starts not
+launched yet). Mind what it means: a task it starts runs the project's task command, with all that
+command's permissions, on text the dispatcher gathered from issues, mails and chats. A start goes
+through the same plan, worktree, recipe and links as **Start**, without any dialog: what would need
+you (no task command yet, a dependency not finished, a branch checked out again, no git repository,
+the main checkout as the task's folder, a problem in the plan) refuses the start instead, and a
+start that fails says why in a toast. Its terminal opens in the background: you keep the keyboard,
+the open project, full screen, the activity view and, in Grid, the open project's grid (it becomes
+a tab behind). A toast says it, and the task gets a note. The app also allows one start per task at
+a time and at most 12 accepted an hour.
+
 ### "Your turn"
 
 ![The "Your turn" list at the top of the rail: a question waiting for an answer, a task to review, failed terminals, tasks ready to start](docs/screenshots/queue.png)
@@ -670,8 +718,9 @@ The end-to-end test opens a real terminal, types into it, checks the
 "waiting for input" status and the notification, **closes and reopens the app** and checks that it is the same shell, then closes
 the terminal. It also links a project to a temporary git repository, checks that a terminal from
 the project opens there and that a file written from that terminal shows up in the changes. Other
-end-to-end tests start a card with a command, send text to a session, apply a worktree recipe and
-start a task in its own worktree. They use a throwaway tmux server, throwaway git repositories and
+end-to-end tests start a card with a command, send text to a session, apply a worktree recipe,
+start a task in its own worktree, and have the dispatcher's terminal start one from the command
+line. They use a throwaway tmux server, throwaway git repositories and
 a scratch home, and never touch your sessions, repositories or settings.
 
 ## Contributing

@@ -1004,6 +1004,7 @@ fn tasks() {
     steps(&mut h, 45);
     let board = TaskBoard { key: "p-shop-api".into(), list: Some(api_tasks()), read_only: false, problem: None, found: vec![] };
     let hello = AgentEvent::Hello {
+        dispatch: false,
         version: "X.X.X".into(),
         hooks: protocol::Hooks::Installed,
         send_text: true,
@@ -1038,6 +1039,7 @@ fn queue() {
     steps(&mut h, 45);
     let board = TaskBoard { key: "p-shop-api".into(), list: Some(api_tasks()), read_only: false, problem: None, found: vec![] };
     let hello = AgentEvent::Hello {
+        dispatch: false,
         version: "X.X.X".into(),
         hooks: protocol::Hooks::Installed,
         send_text: true,
@@ -1074,6 +1076,7 @@ fn reply() {
     let mut h = harness("reply");
     demo_canvas(&mut h);
     let hello = AgentEvent::Hello {
+        dispatch: false,
         version: "X.X.X".into(),
         hooks: protocol::Hooks::Installed,
         send_text: true,
@@ -1121,6 +1124,7 @@ fn task_start() {
     rate_limit.worktree = Some("/home/me/code/shop-api/.claude/worktrees/task-rate-limit-the-login-route-q7m".into());
     let board = TaskBoard { key: "p-shop-api".into(), list: Some(tasks), read_only: false, problem: None, found: vec![] };
     let hello = AgentEvent::Hello {
+        dispatch: false,
         version: "X.X.X".into(),
         hooks: protocol::Hooks::Installed,
         send_text: true,
@@ -2048,6 +2052,7 @@ fn mockup_canvas(name: &str) -> Harness<'static, App> {
         Event::Agent(AgentEvent::Tasks(Box::new(TaskBoard { key: format!("p-{project}"), list: Some(list), read_only: false, problem: None, found: vec![] })))
     };
     let hello = AgentEvent::Hello {
+        dispatch: false,
         version: "0.1.10".into(),
         hooks: protocol::Hooks::Installed,
         send_text: true,

@@ -403,6 +403,8 @@ mod tests {
             prices: Default::default(),
             animate_activity: false,
             activity_only_active: true,
+            agents_start_tasks: true,
+            dispatcher: Some("p1".into()),
         };
         w
     }
@@ -637,7 +639,9 @@ mod tests {
                 language: Language::System,
                 prices: Default::default(),
                 animate_activity: true,
-                activity_only_active: false
+                activity_only_active: false,
+                agents_start_tasks: false,
+                dispatcher: None
             }
         );
         fs::remove_dir_all(dir).unwrap();

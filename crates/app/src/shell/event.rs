@@ -27,6 +27,9 @@ pub struct TaskCard {
     /// A worktree recipe's setup command, accepted: run first, the command only if it succeeded.
     pub setup: Option<String>,
     pub task: TaskEnv,
+    /// Started by an agent (the dispatcher), not by the user: the card takes its place in the
+    /// layout behind, and never takes the keyboard, the view or full screen.
+    pub by_agent: bool,
 }
 
 /// The worktree a task's start would create (the `tasks` slice asks, the `worktrees` slice
@@ -350,6 +353,28 @@ pub enum Event {
     /// The "Changes" tab shows this worktree folder of the group's repository instead of the
     /// group's folder (`None`: the group's folder again).
     ViewWorktree(ProjectId, Option<String>),
+    /// An agent asks to start the task `task` (its reference or id) of the group `project`, as the
+    /// Tasks tab's Start, without the user (`dispatch` -> `tasks`); answered by `AgentStartAnswered`
+    /// with the same `request`.
+    StartTaskByAgent {
+        request: String,
+        project: ProjectId,
+        task: String,
+        requested_by: Option<String>,
+    },
+    /// What became of a `StartTaskByAgent` (`tasks` -> `dispatch`): `title` is the task's, once
+    /// found; `why`, a failed start's reason in words (shown in a toast).
+    AgentStartAnswered {
+        request: String,
+        project: ProjectId,
+        title: Option<String>,
+        outcome: protocol::StartTaskOutcome,
+        why: Option<String>,
+    },
+    /// Makes the dispatcher's project (its folder, its terminal running Claude Code; remembered in
+    /// `Settings::dispatcher`, which also turns on `agents_start_tasks`), or goes to it when there
+    /// is one (`dispatch`).
+    NewDispatcher,
     /// Opens the group's space and the drawer's "Tasks" tab, on this task (its id).
     ShowTask {
         project: ProjectId,

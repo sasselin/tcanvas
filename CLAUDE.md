@@ -27,13 +27,19 @@ Cargo workspace (`Cargo.toml`, edition 2024, resolver 3):
   worktrees (`PlanWorktree`, `CreateWorktree`, `RefreshWorktrees`, `Cleanup`, `WorktreeSizes`),
   tasks (`WatchTasks`, `EditTasks`, `AdoptTasks`, `SetTaskHooks`), `SendText`, review/merge
   (`Review`, `ReviewFiles`, `ReviewDiff`, `Merge`), and the activity (`WatchActivity` ->
-  `AgentEvent::Activity`, typed `ActivityEvent`s in `activity.rs`; `Hello::activity`). `task_command.rs` validates and expands the
+  `AgentEvent::Activity`, typed `ActivityEvent`s in `activity.rs`; `Hello::activity`), and the
+  dispatcher (`dispatch.rs`: `SetProjects`, `StartTaskRequest`/`StartTaskAnswer` with a typed
+  `StartRefusal` that says what the person must settle (`NoTaskCommand`, `NotAGitRepo`,
+  `BranchExists`, `NeedsPerson`, `NotDispatcher`...; `Unknown` for a newer peer's),
+  `EnsureDispatcherFolder`/`DispatcherFolderReady`; `Hello::dispatch`; the time limits of a start,
+  `START_OPEN_LIMIT_SECS` (app) below `START_ANSWER_LIMIT_SECS` (agent)). `task_command.rs` validates and expands the
   `{task}` placeholders of a task command (a whitelist, see "Git, home and data safety").
   `usage.rs`: token usage (`AgentEvent::Usage` per session, `UsageToday`; typed numbers, the app
   prices them).
 - `crates/agent` - binary `tcanvas-agent` (runs in WSL). Subcommands:
   `serve` (default), `install-hooks [--tasks]`, `uninstall-hooks [--tasks]`, `hook <event>`,
-  `hooks [bash|zsh]`, `kill <session>`, `task <list|show|add|note|status|dep|prime>`. Code in
+  `hooks [bash|zsh]`, `kill <session>`, `task <list|show|add|note|status|dep|start|prime>
+  [--project <p>]`, `projects [--json]`, `install-dispatcher <folder>`. Code in
   `src/features/*.rs`: serve loop, tmux access, status from tmux + /proc, `timing` (last command
   from the shell hooks' marks), shell hooks (`hooks`), coding agent hooks (`agent_hooks`), git
   changes, session kill, `activity` (the per-pane activity journal the hook writes, tailed by
@@ -43,7 +49,22 @@ Cargo workspace (`Cargo.toml`, edition 2024, resolver 3):
   `task_skill` (the `tcanvas-tasks` skill, `task_skill.md`), `usage/` (tokens of the coding agents,
   on its own thread: Claude Code transcripts and their subagents' read as they grow (`tail.rs`),
   Codex's `PostModelRequest` hook file per pane (`codex.rs`), the day's list of conversations seen
-  that lets "today" survive a restart; all under `~/.local/state/tcanvas/usage/`).
+  that lets "today" survive a restart; all under `~/.local/state/tcanvas/usage/`), and `dispatch/`
+  (the dispatcher: `mod.rs` the projects file `~/.local/share/tcanvas/projects.json`, written on
+  `SetProjects` (folders `~/...` expanded with the home), and `--project` resolution (`Naming`:
+  `list`/`show`/`prime` take a unique start of a name, what writes needs an id, a whole name or a
+  folder); `spool.rs` the start requests in `~/.local/share/tcanvas/requests/` (0700;
+  `<id>.request`/`<id>.answer`, 0600, atomic, never read through a link; `serve` holds
+  `.serve.lock` while it answers, so `task start` knows when no app is there; refusals in words
+  saying what the person must do; exit 3 = still starting; `--json` always one object);
+  `watch.rs` `serve`'s thread checking each request (project, task startable and never linked to
+  a session, one pending per task, limits: 6 starts an hour and 3 running, a start running while
+  its tmux session exists or its status is inbox/todo/active, recorded in `requests/.starts.json`;
+  an unreadable record = an hour full, written again; a late `Started` still recorded) before
+  `StartTaskRequest`; `folder.rs` and `skill.md` the `tcanvas-dispatch` skill, `CLAUDE.md` and
+  `.claude/settings.json` (allowing `tcanvas-agent projects`/`task` only; kept when there) of the
+  dispatcher's folder, never written into the home itself). `task add --title-stdin` reads the
+  title (and with `--description-stdin`, the description after its first line) from stdin.
 - Coding agents (Claude Code, Codex, Gemini CLI, Copilot CLI, Qwen Code) report `working`,
   `ready` (turn over, a message is expected), `asking` (a permission, a choice, anything
   unknown) or `background` (turn over, but a subagent, monitor, workflow or teammate it started
@@ -109,7 +130,15 @@ Cargo workspace (`Cargo.toml`, edition 2024, resolver 3):
   Tasks; `status_bar.rs`: the bar under it), ...). Review and merge live in `changes` (`review.rs`, `merge.rs`), next
   to what they share with the working changes: `diff.rs` (git's text to files and numbered lines, pure),
   `rows.rs` (those lines on screen), `list.rs` (files and commits); command
-  templates and quick messages in `projects`.
+  templates and quick messages in `projects`. `dispatch` (#117): the projects told to the agent
+  (`AgentCmd::SetProjects`, on a `Hello` with `dispatch`, then once changes settle), the starts
+  agents ask for (`AgentEvent::StartTaskRequest`, refused when Settings > General "Let agents start
+  tasks" is off (its default), when `requested_by` is not the tmux session of a card of the
+  dispatcher's project (`Settings::dispatcher`, an id, never a folder's name: `NotDispatcher`), the
+  project is unknown or 12 were accepted or are under way in the hour) and "New dispatcher" (its
+  project on `~/tcanvas-dispatcher`, prepared by the agent (`EnsureDispatcherFolder`); the project
+  and its `claude` terminal open only on `DispatcherFolderReady { ok: true }`, and `SetSettings`
+  remembers it and turns the setting on).
   A slice owns its state, UI, logic and its unit tests.
 - `usage` prices what the agent reports (`settings::prices`, the table of Settings > Costs) into
   `World::card_usage` (read by `terminal_card`: the title bar's chip) and `World::project_usage`
@@ -133,6 +162,15 @@ Cargo workspace (`Cargo.toml`, edition 2024, resolver 3):
     `TaskWorktreeFailed` (tasks <-> worktrees to start a task), then `NewTaskCard`
     (-> terminal_card).
   - `SetTaskStatus` (merge "move to done" -> tasks); `ShowTask` (queue, jump, spaces -> tasks).
+  - `StartTaskByAgent`/`AgentStartAnswered` (dispatch <-> tasks, `tasks/by_agent.rs`): the same
+    start as the tab's, without a dialog (what would ask the user refuses, typed), answered
+    `Started` once the card really exists (`NewTaskCard` seen, `World::card` there), `Failed` with
+    its reason in words (`why`, shown in a toast by dispatch). Never the main checkout; turning
+    the setting off refuses the starts not launched yet. `NewDispatcher` (settings -> dispatch).
+  - A start **not by hand** (`TaskCard::by_agent`): `terminal_card` places the card by the setting
+    and moves nothing else (`create_behind`): the tabs shown stay in front, full screen, the open
+    project, the keyboard and the activity view stay as they were; in Grid, the open project's
+    grid is not rebuilt: the card becomes a tab behind the focused tile.
   - `ShowChanges`, `ShowTask`, `ToggleChanges`, `ToggleTasks` (anyone -> drawer, the only slice that
     sets `World::changes_open` and `tasks_open`: at most one).
   - `BorrowKeyboard`/`ReturnKeyboard` (a field outside any window, the drawer -> terminal_card).
@@ -197,14 +235,14 @@ Every slice ships with automated tests; a feature is not finished without them.
 - **Unit tests**: inline `#[cfg(test)] mod tests` next to the pure logic (input mapping,
   tile tree, layout, persistence, protocol round trips, agent parsing, ...).
 - **Agent integration tests** (`crates/agent/tests/live_*.rs`: tmux, changes, agent hooks,
-  activity, send, worktrees, create, recipe, cleanup, review, merge, tasks, task CLI): a real tmux server
+  activity, send, worktrees, create, recipe, cleanup, review, merge, tasks, task CLI, dispatch and its edges): a real tmux server
   on a throwaway socket via `TCANVAS_TMUX_SOCKET`, throwaway git repositories with
   `GIT_CONFIG_GLOBAL=/dev/null` and `GIT_CONFIG_NOSYSTEM=1`, and a scratch `HOME` (plus
   `TCANVAS_TEST_HOME`) wherever something writes to the home.
 - **Headless UI tests** (`crates/app/tests/ui.rs`): `egui_kittest` harness around the real
   `App`, with launcher and agent disabled through `Config` and a temp config dir.
 - **End to end** (`crates/app/tests/e2e_*.rs`: `tmux`, `command`, `send_text`, `recipe`,
-  `task_start`, `reply`, `activity`): real PTY + real tmux (throwaway socket) + real `tcanvas-agent`. On Linux they
+  `task_start`, `reply`, `activity`, `dispatch`): real PTY + real tmux (throwaway socket) + real `tcanvas-agent`. On Linux they
   build the agent themselves; on Windows they need `TCANVAS_E2E_AGENT` (set by
   `scripts/test-windows.sh`) and are skipped without it.
 - `crates/app/tests/english_only.rs`: the language rule above.
@@ -349,6 +387,14 @@ pull request with what was done about each (fixed, or why not).
   never written. Nothing is undone there automatically: a failed fast-forward is reported, with
   the commands to finish or go back. Nothing is ever pushed or fetched.
 - Cleanup deletes only after the user's confirmation, and never forces git (`--force`, `-D`).
+- A start asked from the command line (`task start`) is a trust boundary: the agent checks it and
+  its limits before the app sees it, and the app decides: off by default (`Disabled`), only from a
+  terminal of the dispatcher's project (`NotDispatcher`), its own hourly limit. A started task runs
+  the project's task command with that command's permissions on text the dispatcher gathered: the
+  setting's help says so. The dispatcher's skill, `CLAUDE.md` and `.claude/settings.json` go only
+  into its own folder (`install-dispatcher`; `EnsureDispatcherFolder` only under the home, never the
+  home itself, never through a link; existing files kept). The skill passes titles and
+  descriptions on stdin, never in a command line.
 - Task text and command text are data: never spliced into a command line. A task reaches its
   command only as exported variables (`TCANVAS_TASK`, `TCANVAS_TASK_REF`, `TCANVAS_TASK_TITLE`,
   `TCANVAS_TASK_FILE`), and a template names them only through placeholders that are whole

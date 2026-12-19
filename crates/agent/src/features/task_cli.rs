@@ -16,11 +16,12 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use protocol::{Author, MAX_TASK_DESCRIPTION, MAX_TASK_NOTE, Priority, Problem, Task, TaskField, TaskList, TaskOp, TaskStatus};
+use protocol::{Author, MAX_TASK_DESCRIPTION, MAX_TASK_NOTE, MAX_TASK_TITLE, Priority, Problem, Task, TaskField, TaskList, TaskOp, TaskStatus};
 use serde_json::json;
 
 use super::agent_hooks::{is_hidden_char, read_payload};
 use super::changes::git_ok;
+use super::dispatch::{self, spool};
 use super::tasks::{self, Resolved, Store};
 
 pub const HELP: &str = "\
@@ -28,7 +29,10 @@ usage: tcanvas-agent task <command> [options]
 
 The task list of the repository that holds the current directory (every worktree of a
 repository shares one list; a folder outside git has its own). The tcanvas Tasks panel shows
-the same list.
+the same list. With --project <project> (any command): the list of that tcanvas project
+instead, as if run in its folder; a project is named by its id (best), its whole name, or one
+of its folders (`tcanvas-agent projects --json` lists them); list, show and prime also take a
+unique start of its name.
 
 Commands:
   list [--ready] [--status <s>]... [--all] [--json]
@@ -36,15 +40,24 @@ Commands:
         Done and canceled tasks only with --all or an explicit --status.
   show <ref> [--json]
         One task: its fields, description, dependencies, what it blocks, notes.
-  add <title> [--description <text> | --description-stdin] [--priority <p>]
+  add (<title> | --title-stdin) [--description <text> | --description-stdin] [--priority <p>]
       [--status <s>] [--depends-on <ref>]... [--json]
         Files a new task (status inbox unless given) and prints its reference.
+        --title-stdin: the title is read from the standard input; with --description-stdin
+        too, the first line of the input is the title and the lines after it the description.
   note <ref> (<text> | --stdin) [--json]
         Appends a note, marked as written by an agent.
   status <ref> <status> [--json]
         inbox, todo, active or review: a person closes tasks (done, canceled) in the panel.
   dep add <ref> <on-ref> [--json]     <ref> waits for <on-ref>
   dep rm <ref> <on-ref> [--json]
+  start <ref> [--wait <secs>] [--json]
+        Asks tcanvas to start the task (an inbox or todo task with nothing to wait for) as its
+        Tasks panel does: a worktree and a terminal with a coding agent on it. Without
+        --project, the project whose folder holds the current directory. Waits for the answer
+        (30 s unless --wait; 0: do not wait). tcanvas must be running; at most 6 starts an hour
+        and 3 started tasks running at once. Exit code 3: no answer in time, the task is still
+        starting (check with task show). --json prints one JSON object whatever happens.
   prime [--json | --hook plain|json|json-flat]
         What a coding agent should know at the start of a session: the task linked to this
         session (if any) with its notes, then the active, ready and blocked tasks (bounded).
@@ -63,7 +76,8 @@ Rules for coding agents:
 
 References: k3f, #k3f or K3F (in a shell, leave the # out or quote it: an unquoted #k3f starts a
 comment); a unique prefix works too. Texts are taken as given; put -- before
-a text that starts with a dash. --description-stdin and --stdin read until the end of input.
+a text that starts with a dash. --title-stdin, --description-stdin and --stdin read until the
+end of input.
 Texts are text: control characters other than tabs and line breaks (binary input) are refused
 with exit code 2, and a title is one line.
 Statuses: inbox todo active review done canceled. Priorities: none low medium high urgent.
@@ -119,11 +133,12 @@ pub enum Cmd {
     Help,
     List { ready: bool, statuses: Vec<TaskStatus>, all: bool, json: bool },
     Show { reference: String, json: bool },
-    Add { title: String, description: Option<Text>, priority: Priority, status: TaskStatus, depends_on: Vec<String>, json: bool },
+    Add { title: Text, description: Option<Text>, priority: Priority, status: TaskStatus, depends_on: Vec<String>, json: bool },
     Note { reference: String, text: Text, json: bool },
     Status { reference: String, status: TaskStatus, json: bool },
     Dep { add: bool, reference: String, on: String, json: bool },
     Prime { json: bool, hook: Option<HookForm> },
+    Start { reference: String, wait: u64, json: bool },
 }
 
 /// Why a command did not run: a usage error (exit 2) or a refusal (exit 1). One English sentence.
@@ -251,7 +266,7 @@ fn positionals<const N: usize>(p: &Parsed, names: [&str; N]) -> Result<[String; 
 }
 
 /// Options that take a value, in any subcommand.
-const VALUED: [&str; 5] = ["--description", "--priority", "--status", "--depends-on", "--hook"];
+const VALUED: [&str; 7] = ["--description", "--priority", "--status", "--depends-on", "--hook", "--wait", "--project"];
 
 /// `--help` or `-h` where an option may be (not as an option's value, nor after `--`).
 fn asks_help(args: &[String]) -> bool {
@@ -280,7 +295,7 @@ fn open_status(s: TaskStatus) -> Result<TaskStatus, Fail> {
 
 /// Parses the arguments after `task`.
 pub fn parse(args: &[String]) -> Result<Cmd, Fail> {
-    let Some((sub, rest)) = args.split_first() else { return Err(usage("Missing command: list, show, add, note, status, dep or prime (see tcanvas-agent task --help).")) };
+    let Some((sub, rest)) = args.split_first() else { return Err(usage("Missing command: list, show, add, note, status, dep, start or prime (see tcanvas-agent task --help).")) };
     if asks_help(rest) {
         return Ok(Cmd::Help);
     }
@@ -302,8 +317,14 @@ pub fn parse(args: &[String]) -> Result<Cmd, Fail> {
             Ok(Cmd::Show { reference, json: p.flag("json") })
         }
         "add" => {
-            let p = split(rest, &["description-stdin", "json"], &["description", "priority", "status", "depends-on"])?;
-            let [title] = positionals(&p, ["the title"])?;
+            let p = split(rest, &["description-stdin", "title-stdin", "json"], &["description", "priority", "status", "depends-on"])?;
+            let title = if p.flag("title-stdin") {
+                positionals(&p, [])?;
+                Text::Stdin
+            } else {
+                let [title] = positionals(&p, ["the title (or --title-stdin)"])?;
+                Text::Given(title)
+            };
             let description = match (p.value("description")?, p.flag("description-stdin")) {
                 (Some(_), true) => return Err(usage("Give --description or --description-stdin, not both.")),
                 (Some(d), false) => Some(Text::Given(d)),
@@ -349,7 +370,16 @@ pub fn parse(args: &[String]) -> Result<Cmd, Fail> {
             }
             Ok(Cmd::Prime { json: p.flag("json"), hook })
         }
-        other => Err(usage(format!("Unknown command {other:?}: use list, show, add, note, status, dep or prime."))),
+        "start" => {
+            let p = split(rest, &["json"], &["wait"])?;
+            let [reference] = positionals(&p, ["the task reference"])?;
+            let wait = match p.value("wait")? {
+                None => spool::DEFAULT_WAIT_SECS,
+                Some(w) => w.parse::<u64>().ok().filter(|w| *w <= spool::MAX_WAIT_SECS).ok_or_else(|| usage(format!("--wait takes seconds, 0 to {}.", spool::MAX_WAIT_SECS)))?,
+            };
+            Ok(Cmd::Start { reference, wait, json: p.flag("json") })
+        }
+        other => Err(usage(format!("Unknown command {other:?}: use list, show, add, note, status, dep, start or prime."))),
     }
 }
 
@@ -853,13 +883,32 @@ pub fn execute(cmd: &Cmd, ctx: &mut Ctx) -> Result<String, Fail> {
             Ok(if *json { json_line(json!(t)) } else { format!("{CONTENT_NOTICE}\n{}", show_text(t, &list.tasks, FULL)) })
         }
         Cmd::Add { title, description, priority, status, depends_on, json } => {
-            let description = description.as_ref().map(|d| text_of(d, ctx, TaskField::Description, MAX_TASK_DESCRIPTION)).transpose()?.unwrap_or_default();
+            let (title, description) = match (title, description) {
+                // Both on the standard input: the title on its first line, the description after it.
+                (Text::Stdin, Some(Text::Stdin)) => {
+                    let all = read_stdin(&mut *ctx.stdin, TaskField::Description, MAX_TASK_TITLE * 4 + MAX_TASK_DESCRIPTION)?;
+                    let all = all.trim_start_matches(['\r', '\n']);
+                    let (title, rest) = all.split_once('\n').unwrap_or((all, ""));
+                    (title.trim_end_matches('\r').to_string(), checked(rest.trim_start_matches(['\r', '\n']), TaskField::Description)?)
+                }
+                (title, description) => {
+                    let description = description.as_ref().map(|d| text_of(d, ctx, TaskField::Description, MAX_TASK_DESCRIPTION)).transpose()?.unwrap_or_default();
+                    let title = match title {
+                        Text::Given(t) => t.clone(),
+                        Text::Stdin => read_stdin(&mut *ctx.stdin, TaskField::Title, MAX_TASK_TITLE * 4)?,
+                    };
+                    (title, description)
+                }
+            };
+            if title.trim().is_empty() {
+                return Err(usage("The title is empty."));
+            }
             let (r, list, read_only) = load(ctx)?;
             if let Some(p) = read_only {
                 return Err(refused(&p, Some(&list)));
             }
             let deps: Vec<String> = depends_on.iter().map(|d| find_task(&list.tasks, d).map(|t| t.id.clone())).collect::<Result<_, _>>()?;
-            let op = TaskOp::Add { title: checked(title, TaskField::Title)?, description, priority: *priority, status: *status };
+            let op = TaskOp::Add { title: checked(&title, TaskField::Title)?, description, priority: *priority, status: *status };
             let id = apply(ctx, &r, &list, op)?.ok_or_else(|| Fail::Refused("The store did not name the new task.".into()))?;
             for on in deps {
                 if let Err(Fail::Refused(why) | Fail::Usage(why)) = apply(ctx, &r, &list, TaskOp::AddDependency { task: id.clone(), on }) {
@@ -886,6 +935,7 @@ pub fn execute(cmd: &Cmd, ctx: &mut Ctx) -> Result<String, Fail> {
             apply(ctx, &r, &list, op)?;
             changed_output(ctx, &task, *json)
         }
+        Cmd::Start { .. } => Err(Fail::Refused("A start goes through the running tcanvas (tcanvas-agent task start).".into())),
         Cmd::Prime { json, .. } => {
             let (r, list, _) = load(ctx)?;
             let worktree = worktree_of(&ctx.dir);
@@ -915,7 +965,7 @@ fn worktree_of(dir: &Path) -> PathBuf {
 }
 
 /// The name of the tmux session this terminal runs in, inside tcanvas's tmux server only.
-fn tmux_session() -> Option<String> {
+pub fn tmux_session() -> Option<String> {
     let in_tcanvas = std::env::var("TMUX").is_ok_and(|t| t.contains("tcanvas"));
     let pane = std::env::var("TMUX_PANE").ok().filter(|p| in_tcanvas && !p.is_empty())?;
     // Plain `tmux` talks to the server named by $TMUX, the one this pane belongs to.
@@ -930,9 +980,43 @@ fn print(text: &str) {
     let _ = out.flush();
 }
 
+/// The arguments without `--project <p>` (anywhere before `--`, not as another option's value),
+/// and that project.
+pub fn take_project(args: &[String]) -> Result<(Vec<String>, Option<String>), Fail> {
+    let mut rest = Vec::new();
+    let mut project = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let value = if a == "--project" { Some(it.next().cloned().ok_or_else(|| usage("--project needs a value."))?) } else { a.strip_prefix("--project=").map(String::from) };
+        if let Some(v) = value {
+            if project.replace(v).is_some() {
+                return Err(usage("--project is given more than once."));
+            }
+            continue;
+        }
+        rest.push(a.clone());
+        if a == "--" {
+            rest.extend(it.by_ref().cloned());
+            break;
+        }
+        if VALUED.contains(&a.as_str()) {
+            rest.extend(it.next().cloned());
+        }
+    }
+    Ok((rest, project))
+}
+
 /// `tcanvas-agent task ...`: the process's exit code.
 pub fn main(args: &[String]) -> i32 {
-    let cmd = match parse(args) {
+    let (args, project) = match take_project(args) {
+        Ok(x) => x,
+        Err(f) => {
+            let (Fail::Usage(t) | Fail::Refused(t)) = &f;
+            eprintln!("{t}");
+            return f.code();
+        }
+    };
+    let cmd = match parse(&args) {
         Ok(c) => c,
         Err(f) => {
             let (Fail::Usage(t) | Fail::Refused(t)) = &f;
@@ -940,12 +1024,33 @@ pub fn main(args: &[String]) -> i32 {
             return f.code();
         }
     };
-    if let Cmd::Prime { hook: Some(form), .. } = &cmd {
-        let form = *form;
-        return prime_hook(form);
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    if let Cmd::Start { reference, wait, json } = &cmd {
+        return spool::start_main(project.as_deref(), reference, *wait, *json, &cwd);
     }
+    // What only reads may name a project by a start of its name; what writes needs it exactly.
+    let naming = if matches!(cmd, Cmd::List { .. } | Cmd::Show { .. } | Cmd::Prime { .. } | Cmd::Help) { dispatch::Naming::Prefix } else { dispatch::Naming::Exact };
+    let resolved = project.as_deref().map(|q| dispatch::resolve_project(q, naming, &cwd).map(|(_, folder)| folder));
+    if let Cmd::Prime { hook: Some(form), .. } = &cmd {
+        // Never fails a session: a project that does not resolve gives nothing.
+        return match resolved {
+            Some(Err(_)) => {
+                print(&hook_output(Some(*form), ""));
+                0
+            }
+            Some(Ok(folder)) => prime_hook(*form, Some(folder)),
+            None => prime_hook(*form, None),
+        };
+    }
+    let dir = match resolved {
+        None => cwd,
+        Some(Ok(folder)) => folder,
+        Some(Err(why)) => {
+            eprintln!("{why}");
+            return 1;
+        }
+    };
     let store = Store::without_repair(tasks::data_dir());
-    let dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let session = if matches!(cmd, Cmd::Prime { .. }) { tmux_session() } else { None };
     let mut stdin = io::stdin().lock();
     let mut ctx = Ctx { store: &store, dir, now: tasks::unix_now(), stdin: &mut stdin, session };
@@ -964,7 +1069,7 @@ pub fn main(args: &[String]) -> i32 {
 
 /// `prime --hook <form>`: never fails a session. Any error, or no answer within
 /// `PRIME_DEADLINE`, prints nothing (or `{}` for the JSON forms) and exits 0.
-fn prime_hook(form: HookForm) -> i32 {
+fn prime_hook(form: HookForm, folder: Option<PathBuf>) -> i32 {
     // The agent pipes a JSON payload: read it (its `cwd` is the session's folder) without ever
     // waiting long for it.
     let (tx, rx) = mpsc::channel();
@@ -974,8 +1079,9 @@ fn prime_hook(form: HookForm) -> i32 {
         let _ = io::copy(&mut stdin, &mut io::sink());
     });
     let payload = rx.recv_timeout(Duration::from_millis(300)).ok().flatten();
-    let dir =
-        payload.as_ref().and_then(|v| v.get("cwd")).and_then(|c| c.as_str()).map(PathBuf::from).filter(|p| p.is_dir()).or_else(|| std::env::current_dir().ok()).unwrap_or_else(|| PathBuf::from("."));
+    let dir = folder.unwrap_or_else(|| {
+        payload.as_ref().and_then(|v| v.get("cwd")).and_then(|c| c.as_str()).map(PathBuf::from).filter(|p| p.is_dir()).or_else(|| std::env::current_dir().ok()).unwrap_or_else(|| PathBuf::from("."))
+    });
     let text = prime_within(&dir, PRIME_DEADLINE).unwrap_or_default();
     print(&hook_output(Some(form), &text));
     0
@@ -1076,7 +1182,7 @@ mod tests {
         assert_eq!(
             p("add Title --priority high --status todo --depends-on k3f --depends-on=#a2b --description text"),
             Ok(Cmd::Add {
-                title: "Title".into(),
+                title: Text::Given("Title".into()),
                 description: Some(Text::Given("text".into())),
                 priority: Priority::High,
                 status: TaskStatus::Todo,
@@ -1086,8 +1192,13 @@ mod tests {
         );
         assert_eq!(
             p("add Title --description-stdin --json"),
-            Ok(Cmd::Add { title: "Title".into(), description: Some(Text::Stdin), priority: Priority::None, status: TaskStatus::Inbox, depends_on: vec![], json: true })
+            Ok(Cmd::Add { title: Text::Given("Title".into()), description: Some(Text::Stdin), priority: Priority::None, status: TaskStatus::Inbox, depends_on: vec![], json: true })
         );
+        assert_eq!(
+            p("add --title-stdin --description-stdin --status todo"),
+            Ok(Cmd::Add { title: Text::Stdin, description: Some(Text::Stdin), priority: Priority::None, status: TaskStatus::Todo, depends_on: vec![], json: false })
+        );
+        assert!(matches!(p("add Title --title-stdin"), Err(Fail::Usage(_))), "a title given and read");
         assert_eq!(p("note k3f done"), Ok(Cmd::Note { reference: "k3f".into(), text: Text::Given("done".into()), json: false }));
         assert_eq!(p("note k3f --stdin"), Ok(Cmd::Note { reference: "k3f".into(), text: Text::Stdin, json: false }));
         assert_eq!(p("status k3f REVIEW"), Ok(Cmd::Status { reference: "k3f".into(), status: TaskStatus::Review, json: false }));
@@ -1105,7 +1216,7 @@ mod tests {
         let given = |v: &[&str]| parse(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
         // Anything after `--` is positional, dashes, quotes and `$(...)` included.
         assert_eq!(given(&["note", "k3f", "--", "--stdin"]), Ok(Cmd::Note { reference: "k3f".into(), text: Text::Given("--stdin".into()), json: false }));
-        assert_eq!(given(&["add", "--", "-x $(rm -rf /) \"quoted\""]).map(|c| matches!(c, Cmd::Add { title, .. } if title == "-x $(rm -rf /) \"quoted\"")), Ok(true));
+        assert_eq!(given(&["add", "--", "-x $(rm -rf /) \"quoted\""]).map(|c| matches!(c, Cmd::Add { title: Text::Given(title), .. } if title == "-x $(rm -rf /) \"quoted\"")), Ok(true));
         assert_eq!(given(&["note", "k3f", "line one\nline two"]), Ok(Cmd::Note { reference: "k3f".into(), text: Text::Given("line one\nline two".into()), json: false }));
         assert_eq!(
             given(&["add", "a title", "--description", "--help"]).map(|c| matches!(c, Cmd::Add { description: Some(Text::Given(d)), .. } if d == "--help")),
@@ -1425,5 +1536,27 @@ mod tests {
         for line in ["link k3f", "links k3f --worktree /x", "set k3f --session tc_x", "status k3f review --session tc_x"] {
             assert!(matches!(p(line), Err(Fail::Usage(_))), "{line}");
         }
+    }
+
+    #[test]
+    fn the_project_option_is_taken_out_anywhere_before_the_dashes() {
+        let take = |line: &str| take_project(&args(line));
+        assert_eq!(take("list --json"), Ok((args("list --json"), None)));
+        assert_eq!(take("list --project billing --json"), Ok((args("list --json"), Some("billing".into()))));
+        assert_eq!(take("--project=p1 show k3f"), Ok((args("show k3f"), Some("p1".into()))));
+        assert_eq!(take("add --description --project --project p2 title"), Ok((args("add --description --project title"), Some("p2".into()))), "an option's value stays");
+        assert_eq!(take("add --project p -- --project"), Ok((args("add -- --project"), Some("p".into()))), "after --, a text");
+        assert!(matches!(take("list --project"), Err(Fail::Usage(_))));
+        assert!(matches!(take("list --project a --project b"), Err(Fail::Usage(_))));
+    }
+
+    #[test]
+    fn start_takes_a_reference_and_a_wait() {
+        assert_eq!(parse(&args("start k3f")), Ok(Cmd::Start { reference: "k3f".into(), wait: spool::DEFAULT_WAIT_SECS, json: false }));
+        assert_eq!(parse(&args("start k3f --wait 0 --json")), Ok(Cmd::Start { reference: "k3f".into(), wait: 0, json: true }));
+        for bad in ["start", "start k3f --wait", "start k3f --wait -1", "start k3f --wait 601", "start k3f --wait soon", "start a b"] {
+            assert!(matches!(parse(&args(bad)), Err(Fail::Usage(_))), "{bad}");
+        }
+        assert!(HELP.contains("start <ref>") && HELP.contains("--project <project>"));
     }
 }

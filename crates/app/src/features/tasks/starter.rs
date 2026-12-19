@@ -83,9 +83,9 @@ pub struct Starter {
     /// The last plan asked, and when.
     asked: Option<(TaskWorktreeSpec, Instant)>,
     /// The `worktrees` slice's last answer.
-    planned: Option<TaskWorktreePlan>,
+    pub(super) planned: Option<TaskWorktreePlan>,
     /// A free folder to use instead of the derived one: (derived, free).
-    folder_choice: Option<(String, String)>,
+    pub(super) folder_choice: Option<(String, String)>,
     /// Why the last attempt did not go (translated), shown in the confirmation.
     pub error: Option<String>,
     /// When it opened.
@@ -119,23 +119,23 @@ impl Starter {
 }
 
 /// What the confirmation shows and the start does, computed each frame.
-struct Prepared {
-    target: Target,
+pub(super) struct Prepared {
+    pub(super) target: Target,
     /// For a creation: its branch, and the request it is checked as.
-    branch: Option<Branch>,
+    pub(super) branch: Option<Branch>,
     spec: Option<TaskWorktreeSpec>,
     /// The `worktrees` slice's answer about this very request.
-    plan: Option<TaskWorktreePlan>,
-    template: Option<CommandTemplate>,
+    pub(super) plan: Option<TaskWorktreePlan>,
+    pub(super) template: Option<CommandTemplate>,
     command: Option<TaskCommand>,
     prompt: String,
     /// The tasks it waits for that are not finished.
-    waits: Vec<String>,
+    pub(super) waits: Vec<String>,
 }
 
 impl Prepared {
     /// Everything is known and nothing is wrong: the start can go.
-    fn ready(&self) -> bool {
+    pub(super) fn ready(&self) -> bool {
         self.template.is_some()
             && self.command.as_ref().is_some_and(TaskCommand::accepted)
             && match self.target {
@@ -145,7 +145,7 @@ impl Prepared {
     }
 
     /// Something is wrong that the user must see.
-    fn refused(&self) -> bool {
+    pub(super) fn refused(&self) -> bool {
         self.command.as_ref().is_some_and(|c| !c.accepted()) || matches!(self.branch, Some(Branch::NoBase)) || self.plan.as_ref().is_some_and(|p| !p.problems.is_empty())
     }
 }
@@ -159,7 +159,7 @@ impl Tasks {
     /// Opens the start of a task (from its row, its menu or its editor). Nothing when that task is
     /// already being started, or its start is open.
     pub(super) fn begin(&mut self, world: &World, key: &str, task: &str, ask: bool) {
-        if self.starts.contains_key(task) || self.starter.as_ref().is_some_and(|s| s.task == task) {
+        if self.starts.contains_key(task) || self.agent_starts.contains_key(task) || self.starter.as_ref().is_some_and(|s| s.task == task) {
             return;
         }
         // Another start is being prepared (a silent one waits for its plan): this one comes next,
@@ -257,7 +257,7 @@ impl Tasks {
 
     /// Everything a start needs, from what is known now; asks the `worktrees` slice for the plan
     /// of the worktree to create when due.
-    fn prepare(&self, s: &mut Starter, project: &Project, task: &Task, events: &mut Vec<Event>, now: Instant) -> Prepared {
+    pub(super) fn prepare(&self, s: &mut Starter, project: &Project, task: &Task, events: &mut Vec<Event>, now: Instant) -> Prepared {
         let prefix = s.settings.branch_prefix.as_deref().filter(|p| start::prefix_valid(p)).unwrap_or(start::DEFAULT_BRANCH_PREFIX).to_string();
         let derived_branch = start::task_branch(&prefix, &task.title, &task.reference, &[]);
         let list = self.repos.get(&project.id).and_then(|r| r.as_ref());
@@ -329,7 +329,7 @@ impl Tasks {
         // be no worktree, something went wrong, or the group wants it.
         let ask = s.ask || !p.waits.is_empty() || checks_out || p.target == Target::Plain || !project.task_settings.skip_confirm || s.error.is_some();
         if !ask && ready {
-            self.launch(s, project, task, &p, events);
+            self.launch(s, project, task, &p, false, events);
             return false;
         }
         if !ready {
@@ -389,25 +389,27 @@ impl Tasks {
             events.push(Event::UseTaskTemplate(project.id.clone(), i));
         }
         if go {
-            self.launch(s, project, task, &p, events);
+            self.launch(s, project, task, &p, false, events);
             return false;
         }
         open
     }
 
     /// Starts the task: its card opens (now, or once its worktree is created) and it records
-    /// where it is worked on. Nothing when it is already being started.
-    fn launch(&mut self, s: &Starter, project: &Project, task: &Task, p: &Prepared, events: &mut Vec<Event>) {
-        let Some(command) = p.command.as_ref().filter(|c| c.accepted()) else { return };
+    /// where it is worked on. Nothing when it is already being started. `by_agent`: asked by an
+    /// agent, its card opens behind (`TaskCard::by_agent`). Returns the card's id.
+    pub(super) fn launch(&mut self, s: &Starter, project: &Project, task: &Task, p: &Prepared, by_agent: bool, events: &mut Vec<Event>) -> Option<String> {
+        let command = p.command.as_ref().filter(|c| c.accepted())?;
         if self.starts.contains_key(&task.id) {
-            return;
+            return None;
         }
         if s.settings != project.task_settings {
             events.push(Event::SetProjectTaskSettings(project.id.clone(), s.settings.clone()));
         }
         let card_id = new_id();
         let session = format!("{}{card_id}", protocol::SESSION_PREFIX);
-        let card = TaskCard { card: card_id, project: project.id.clone(), cwd: String::new(), command: command.command.clone(), setup: None, task: start::task_env(task, p.prompt.clone()) };
+        let card =
+            TaskCard { card: card_id.clone(), project: project.id.clone(), cwd: String::new(), command: command.command.clone(), setup: None, task: start::task_env(task, p.prompt.clone()), by_agent };
         self.fresh.insert(session.clone());
         self.follows.remove(&(self.list_key(&project.id), task.id.clone()));
         let starting = Starting { project: project.id.clone(), reference: task.reference.clone(), session: session.clone(), link: None, tries: 0 };
@@ -424,12 +426,16 @@ impl Tasks {
                 self.send_link(&task.id, TaskOp::SetLinks { task: task.id.clone(), worktree: set(path), branch: branch.as_deref().and_then(set), session: set(&session) }, events);
             }
             Target::Create => {
-                let Some(spec) = p.spec.clone() else { return };
+                let Some(spec) = p.spec.clone() else {
+                    self.starts.remove(&task.id);
+                    return None;
+                };
                 let accepted = p.plan.as_ref().and_then(|plan| plan.recipe.as_ref()).is_some_and(|r| r.setup_accepted);
                 let order = TaskWorktreeOrder { spec, exclude: s.exclude, run_setup: s.run_setup.unwrap_or(accepted), card };
                 events.push(Event::CreateTaskWorktree(Box::new(order)));
             }
         }
+        Some(card_id)
     }
 
     /// Sends (or sends again) a start's link write.
@@ -467,8 +473,13 @@ impl Tasks {
 
     /// The task's worktree was not created: said (a branch or folder found taken opens the start
     /// again, which then proposes the existing branch or a free folder).
-    pub(super) fn worktree_failed(&mut self, world: &World, project: &str, task: &str, problem: &Problem) {
+    pub(super) fn worktree_failed(&mut self, world: &World, project: &str, task: &str, problem: &Problem, events: &mut Vec<Event>) {
         let Some(st) = self.starts.remove(task) else { return };
+        // Asked by an agent: refused to it, said in the panel, and no dialog opens.
+        if self.agent_failed(task, problem, events) {
+            self.error = Some((project.to_string(), (t().start_failed)(&st.reference, &t().problem(problem))));
+            return;
+        }
         let text = (t().start_failed)(&st.reference, &t().problem(problem));
         let again = matches!(problem, Problem::BranchExists { .. } | Problem::DestinationExists { .. } | Problem::BranchCheckedOut { .. });
         if again && self.starter.is_none() {
@@ -488,6 +499,8 @@ impl Tasks {
 
     /// The link to the agent closed: starts in flight will never be answered.
     pub(super) fn starts_lost(&mut self) {
+        // An agent's starts: the agent that asked is gone, nobody to answer.
+        self.agent_starts.clear();
         for (_, st) in std::mem::take(&mut self.starts) {
             self.error = Some((st.project, (t().start_agent_lost)(&st.reference)));
         }
@@ -497,7 +510,8 @@ impl Tasks {
     pub(super) fn start_blocked(&self, world: &World, key: &str, task: &str) -> Option<start::Blocked> {
         let project = world.project(key)?;
         let writable = self.boards.get(key).is_some_and(|b| !b.read_only && b.list.is_some()) && self.capable == Some(true);
-        start::blocked(start::Readiness { starting: self.starts.contains_key(task), ..self.readiness(project, writable) })
+        let starting = self.starts.contains_key(task) || self.agent_starts.contains_key(task);
+        start::blocked(start::Readiness { starting, ..self.readiness(project, writable) })
     }
 
     /// What the app knows that decides whether the group's tasks can start (`writable`: its list

@@ -124,6 +124,13 @@ pub struct Settings {
     pub animate_activity: bool,
     /// The activity view shows only the projects at work (#110): set from its header.
     pub activity_only_active: bool,
+    /// The dispatcher may start tasks (`AgentEvent::StartTaskRequest`); off (the default, and for
+    /// older files), the app refuses every such start. "New dispatcher" turns it on.
+    pub agents_start_tasks: bool,
+    /// The dispatcher's project (`dispatch`): only its terminals may ask for a start. Set by "New
+    /// dispatcher", never by a folder's name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dispatcher: Option<String>,
 }
 
 impl Default for Settings {
@@ -138,6 +145,8 @@ impl Default for Settings {
             prices: PriceTable::default(),
             animate_activity: true,
             activity_only_active: false,
+            agents_start_tasks: false,
+            dispatcher: None,
         }
     }
 }
@@ -168,6 +177,8 @@ impl Settings {
             prices: value.get("prices").map_or(d.prices, PriceTable::from_value),
             animate_activity: field(value, "animate_activity", d.animate_activity),
             activity_only_active: field(value, "activity_only_active", d.activity_only_active),
+            agents_start_tasks: field(value, "agents_start_tasks", d.agents_start_tasks),
+            dispatcher: field::<Option<String>>(value, "dispatcher", None).filter(|id| !id.trim().is_empty()),
         }
     }
 
@@ -318,7 +329,13 @@ impl SettingsWindow {
                     egui::Sides::new().show(ui, |ui| ui.label(widgets::strong(self.section.title(), 18.0)), |ui| close = widgets::icon_button(ui, Icon::Close, t().settings_close, false).clicked());
                     ui.add_space(6.0);
                     match self.section {
-                        Section::General => general_section(ui, &mut s, self.forced, self.system.unwrap_or(Lang::En)),
+                        Section::General => {
+                            general_section(ui, &mut s, self.forced, self.system.unwrap_or(Lang::En));
+                            if dispatch_section(ui, &mut s, crate::features::dispatch::dispatcher_project(world).is_some()) {
+                                events.push(Event::NewDispatcher);
+                                close = true;
+                            }
+                        }
                         Section::Layout => layout_section(ui, &mut s),
                         Section::Costs => {
                             if costs_section(ui, prices, &mut self.focus_new_row) {
@@ -361,6 +378,20 @@ fn general_section(ui: &mut Ui, s: &mut Settings, forced: Option<Lang>, system: 
     ui.add_space(10.0);
     ui.checkbox(&mut s.animate_activity, t().settings_animate_activity);
     help_line(ui, t().settings_animate_activity_help);
+}
+
+/// The dispatcher's part of the "General" section: whether agents may start tasks, and the button
+/// that makes (or opens) the dispatcher's project. Returns whether that button was clicked.
+fn dispatch_section(ui: &mut Ui, s: &mut Settings, exists: bool) -> bool {
+    ui.add_space(14.0);
+    ui.label(widgets::strong(t().settings_dispatch, 14.0));
+    ui.add_space(2.0);
+    ui.checkbox(&mut s.agents_start_tasks, t().settings_agent_starts);
+    help_line(ui, t().settings_agent_starts_help);
+    ui.add_space(8.0);
+    let clicked = ui.button(if exists { t().settings_open_dispatcher } else { t().settings_new_dispatcher }).clicked();
+    help_line(ui, t().settings_dispatcher_help);
+    clicked
 }
 
 /// The "Layout" section.
@@ -552,6 +583,19 @@ mod tests {
     }
 
     #[test]
+    fn agents_start_no_task_unless_turned_on() {
+        let s: Settings = serde_json::from_str(r#"{"placement": "grid"}"#).unwrap();
+        assert!(!s.agents_start_tasks && s.dispatcher.is_none(), "an older file: off");
+        let s: Settings = serde_json::from_str(r#"{"agents_start_tasks": true, "dispatcher": "p7"}"#).unwrap();
+        assert!(s.agents_start_tasks && s.dispatcher.as_deref() == Some("p7") && !s.is_default());
+        let s: Settings = serde_json::from_str(r#"{"agents_start_tasks": "yes", "dispatcher": 3}"#).unwrap();
+        assert!(!s.agents_start_tasks && s.dispatcher.is_none(), "unreadable values take their defaults");
+        let s: Settings = serde_json::from_str(r#"{"dispatcher": " "}"#).unwrap();
+        assert!(s.dispatcher.is_none());
+        assert!(!serde_json::to_string(&Settings::default()).unwrap().contains("dispatcher"));
+    }
+
+    #[test]
     fn the_drawer_setting_is_on_when_an_older_file_lacks_it() {
         let s: Settings = serde_json::from_str(r#"{"placement": "grid"}"#).unwrap();
         assert!(s.close_drawer_in_full_screen);
@@ -571,6 +615,8 @@ mod tests {
             prices: Default::default(),
             animate_activity: false,
             activity_only_active: true,
+            agents_start_tasks: true,
+            dispatcher: Some("p1".into()),
         };
         assert_eq!(serde_json::from_str::<Settings>(&serde_json::to_string(&s).unwrap()).unwrap(), s);
         assert!(!serde_json::to_string(&s).unwrap().contains("prices"), "the default prices are not saved: the next version's apply");
