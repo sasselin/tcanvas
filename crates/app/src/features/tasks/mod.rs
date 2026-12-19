@@ -1390,6 +1390,7 @@ mod tests {
             review: true,
             merge: true,
             shell: None,
+            usage: false,
         })
     }
 

@@ -1031,6 +1031,7 @@ mod tests {
                 review: true,
                 merge: true,
                 shell: None,
+                usage: false,
             }),
             &mut world(),
             &mut vec![],
@@ -1277,6 +1278,7 @@ mod tests {
             review,
             merge: review,
             shell: None,
+            usage: false,
         })
     }
 
@@ -1500,6 +1502,7 @@ mod tests {
                 review: true,
                 merge: true,
                 shell: None,
+                usage: false,
             }),
             &mut w,
             &mut vec![],

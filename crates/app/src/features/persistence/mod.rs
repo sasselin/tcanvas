@@ -150,8 +150,8 @@ impl Persistence {
                 // The settings it holds are kept, as `saved_language` read them before the load: the
                 // list must show the language on screen, and the next save keep it.
                 let settings = serde_json::from_str::<serde_json::Value>(&text).ok().and_then(|v| v.get("settings").map(Settings::from_value));
-                if let Some(settings) = settings {
-                    world.settings = settings;
+                if let Some(settings) = &settings {
+                    world.settings = settings.clone();
                 }
                 let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
                 let backup = backup_path(&self.path, stamp, |p| p.exists());
@@ -205,7 +205,7 @@ impl Persistence {
             changes_list_width: world.changes_list_width,
             changes_wrap: world.changes_wrap,
             diff_side_by_side: world.diff_side_by_side,
-            settings: world.settings,
+            settings: world.settings.clone(),
         };
         let mut value = serde_json::to_value(&file).expect("layout serializes");
         for_the_previous_version(&mut value);
@@ -393,7 +393,15 @@ mod tests {
         w.changes_list_width = Some(260.0);
         w.changes_wrap = true;
         w.diff_side_by_side = true;
-        w.settings = Settings { placement: Placement::Ask, keep: 0.7, larger_text_in_full_screen: true, close_drawer_in_full_screen: false, min_tile: MinTile::Large, language: Language::En };
+        w.settings = Settings {
+            placement: Placement::Ask,
+            keep: 0.7,
+            larger_text_in_full_screen: true,
+            close_drawer_in_full_screen: false,
+            min_tile: MinTile::Large,
+            language: Language::En,
+            prices: Default::default(),
+        };
         w
     }
 
@@ -618,7 +626,15 @@ mod tests {
         assert_eq!(p.last_error, None);
         assert_eq!(
             w.settings,
-            Settings { placement: Placement::Split, keep: 0.65, larger_text_in_full_screen: true, close_drawer_in_full_screen: false, min_tile: MinTile::Medium, language: Language::System }
+            Settings {
+                placement: Placement::Split,
+                keep: 0.65,
+                larger_text_in_full_screen: true,
+                close_drawer_in_full_screen: false,
+                min_tile: MinTile::Medium,
+                language: Language::System,
+                prices: Default::default()
+            }
         );
         fs::remove_dir_all(dir).unwrap();
     }

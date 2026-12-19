@@ -528,7 +528,13 @@ pub fn hook_cli(event: Option<&str>) -> io::Result<()> {
             run_tmux(&with_count(tmux_args(&pane, change, &owners, &Payload::default())));
         }
     } else {
-        let _ = rx.recv_timeout(Duration::from_millis(300));
+        let value = rx.recv_timeout(Duration::from_millis(300)).ok().flatten();
+        // A model request's tokens (Codex): a file of their own, never the mark.
+        if let (true, Some(event), Ok(pane)) = (in_tcanvas, event, std::env::var("TMUX_PANE"))
+            && super::usage::codex::is_model_request(event)
+        {
+            super::usage::codex::record(value.as_ref(), &pane);
+        }
     }
     let mut out = io::stdout().lock();
     let _ = out.write_all(b"{}\n");
@@ -586,7 +592,8 @@ pub const ADAPTERS: &[Adapter] = &[
         dir: ".codex",
         file: ".codex/hooks.json",
         format: Format::Grouped { timeout: 10 },
-        events: &[("UserPromptSubmit", None), ("PostToolUse", None), ("PermissionRequest", None), ("Stop", None), ("SessionEnd", None)],
+        // `PostModelRequest`: each model request's tokens (`usage::codex`); it never moves the mark.
+        events: &[("UserPromptSubmit", None), ("PostToolUse", None), ("PermissionRequest", None), ("Stop", None), ("SessionEnd", None), ("PostModelRequest", None)],
         // Plain stdout of a `SessionStart` hook is added as developer context; user skills are
         // read from `~/.agents/skills`.
         session_start: Some(("SessionStart", HookForm::Plain)),
@@ -995,10 +1002,11 @@ mod tests {
         assert_eq!(state_of("SessionEnd", None), Some(MarkChange::Clear));
         assert_eq!(state_of("sessionEnd", None), Some(MarkChange::Clear));
         assert_eq!(state_of("PreCompact", None), None);
-        // Every installed event is understood by the sink.
+        // Every installed event is understood by the sink: it moves the mark, or records a model
+        // request (which never touches the mark).
         for a in ADAPTERS {
             for (e, _) in a.events {
-                assert!(state_of(e, None).is_some(), "{} {e}", a.name);
+                assert!(state_of(e, None).is_some() != super::super::usage::codex::is_model_request(e), "{} {e}", a.name);
             }
         }
     }

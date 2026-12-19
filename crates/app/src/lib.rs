@@ -17,6 +17,7 @@ pub mod features {
     pub mod terminal_card;
     pub mod tiles;
     pub mod updates;
+    pub mod usage;
     pub mod wires;
     pub mod worktrees;
 }

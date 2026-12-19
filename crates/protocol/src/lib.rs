@@ -5,6 +5,9 @@ use serde::{Deserialize, Serialize};
 
 pub mod coding_agent;
 pub mod task_command;
+pub mod usage;
+
+pub use usage::{DayUsage, ModelRequest, ModelTokens, SessionUsage, SubagentUsage, Tokens, UsageSource};
 
 /// A branch name git accepts, by the rules of `git check-ref-format --branch` (the agent asks
 /// git itself), never one that could pass for an option or a revision.
@@ -1966,6 +1969,10 @@ pub enum AgentEvent {
         /// The agent takes `AgentCmd::Merge` (missing from older agents).
         #[serde(default)]
         merge: bool,
+        /// The agent sends `Usage` and `UsageToday` (missing from older agents: no tokens nor
+        /// costs to show).
+        #[serde(default)]
+        usage: bool,
     },
     /// A subscribed task list, on subscribing and whenever it changes.
     Tasks(Box<TaskBoard>),
@@ -1999,6 +2006,14 @@ pub enum AgentEvent {
         problem: Option<Problem>,
     },
     Session(SessionInfo),
+    /// What a session's coding agent used (its current or last conversation), when it changes.
+    Usage(Box<SessionUsage>),
+    /// What every tcanvas session's coding agents used since local midnight, closed sessions
+    /// included (`day`: that date, `YYYY-MM-DD`): on start and when it changes.
+    UsageToday {
+        day: String,
+        sessions: Vec<DayUsage>,
+    },
     Gone {
         session: String,
     },
@@ -2962,6 +2977,7 @@ mod tests {
                 review: true,
                 merge: true,
                 shell: None,
+                usage: true,
             };
             assert_eq!(decode::<AgentEvent>(&encode(&ev)).unwrap(), ev);
             let ev = AgentEvent::HooksChanged { hooks };
@@ -2979,6 +2995,39 @@ mod tests {
         // An older agent's hello: no task integration to offer.
         let old = r#"{"type":"Hello","version":"0.1","hooks":"Installed","send_text":true,"tasks":true}"#;
         assert!(matches!(decode::<AgentEvent>(old).unwrap(), AgentEvent::Hello { task_hooks: None, .. }));
+    }
+
+    #[test]
+    fn usage_round_trips_and_an_older_agent_sends_none() {
+        let tokens = Tokens { input: 3, output: 40, cache_read: 5000, cache_write: 600 };
+        let model = |m: &str| vec![ModelTokens { model: m.into(), tokens }];
+        let usage = SessionUsage {
+            session: "tc_a".into(),
+            source: UsageSource::ClaudeCode,
+            agent_session: "s1".into(),
+            model: Some("claude-opus-5-5".into()),
+            conversation: model("claude-opus-5-5"),
+            task: Some(model("claude-opus-5-5")),
+            task_since_ms: Some(1_700_000_000_000),
+            subagents: vec![SubagentUsage {
+                id: "a1".into(),
+                agent_type: Some("Explore".into()),
+                model: Some("claude-haiku-5-5".into()),
+                total: model("claude-haiku-5-5"),
+                task: vec![],
+                last_at_ms: 9,
+            }],
+            recent: vec![ModelRequest { at_ms: 1_700_000_000_500, model: "claude-opus-5-5".into(), subagent: None, tokens }],
+        };
+        let ev = AgentEvent::Usage(Box::new(usage));
+        assert_eq!(decode::<AgentEvent>(&encode(&ev)).unwrap(), ev);
+        let ev = AgentEvent::UsageToday {
+            day: "2026-12-18".into(),
+            sessions: vec![DayUsage { session: "tc_a".into(), source: UsageSource::Codex, cwd: Some("/home/me/shop".into()), tokens: model("gpt-5-codex") }],
+        };
+        assert_eq!(decode::<AgentEvent>(&encode(&ev)).unwrap(), ev);
+        let old = r#"{"type":"Hello","version":"0.2","hooks":"Installed","send_text":true,"tasks":true,"merge":true}"#;
+        assert!(matches!(decode::<AgentEvent>(old).unwrap(), AgentEvent::Hello { usage: false, merge: true, .. }));
     }
 
     #[test]

@@ -233,6 +233,39 @@ pub struct CardWorktree {
     pub linked: Option<String>,
 }
 
+/// Tokens and what they would cost through the API (an estimate; kept by the `usage` slice).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct UsageFigures {
+    pub tokens: protocol::Tokens,
+    pub cost: crate::features::settings::Cost,
+}
+
+/// What a card's coding agent used (its current or last conversation), and what its title bar
+/// shows of it (kept by the `usage` slice).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CardUsage {
+    /// The model's short name (`Opus 5.5`).
+    pub model: Option<String>,
+    pub conversation: UsageFigures,
+    /// The chip: model, tokens and cost; then the cost alone, for a narrow title bar.
+    pub chip: String,
+    pub chip_short: String,
+    /// Its hover text (every figure) and its accessibility name.
+    pub hint: String,
+    pub a11y: String,
+}
+
+/// What a project's cards used, and how the header says it (kept by the `usage` slice).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProjectUsage {
+    pub figures: UsageFigures,
+    /// Tokens and cost; then the cost alone.
+    pub text: String,
+    pub short: String,
+    pub hint: String,
+    pub a11y: String,
+}
+
 /// Why a row is in the "Your turn" queue, in the queue's order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum QueueKind {
@@ -353,6 +386,10 @@ pub struct World {
     pub reviewed_worktrees: BTreeMap<ProjectId, String>,
     /// The git worktree each card's folder is in (kept by the `worktrees` slice).
     pub card_worktrees: BTreeMap<CardId, CardWorktree>,
+    /// What each card's coding agent used, priced (kept by the `usage` slice; no entry: nothing known).
+    pub card_usage: BTreeMap<CardId, CardUsage>,
+    /// The same, for each project's cards together.
+    pub project_usage: BTreeMap<ProjectId, ProjectUsage>,
     /// The task each card was started for (kept by the `tasks` slice).
     pub card_tasks: BTreeMap<CardId, CardTask>,
     /// The task list each group shows (kept by the `tasks` slice, for the groups it follows).

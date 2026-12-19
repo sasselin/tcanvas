@@ -55,7 +55,7 @@ fn the_forced_language_wins_over_the_saved_one_and_locks_the_list() {
     h.state_mut().save_now();
     assert_eq!(saved_language(&dir), Language::En);
     // A choice made anyway (another window, a hand edit) is saved, but the variable still wins.
-    let settings = h.state().world.settings;
+    let settings = h.state().world.settings.clone();
     h.state_mut().dispatch(vec![Event::SetSettings(Settings { language: Language::System, ..settings })]);
     steps(&mut h, 3);
     assert_eq!((i18n::lang(), h.state().world.settings.language), (Lang::Fr, Language::System));

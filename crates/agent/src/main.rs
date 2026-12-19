@@ -35,6 +35,7 @@ mod features {
     pub mod tasks;
     pub mod timing;
     pub mod tmux;
+    pub mod usage;
     pub mod worktrees;
 }
 

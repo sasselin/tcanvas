@@ -67,6 +67,8 @@ pub struct Wanted {
     pub layout: [f32; 2],
     /// A terminal is full screen: what says so (`features::tiles::header`).
     pub full_screen: Option<FullScreenWanted>,
+    /// The project's tokens and cost, then its cost alone (`features::usage`; `None`: nothing known).
+    pub usage: Option<[f32; 2]>,
 }
 
 /// The full screen part: "Full screen: name", then the "Back to layout" button and its shortcut.
@@ -111,9 +113,12 @@ pub struct Fit {
     /// The Layout button is there at all.
     pub layout: bool,
     pub full_screen: Option<FullScreenFit>,
+    /// The project's usage: with its tokens (`true`), its cost alone, or gone (`None`).
+    pub usage: Option<bool>,
 }
 
-/// Shares `room` between the parts. In order, until it all fits: the folder shrinks, then keeps
+/// Shares `room` between the parts. In order, until it all fits: the project's usage keeps only its
+/// cost; the folder shrinks; the usage goes; then the folder keeps
 /// only its icon; the branch name shrinks; "Layout" keeps only its icon; the linked projects go to
 /// their "+N", the last first; "Terminal" keeps only its plus; "and 2 more" goes; the project's name
 /// shrinks; the branch keeps only its icon; the folder goes; the project's name shrinks to a few
@@ -135,12 +140,25 @@ pub fn fit(room: f32, w: &Wanted, split: impl Fn(f32) -> usize, links: impl Fn(u
         layout_text: true,
         layout: true,
         full_screen,
+        usage: w.usage.map(|_| true),
     };
     let over = |f: &Fit| {
         let branch = w.branch.map_or(0.0, |b| f.branch + if f.others { b[1] } else { 0.0 } + b[2] + GAP);
         let folder = f.folder.map_or(0.0, |text| folder_width(text) + GAP);
         let full_screen = w.full_screen.zip(f.full_screen).map_or(0.0, |(w, f)| w.width(&f));
-        f.name + MENU_GAP + MORE_W + GAP + branch + folder + links(f.chips) + full_screen + GAP + layout_width(w, f.layout.then_some(f.layout_text)) + terminal_width(w.terminal, f.terminal_text, true)
+        let usage = w.usage.zip(f.usage).map_or(0.0, |(u, full)| (if full { u[0] } else { u[1] }) + GAP);
+        f.name
+            + MENU_GAP
+            + MORE_W
+            + GAP
+            + branch
+            + folder
+            + usage
+            + links(f.chips)
+            + full_screen
+            + GAP
+            + layout_width(w, f.layout.then_some(f.layout_text))
+            + terminal_width(w.terminal, f.terminal_text, true)
             - room
     };
     // What a width becomes when it gives way, down to `min`.
@@ -151,7 +169,13 @@ pub fn fit(room: f32, w: &Wanted, split: impl Fn(f32) -> usize, links: impl Fn(u
     if let Some(fs) = &mut f.full_screen {
         fs.hint = hint;
     }
+    if over(&f) > 0.0 {
+        f.usage = f.usage.map(|_| false);
+    }
     f.folder = Some(give(w.folder, over(&f), FOLDER_MIN));
+    if over(&f) > 0.0 {
+        f.usage = None;
+    }
     if over(&f) > 0.0 {
         f.folder = Some(0.0);
     }
@@ -260,6 +284,7 @@ impl Projects {
             terminal: widgets::text_width(ui, t().new_terminal_button, &terminal_font()).ceil(),
             layout: crate::features::tiles::menu::widths(ui),
             full_screen: None,
+            usage: None,
         }
     }
 
@@ -449,7 +474,7 @@ mod tests {
     use super::*;
 
     fn wanted() -> Wanted {
-        Wanted { name: 300.0, typing: false, branch: Some([240.0, 90.0, 62.0]), folder: 250.0, terminal: 56.0, layout: [92.0, 38.0], full_screen: None }
+        Wanted { name: 300.0, typing: false, branch: Some([240.0, 90.0, 62.0]), folder: 250.0, terminal: 56.0, layout: [92.0, 38.0], full_screen: None, usage: None }
     }
 
     const LINKS: [f32; 3] = [66.0, 180.0, 320.0];
@@ -472,6 +497,7 @@ mod tests {
             + GAP
             + branch
             + f.folder.map_or(0.0, |t| folder_width(t) + GAP)
+            + w.usage.zip(f.usage).map_or(0.0, |(u, full)| (if full { u[0] } else { u[1] }) + GAP)
             + links(f.chips)
             + full_screen
             + GAP
@@ -483,7 +509,10 @@ mod tests {
     fn the_parts_give_way_in_order_and_always_fit() {
         let w = wanted();
         let full = fit(5000.0, &w, split, links);
-        assert_eq!(full, Fit { name: 300.0, alone: false, branch: 240.0, others: true, folder: Some(250.0), chips: 2, terminal_text: true, layout_text: true, layout: true, full_screen: None });
+        assert_eq!(
+            full,
+            Fit { name: 300.0, alone: false, branch: 240.0, others: true, folder: Some(250.0), chips: 2, terminal_text: true, layout_text: true, layout: true, full_screen: None, usage: None }
+        );
         let mut last = full.clone();
         let mut gone: Vec<&str> = Vec::new();
         for room in (300..5000).rev() {
@@ -507,6 +536,26 @@ mod tests {
         }
         assert_eq!(gone, ["folder", "branch", "layout", "links", "terminal", "others", "name", "layout button"]);
         assert!(last.name >= NAME_MIN && last.chips == 0, "{last:?}");
+    }
+
+    #[test]
+    fn the_usage_keeps_its_cost_then_goes_before_the_folder_keeps_its_icon() {
+        let w = Wanted { usage: Some([180.0, 70.0]), ..wanted() };
+        let full = fit(5000.0, &w, split, links);
+        assert_eq!((full.usage, full.folder), (Some(true), Some(250.0)));
+        let mut seen = Vec::new();
+        for room in (300..5000).rev() {
+            let f = fit(room as f32, &w, split, links);
+            assert!(used(&w, &f) <= room as f32 + 0.01, "{room}: {f:?}");
+            let state = (f.usage, f.folder == Some(250.0), f.folder.is_some_and(|t| t > 0.0));
+            if seen.last() != Some(&state) {
+                seen.push(state);
+            }
+        }
+        // Whole, then its cost alone while the folder is whole, then the folder shrinks, then the
+        // usage goes before the folder keeps its icon alone.
+        assert_eq!(seen[..4], [(Some(true), true, true), (Some(false), true, true), (Some(false), false, true), (None, false, true)]);
+        assert!(seen.iter().skip(4).all(|s| s.0.is_none()), "it never comes back: {seen:?}");
     }
 
     #[test]
