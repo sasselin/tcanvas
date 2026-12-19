@@ -5,6 +5,10 @@
 //! Hubs are pinned: each gets its place once, kept as a share of the room, so they never move
 //! between frames, nor between openings of the view, nor when nodes come and go. A new node starts
 //! next to the node it hangs on, the others barely move.
+//!
+//! Centered (only some projects shown, `center_hubs`), the hubs shown share the whole room instead:
+//! laid out again in rows over it, centered, whenever the hubs shown or the room's shape change;
+//! they glide there (`step`) or go at once (`settle`), and what hangs on them follows.
 
 use std::collections::BTreeMap;
 
@@ -21,6 +25,9 @@ const REPULSION: f32 = 2600.0;
 const REACH: f32 = 260.0;
 /// How hard a link pulls (per point of stretch).
 const SPRING: f32 = 0.09;
+/// Share of the way to its place a moving hub goes in a step, and its fastest (points per step).
+const HUB_GLIDE: f32 = 0.12;
+const HUB_SPEED: f32 = 40.0;
 /// How hard the room's middle draws what is not a hub (away from the edges).
 const CENTER_PULL: f32 = 0.004;
 /// Speed kept from one step to the next, and the fastest a node goes (points per step).
@@ -55,6 +62,32 @@ pub struct Layout {
     bodies: BTreeMap<NodeKey, Body>,
     /// Each hub's place, as a share of the room: kept even while its project is not shown.
     hubs: BTreeMap<String, Vec2>,
+    /// The hubs shown share the room (`center_hubs`): the places they got, as shares of it.
+    centered: bool,
+    arranged: Option<BTreeMap<String, Vec2>>,
+    /// Where each hub goes, from the room's top left corner (it may be on its way there).
+    hub_targets: BTreeMap<String, Vec2>,
+}
+
+/// The places of `n` hubs sharing a room of `aspect` (width over height), as shares of it, in rows
+/// (as many as its shape asks for), each row centered: one alone in the middle, two side by side...
+pub fn arrangement(n: usize, aspect: f32) -> Vec<Vec2> {
+    if n == 0 {
+        return Vec::new();
+    }
+    let aspect = if aspect.is_finite() { aspect.clamp(0.25, 4.0) } else { 1.6 };
+    let rows = ((n as f32 / aspect).sqrt().round() as usize).clamp(1, n);
+    let cols = n.div_ceil(rows);
+    let rows = n.div_ceil(cols);
+    (0..n)
+        .map(|i| {
+            let (row, col) = (i / cols, i % cols);
+            // The last row may hold fewer: centered under the others.
+            let in_row = if row == rows - 1 { n - row * cols } else { cols };
+            let offset = (cols - in_row) as f32 / 2.0;
+            vec2((offset + col as f32 + 0.5) / cols as f32, (row as f32 + 0.5) / rows as f32)
+        })
+        .collect()
 }
 
 impl Default for Layout {
@@ -85,7 +118,16 @@ fn finite(v: Vec2) -> Vec2 {
 
 impl Layout {
     pub fn new(seed: u64) -> Self {
-        Layout { seed, size: Vec2::ZERO, bodies: BTreeMap::new(), hubs: BTreeMap::new() }
+        Layout { seed, size: Vec2::ZERO, bodies: BTreeMap::new(), hubs: BTreeMap::new(), centered: false, arranged: None, hub_targets: BTreeMap::new() }
+    }
+
+    /// Whether the hubs shown share the room (only some projects are shown), or each keeps its own
+    /// place. Takes effect at the next `sync`.
+    pub fn center_hubs(&mut self, on: bool) {
+        self.centered = on;
+        if !on {
+            self.arranged = None;
+        }
     }
 
     /// Where a node is, from the room's top left corner.
@@ -144,8 +186,9 @@ impl Layout {
     }
 
     /// Takes the nodes to show (each with the node it hangs on, `None` for a hub) in a room of
-    /// `size`: a new node gets its place, a node gone is forgotten (a hub keeps its share).
-    pub fn sync(&mut self, nodes: &[(NodeKey, Option<NodeKey>)], size: Vec2) {
+    /// `size`: a new node gets its place, a node gone is forgotten (a hub keeps its share). Whether a
+    /// hub got another place to go to.
+    pub fn sync(&mut self, nodes: &[(NodeKey, Option<NodeKey>)], size: Vec2) -> bool {
         let size = finite(size).max(Vec2::ZERO);
         // A room of nothing (a minimized window, a panel squeezed to zero) is no room to lay out in:
         // what was there keeps its place until a real room comes back.
@@ -160,9 +203,18 @@ impl Layout {
         }
         self.size = size;
         self.bodies.retain(|k, _| nodes.iter().any(|(n, _)| n == k));
+        if self.centered {
+            let shown: Vec<&String> = nodes.iter().filter_map(|(k, _)| if let NodeKey::Hub(p) = k { Some(p) } else { None }).collect();
+            // Laid out again on every call (a few hubs): the hubs shown or the room's shape may have
+            // changed, and a hub whose place is the same does not move.
+            let aspect = if size.y > 0.0 { size.x / size.y } else { 1.6 };
+            self.arranged = Some(shown.iter().map(|p| (*p).clone()).zip(arrangement(shown.len(), aspect)).collect());
+        }
+        let before = std::mem::take(&mut self.hub_targets);
         for (key, parent) in nodes {
             if let NodeKey::Hub(project) = key {
-                let share = match self.hubs.get(project) {
+                // Its own place is kept, centered or not: the same when the filter goes.
+                let own = match self.hubs.get(project) {
                     Some(s) => *s,
                     None => {
                         let s = self.hub_place();
@@ -170,8 +222,11 @@ impl Layout {
                         s
                     }
                 };
-                let pos = self.clamp(share * size);
-                self.bodies.insert(key.clone(), Body { pos, vel: Vec2::ZERO });
+                let share = self.arranged.as_ref().and_then(|places| places.get(project).copied()).unwrap_or(own);
+                let target = self.clamp(share * size);
+                self.hub_targets.insert(project.clone(), target);
+                // A hub already shown goes there from where it is; a new one starts there.
+                self.bodies.entry(key.clone()).or_insert(Body { pos: target, vel: Vec2::ZERO });
                 continue;
             }
             if self.bodies.contains_key(key) {
@@ -187,6 +242,8 @@ impl Layout {
             let pos = self.clamp(from + vec2(a.cos(), a.sin()) * distance);
             self.bodies.insert(key.clone(), Body { pos, vel: Vec2::ZERO });
         }
+        let moved = |p: &String, t: &Vec2| before.get(p).is_none_or(|b| (*b - *t).length() > 0.5);
+        self.hub_targets.iter().any(|(p, t)| moved(p, t) && self.bodies.get(&NodeKey::Hub(p.clone())).is_some_and(|b| (b.pos - *t).length() > 0.5))
     }
 
     /// One step of the forces; whether anything still moves.
@@ -240,7 +297,16 @@ impl Layout {
         }
         let mut fastest: f32 = 0.0;
         for (i, key) in keys.iter().enumerate() {
-            if matches!(key, NodeKey::Hub(_)) {
+            if let NodeKey::Hub(p) = key {
+                // A hub glides to its place, whatever pushes it.
+                let Some(target) = self.hub_targets.get(p).copied() else { continue };
+                let body = self.bodies.get_mut(key).expect("a key of the map");
+                let mut step = (target - body.pos) * HUB_GLIDE;
+                if step.length() > HUB_SPEED {
+                    step = step.normalized() * HUB_SPEED;
+                }
+                body.pos = if (target - body.pos).length() < 0.5 { target } else { finite(body.pos + step) };
+                fastest = fastest.max(step.length());
                 continue;
             }
             force[i] += (self.size / 2.0 - pos[i]) * CENTER_PULL;
@@ -261,6 +327,11 @@ impl Layout {
     /// Steps until nothing moves to the eye, `max` steps at most (a still view lays the graph out
     /// at once).
     pub fn settle(&mut self, links: &[SceneLink], max: usize) {
+        for (p, target) in &self.hub_targets {
+            if let Some(b) = self.bodies.get_mut(&NodeKey::Hub(p.clone())) {
+                b.pos = *target;
+            }
+        }
         for _ in 0..max {
             if self.step_speed(links) < SETTLED_SPEED {
                 break;
@@ -411,18 +482,141 @@ mod tests {
     }
 
     #[test]
-    fn a_hub_hidden_then_shown_again_comes_back_to_its_place() {
+    fn hubs_shown_share_the_room_in_centered_rows() {
+        let close = |a: &[Vec2], b: &[Vec2]| a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (*x - *y).length() < 1e-4);
+        assert!(arrangement(0, 1.6).is_empty());
+        assert!(close(&arrangement(1, 1.6), &[vec2(0.5, 0.5)]), "alone: in the middle");
+        assert!(close(&arrangement(2, 1.6), &[vec2(0.25, 0.5), vec2(0.75, 0.5)]), "two side by side");
+        assert!(close(&arrangement(3, 1.6), &[vec2(1.0 / 6.0, 0.5), vec2(0.5, 0.5), vec2(5.0 / 6.0, 0.5)]));
+        assert!(close(&arrangement(2, 0.5), &[vec2(0.5, 0.25), vec2(0.5, 0.75)]), "a high room: one above the other");
+        // Five in a wide room: three, then two centered under them.
+        let five = arrangement(5, 1.6);
+        assert!(close(&five, &[vec2(1.0 / 6.0, 0.25), vec2(0.5, 0.25), vec2(5.0 / 6.0, 0.25), vec2(1.0 / 3.0, 0.75), vec2(2.0 / 3.0, 0.75)]), "{five:?}");
+        for n in 1..40 {
+            for aspect in [0.3, 1.0, 1.6, 3.0, f32::NAN] {
+                let all = arrangement(n, aspect);
+                assert_eq!(all.len(), n);
+                let (min, max) = all.iter().fold((Vec2::splat(1.0), Vec2::ZERO), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
+                assert!(((min + max) / 2.0 - vec2(0.5, 0.5)).length() < 1e-3, "{n} hubs centered: {all:?}");
+                assert!(all.iter().all(|p| p.x > 0.0 && p.x < 1.0 && p.y > 0.0 && p.y < 1.0));
+            }
+        }
+    }
+
+    #[test]
+    fn centered_the_hubs_shown_are_laid_out_again_and_glide_there() {
+        let three = [(hub("api"), None), (hub("web"), None), (hub("notes"), None)];
         let mut l = Layout::default();
-        let both = [(hub("api"), None), (hub("web"), None)];
-        l.sync(&both, ROOM);
-        let (api, web) = (l.pos(&hub("api")).unwrap(), l.pos(&hub("web")).unwrap());
-        // `api` hidden: it takes no room, `web` stays where it is.
-        l.sync(&both[1..], ROOM);
-        assert_eq!((l.len(), l.pos(&hub("web"))), (1, Some(web)));
-        l.sync(&[(hub("new"), None)], ROOM);
-        l.sync(&both, ROOM);
-        assert_eq!((l.pos(&hub("api")), l.pos(&hub("web"))), (Some(api), Some(web)), "back where they were");
-        assert_ne!(l.hub_share("new"), l.hub_share("api"), "a new hub does not take a hidden one's place");
+        l.sync(&three, ROOM);
+        let own: Vec<_> = ["api", "web", "notes"].map(|p| l.pos(&hub(p)).unwrap()).into();
+        // Only `web` shown: in the middle of the room, whatever its own place.
+        l.center_hubs(true);
+        assert!(l.sync(&three[1..2], ROOM), "it has another place to go to");
+        l.settle(&[], 10);
+        assert!(dist(l.pos(&hub("web")).unwrap(), ROOM / 2.0) < 0.01);
+        // `api` too: side by side, and `web` glides to its new place.
+        assert!(l.sync(&three[..2], ROOM));
+        assert!(dist(l.pos(&hub("api")).unwrap(), vec2(0.25, 0.5) * ROOM) < 0.01, "a hub shown again starts at its new place");
+        let from = l.pos(&hub("web")).unwrap();
+        assert!(l.step(&[]), "it moves");
+        let next = l.pos(&hub("web")).unwrap();
+        assert!(next != from && dist(next, from) <= HUB_SPEED + 0.01);
+        for _ in 0..200 {
+            l.step(&[]);
+        }
+        assert!(dist(l.pos(&hub("web")).unwrap(), vec2(0.75, 0.5) * ROOM) < 0.01);
+        assert!(!l.sync(&three[..2], ROOM), "the same hubs: nothing new");
+        // The filter goes: each back to its own place.
+        l.center_hubs(false);
+        assert!(l.sync(&three, ROOM));
+        l.settle(&[], 10);
+        assert_eq!(["api", "web", "notes"].map(|p| l.pos(&hub(p)).unwrap()).to_vec(), own);
+    }
+
+    #[test]
+    fn centered_hubs_fit_narrow_and_wide_rooms_and_follow_the_rooms_shape() {
+        for room in [vec2(420.0, 900.0), vec2(900.0, 600.0), vec2(2400.0, 700.0), vec2(160.0, 120.0)] {
+            for n in [1, 2, 5, 12] {
+                let names: Vec<String> = (0..n).map(|i| format!("p{i}")).collect();
+                let nodes: Vec<_> = names.iter().map(|p| (hub(p), None)).collect();
+                let mut l = Layout::default();
+                l.center_hubs(true);
+                l.sync(&nodes, room);
+                l.settle(&[], 10);
+                let at: Vec<Vec2> = names.iter().map(|p| l.pos(&hub(p)).unwrap()).collect();
+                let (lo, hi) = at.iter().fold((room, Vec2::ZERO), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
+                assert!(((lo + hi) / 2.0 - room / 2.0).length() < 1.0, "{n} hubs in {room:?}: centered, {at:?}");
+                assert!(at.iter().all(|p| p.x >= MARGIN.min(room.x / 2.0) && p.x <= room.x - MARGIN.min(room.x / 2.0)), "{at:?}");
+                if room.x > 400.0 {
+                    // Apart enough for their labels, in a real room.
+                    for (i, a) in at.iter().enumerate() {
+                        assert!(at[i + 1..].iter().all(|b| dist(*a, *b) > 60.0), "{n} hubs in {room:?}: {at:?}");
+                    }
+                }
+            }
+        }
+        // Two hubs: side by side in a wide room; the room turns high: one above the other.
+        let two = [(hub("a"), None), (hub("b"), None)];
+        let mut l = Layout::default();
+        l.center_hubs(true);
+        l.sync(&two, vec2(1200.0, 600.0));
+        l.settle(&[], 10);
+        assert_eq!(l.pos(&hub("a")).unwrap().y, l.pos(&hub("b")).unwrap().y);
+        assert!(l.sync(&two, vec2(400.0, 1200.0)), "the room's shape changed: new places");
+        l.settle(&[], 10);
+        assert_eq!(l.pos(&hub("a")).unwrap().x, l.pos(&hub("b")).unwrap().x);
+        // A broken room changes nothing to that and nothing becomes NaN.
+        l.sync(&two, vec2(f32::NAN, f32::INFINITY));
+        l.settle(&[], 10);
+        assert!(["a", "b"].iter().all(|p| l.pos(&hub(p)).is_some_and(|v| v.x.is_finite() && v.y.is_finite())));
+    }
+
+    #[test]
+    fn a_glide_ends_wherever_it_is_sent_meanwhile() {
+        let three = [(hub("api"), None), (hub("web"), None), (hub("notes"), None)];
+        let mut l = Layout::default();
+        l.sync(&three, ROOM);
+        let own = l.pos(&hub("web")).unwrap();
+        // The filter goes on, then off and on again while `web` glides.
+        l.center_hubs(true);
+        l.sync(&three[1..2], ROOM);
+        l.step(&[]);
+        l.center_hubs(false);
+        assert!(l.sync(&three, ROOM), "sent back to its own place mid-way");
+        l.step(&[]);
+        l.center_hubs(true);
+        assert!(l.sync(&three[1..2], ROOM));
+        let mut steps = 0;
+        while l.step(&[]) {
+            steps += 1;
+            assert!(steps < 200, "the glide never ends");
+        }
+        assert_eq!(l.pos(&hub("web")), Some(ROOM / 2.0));
+        // Animation goes off mid-way: a still view puts it there at once.
+        l.center_hubs(false);
+        l.sync(&three, ROOM);
+        l.step(&[]);
+        assert_ne!(l.pos(&hub("web")), Some(own));
+        l.settle(&[], 0);
+        assert_eq!(l.pos(&hub("web")), Some(own));
+    }
+
+    #[test]
+    fn what_hangs_on_a_hub_follows_it() {
+        let (nodes, links) = graph();
+        let mut l = Layout::default();
+        l.sync(&nodes, ROOM);
+        l.settle(&links, 2000);
+        // Only `web` and what hangs on it.
+        let web: Vec<_> = nodes.iter().filter(|(k, p)| *k == hub("web") || p.as_ref() == Some(&hub("web")) || k.card() == Some("c3")).cloned().collect();
+        l.center_hubs(true);
+        l.sync(&web, ROOM);
+        for _ in 0..600 {
+            l.step(&links);
+        }
+        let middle = ROOM / 2.0;
+        assert!(dist(l.pos(&hub("web")).unwrap(), middle) < 0.01);
+        assert!(dist(l.pos(&agent("c3")).unwrap(), middle) < 200.0, "its agent came along");
     }
 
     #[test]

@@ -1562,8 +1562,9 @@ pub struct Texts {
     pub activity_kind_other: &'static str,
     /// Kind, where (project or terminal), state, what it does (may be empty).
     pub activity_agent_a11y: fn(&str, &str, &str, &str) -> String,
-    /// Its type, its parent's kind, where, what it does (may be empty).
-    pub activity_subagent_a11y: fn(&str, &str, &str, &str) -> String,
+    /// Its name (its task, else its type), its type when its task names it (else empty), its
+    /// parent's kind, where, what it does (may be empty).
+    pub activity_subagent_a11y: fn(&str, &str, &str, &str, &str) -> String,
     pub activity_hub_a11y: fn(&str) -> String,
     pub activity_state_running: &'static str,
     pub activity_state_waiting: &'static str,
@@ -2714,7 +2715,10 @@ pub const EN: Texts = Texts {
     key_activity_escape: "Activity view: close the agent's details, then the view",
     activity_kind_other: "Other agents",
     activity_agent_a11y: |kind, at, state, doing| if doing.is_empty() { format!("{kind} agent, {at}, {state}") } else { format!("{kind} agent, {at}, {state}: {doing}") },
-    activity_subagent_a11y: |name, kind, at, doing| if doing.is_empty() { format!("{name} subagent of {kind}, {at}") } else { format!("{name} subagent of {kind}, {at}: {doing}") },
+    activity_subagent_a11y: |name, of_type, kind, at, doing| {
+        let name = if of_type.is_empty() { name.to_string() } else { format!("{name} ({of_type})") };
+        if doing.is_empty() { format!("{name} subagent of {kind}, {at}") } else { format!("{name} subagent of {kind}, {at}: {doing}") }
+    },
     activity_hub_a11y: |name| format!("Project {name}"),
     activity_state_running: "running",
     activity_state_waiting: "waiting for you",
@@ -3860,7 +3864,10 @@ pub const FR: Texts = Texts {
     key_activity_escape: "Vue Activité : fermer le détail de l'agent, puis la vue",
     activity_kind_other: "Autres agents",
     activity_agent_a11y: |kind, at, state, doing| if doing.is_empty() { format!("Agent {kind}, {at}, {state}") } else { format!("Agent {kind}, {at}, {state} : {doing}") },
-    activity_subagent_a11y: |name, kind, at, doing| if doing.is_empty() { format!("Sous-agent {name} de {kind}, {at}") } else { format!("Sous-agent {name} de {kind}, {at} : {doing}") },
+    activity_subagent_a11y: |name, of_type, kind, at, doing| {
+        let name = if of_type.is_empty() { name.to_string() } else { format!("{name} ({of_type})") };
+        if doing.is_empty() { format!("Sous-agent {name} de {kind}, {at}") } else { format!("Sous-agent {name} de {kind}, {at} : {doing}") }
+    },
     activity_hub_a11y: |name| format!("Projet {name}"),
     activity_state_running: "au travail",
     activity_state_waiting: "vous attend",

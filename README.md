@@ -360,13 +360,14 @@ copy, or that a terminal moved to another project (click: go there), without any
 **Activity view** (`Ctrl+Shift+A`, or **Activity** in the rail): the room of the tiles shows every
 coding agent of every project at once, from what their hooks report. Each project is a hub; its
 agents hang on it, their subagents on them (named after the task they were given when the agent
-says), and every file they touch glows, then fades after two minutes. Each tool call travels as a
+says, their type second, else by their type: `general-purpose`, `Explore`), and every file they touch glows, then fades after two minutes. Each tool call travels as a
 spark to its file, or rings around its agent (red when it failed, with the word "failed"). Next to
 an agent: what it does while it works, or that it waits for you (amber). Click an agent for its
 prompt, what it does and its subagents, with the way to its terminal. The status bar counts the
 agents at work, the subagents, the waits and the tool calls per minute, and shows the latest event
 of a project shown, within the last five minutes. **Only active projects** keeps the projects where
-an agent works, waits or did something in the last five minutes. What happened before the view
+an agent works, waits or did something in the last five minutes, laid out again over the whole room
+(one alone in the middle) whenever that set or the room's shape changes. What happened before the view
 opened (the last events of each journal, up to twelve hours old) builds the graph without moving;
 only what happens next moves. Nothing is drawn faster than needed: at full rate only while
 something travels, about 30 frames a second while glows only breathe, once a second in a window

@@ -1668,7 +1668,7 @@ fn activity() {
         card: card.into(),
         subagent: None,
         subagent_kind: None,
-        tool: "Task".into(),
+        tool: "Agent".into(),
         target: Target::Text(text.into()),
         failed: false,
         delegated: Some(id.into()),

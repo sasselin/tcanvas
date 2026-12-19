@@ -11981,6 +11981,38 @@ fn untrusted_activity_text_is_cut_and_written_out_in_accessibility_names() {
     }
 }
 
+/// Subagents named by their task: whatever the tasks, unique names, cut and written out.
+#[test]
+fn subagents_named_by_their_task_keep_unique_and_safe_names() {
+    use tcanvas::features::activity::graph::{ActivityInput, Target};
+    let dir = temp_dir("activity-task-names");
+    let mut h = harness_in(&dir, Lang::En);
+    let id = card_with_prompt(&mut h, "fix");
+    let huge = format!("\u{202E}{}", "Resolve \u{2066}conflicts ".repeat(250));
+    let prefix = "Resolve the merge conflicts of the branch in crates/app";
+    let tasks = [("a", "Review the branch".to_string()), ("b", "Review the branch".to_string()), ("c", format!("{prefix} first")), ("d", format!("{prefix} second")), ("e", huge)];
+    for (s, task) in &tasks {
+        h.state_mut().activity.feed(ActivityInput::SubagentStarted { card: id.clone(), id: (*s).into(), kind: "general-purpose".into() });
+        let target = Target::Text(task.clone());
+        h.state_mut().activity.feed(ActivityInput::Tool { card: id.clone(), subagent: None, subagent_kind: None, tool: "Agent".into(), target, failed: false, delegated: Some((*s).into()) });
+    }
+    ctrl_shift(&h, Key::A);
+    steps(&mut h, 5);
+    let names: Vec<String> = h.query_all_by(|n| n.label().is_some_and(|l| l.contains("subagent of"))).map(|n| label_of(&n)).collect();
+    assert_eq!(names.len(), 5, "{names:?}");
+    assert_eq!(names.iter().collect::<std::collections::BTreeSet<_>>().len(), 5, "each its own name: {names:?}");
+    assert!(names.contains(&"Review the branch (general-purpose) subagent of Claude Code, terminals".to_string()), "{names:?}");
+    assert!(names.contains(&"Review the branch (2) (general-purpose) subagent of Claude Code, terminals".to_string()), "{names:?}");
+    for name in &names {
+        assert!(name.chars().count() < 300 && !name.chars().any(|c| matches!(c, '\u{202E}' | '\u{2066}')), "{} chars: {name}", name.chars().count());
+    }
+    // The details list them too by their task, ranked.
+    h.get_by_label_contains("Claude Code agent").click();
+    steps(&mut h, 3);
+    assert!(h.query_by_label("Review the branch (2)").is_some());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// Accessibility names are unique on screen: tests and assistive tools tell nodes apart by them.
 #[test]
 fn every_node_of_the_activity_view_has_its_own_name() {
@@ -12322,6 +12354,42 @@ fn the_activity_view_can_show_only_the_active_projects_and_keeps_the_choice() {
     steps(&mut h, 3);
     assert!(h.query_by_label("Projet quiet").is_some());
     assert!(h.query_by_label("Projet busy").is_none());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn only_the_active_projects_share_the_whole_room() {
+    let dir = temp_dir("activity-only-active-centered");
+    let mut h = harness(&dir);
+    let quiet = add_project(&mut h, "quiet", Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 500.0)));
+    let busy = add_project(&mut h, "busy", Rect::from_min_size(pos2(0.0, 4000.0), Vec2::new(1400.0, 500.0)));
+    agent_in(&mut h, &quiet, "sleeper", TermStatus::Idle);
+    agent_in(&mut h, &busy, "worker", TermStatus::Running);
+    ctrl_shift(&h, Key::A);
+    steps(&mut h, 60);
+    let hub = |h: &Harness<'_, App>, p: &str| h.get_by_label(&format!("Projet {p}")).rect().center();
+    // All shown: the first project took the middle, the other a place of its own, away from it.
+    let (middle, own) = (hub(&h, "quiet"), hub(&h, "busy"));
+    assert!((middle.x - own.x).abs() > 100.0, "{middle:?} {own:?}");
+    // Only the active one: it glides to the middle of the room, alone.
+    h.get_by_label("Projets actifs seulement").click();
+    steps(&mut h, 2);
+    let gliding = hub(&h, "busy");
+    assert!((gliding.x - own.x).abs() < (middle.x - own.x).abs() - 1.0, "on its way: {gliding:?}");
+    steps(&mut h, 120);
+    let centered = hub(&h, "busy");
+    assert!((centered.x - middle.x).abs() < 2.0, "in the middle: {centered:?}, the middle {middle:?}");
+    // All again: each back to its own place.
+    h.get_by_label("Projets actifs seulement").click();
+    steps(&mut h, 120);
+    assert!((hub(&h, "busy") - own).length() < 2.0 && (hub(&h, "quiet") - middle).length() < 2.0);
+    // Still (no animation): there at once.
+    let settings = h.state().world.settings.clone();
+    h.state_mut().dispatch(vec![Event::SetSettings(tcanvas::features::settings::Settings { animate_activity: false, ..settings })]);
+    steps(&mut h, 2);
+    h.get_by_label("Projets actifs seulement").click();
+    steps(&mut h, 3);
+    assert!((hub(&h, "busy").x - middle.x).abs() < 2.0);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
