@@ -1389,6 +1389,8 @@ mod tests {
             worktree_refresh: true,
             review: true,
             merge: true,
+            activity: false,
+            hooks_outdated: false,
             shell: None,
         })
     }

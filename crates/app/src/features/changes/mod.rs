@@ -1030,6 +1030,8 @@ mod tests {
                 worktree_refresh: true,
                 review: true,
                 merge: true,
+                activity: false,
+                hooks_outdated: false,
                 shell: None,
             }),
             &mut world(),
@@ -1276,6 +1278,8 @@ mod tests {
             worktree_refresh: true,
             review,
             merge: review,
+            activity: false,
+            hooks_outdated: false,
             shell: None,
         })
     }
@@ -1499,6 +1503,8 @@ mod tests {
                 worktree_refresh: true,
                 review: true,
                 merge: true,
+                activity: false,
+                hooks_outdated: false,
                 shell: None,
             }),
             &mut w,
