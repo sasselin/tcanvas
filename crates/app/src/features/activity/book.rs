@@ -386,6 +386,53 @@ mod tests {
     }
 
     #[test]
+    fn midnight_starts_a_new_day_and_a_new_agent_forgets_the_last() {
+        let (w, a, _) = world();
+        let api = a.project.clone().unwrap();
+        let mut feed = Feed::default();
+        let midnight = NOW_MS - 60_000;
+        let day = |input| vec![DayUsage { session: a.session(), source: UsageSource::ClaudeCode, cwd: None, tokens: models(input) }];
+        feed.take(&AgentEvent::UsageToday { day: "2026-12-18".into(), since_ms: midnight - 86_400_000, sessions: day(5_000_000) }, 0.0);
+        feed.take(&AgentEvent::Usage(Box::new(session(&a.session(), "s1"))), 0.0);
+        assert_eq!(feed.book(&w, 0.0).project_today(&api).input, 5_000_000);
+        // Midnight: the agent tells the new day, empty so far; yesterday's events are cut from then.
+        let before = feed.revision();
+        feed.take(&AgentEvent::UsageToday { day: "2026-12-19".into(), since_ms: midnight, sessions: vec![] }, 120.0);
+        assert!(feed.revision() > before, "the view books again");
+        assert_eq!(feed.since_ms(NOW_MS), Some(midnight));
+        assert_eq!(super::super::intake::cut_ms(feed.since_ms(NOW_MS), NOW_MS), midnight);
+        let book = feed.book(&w, 120.0);
+        assert_eq!(book.project_today(&api).tokens(), 0, "yesterday is gone");
+        assert_eq!(book.agents[&a.id].model.as_deref(), Some("Opus 5.5"), "the live terminal stays");
+        // A new agent that counts nothing (an older one): no counts, no midnight.
+        let hello = protocol::decode::<AgentEvent>(r#"{"type":"Hello","version":"0.2","hooks":"Installed","send_text":true}"#).unwrap();
+        feed.take(&hello, 130.0);
+        assert_eq!(feed.since_ms(NOW_MS), None);
+        assert!(feed.book(&w, 130.0).is_empty());
+        assert_eq!(super::super::intake::cut_ms(feed.since_ms(NOW_MS), NOW_MS), NOW_MS - super::super::intake::OLDEST_MS, "the last twelve hours again");
+    }
+
+    #[test]
+    fn two_terminals_on_one_conversation_count_its_day_once() {
+        let (mut w, a, _) = world();
+        let twin = Card { project: a.project.clone(), ..Card::new(None) };
+        w.add_card(twin.clone());
+        let mut feed = Feed::default();
+        // Both resumed the same conversation; the agent names one session for its day.
+        for card in [&a, &twin] {
+            let mut u = session(&card.session(), "same");
+            u.task = Some(models(100));
+            feed.take(&AgentEvent::Usage(Box::new(u)), 0.0);
+        }
+        let days = vec![DayUsage { session: a.session(), source: UsageSource::ClaudeCode, cwd: None, tokens: models(1_000_000) }];
+        feed.take(&AgentEvent::UsageToday { day: "2026-12-19".into(), since_ms: NOW_MS - 3_600_000, sessions: days }, 0.0);
+        let book = feed.book(&w, 0.0);
+        assert_eq!(book.project_today(a.project.as_deref().unwrap()).input, 1_000_000);
+        assert_eq!((book.agents[&a.id].task.input, book.agents[&twin.id].task.input), (100, 100), "each shows its task");
+        assert_eq!(book.agents[&twin.id].today.input, 0);
+    }
+
+    #[test]
     fn a_folder_is_held_only_whole() {
         let (w, _, b) = world();
         assert_eq!(project_of_folder(&w, "/home/me/api/web"), b.project);

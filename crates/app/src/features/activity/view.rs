@@ -558,7 +558,11 @@ fn labels_ui(ui: &Ui, p: &Painter, scene: &Scene, input: &Input<'_>, at: &dyn Fn
         };
         let cost = (!input.usage.is_empty()).then(|| input.usage.project_today(project)).filter(|u| u.tokens() > 0).and_then(|u| u.cost);
         if let Some(cost) = cost {
-            let r = p.text(pos2(c.x, rect.max.y + 2.0), Align2::CENTER_TOP, (t().activity_hub_today)(&(t().activity_cost)(cost)), mono(12.0), theme::TEXT_DIM.gamma_multiply(k));
+            // On a backing, like the name: a line leaving the hub never strikes it through.
+            let galley = p.layout_no_wrap((t().activity_hub_today)(&(t().activity_cost)(cost)), mono(12.0), theme::TEXT_DIM.gamma_multiply(k));
+            let r = Rect::from_min_size(pos2(c.x - galley.size().x / 2.0, rect.max.y + 2.0), galley.size());
+            p.rect_filled(r.expand2(vec2(3.0, 0.0)), CornerRadius::same(3), theme::BG.gamma_multiply(0.82 * k));
+            p.galley(r.min, galley, theme::TEXT_DIM);
             labels.taken.push(r);
         }
     }

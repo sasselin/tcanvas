@@ -11614,6 +11614,86 @@ fn the_activity_views_tokens_in_english() {
     assert!(h.query_by_label("incl. $2.00 in subagents").is_some());
 }
 
+/// A model the price table does not know: tokens without any cost, in both languages.
+#[test]
+fn a_model_without_a_price_shows_its_tokens_and_no_cost_in_the_activity_view() {
+    for (lang, today, tokens) in [(Lang::Fr, "AUJOURD'HUI", "2,5M jetons"), (Lang::En, "TODAY", "2.5M tokens")] {
+        let dir = temp_dir(&format!("activity-no-price-{lang:?}"));
+        let mut h = harness_in(&dir, lang);
+        let mut settings = h.state().world.settings.clone();
+        settings.prices = tcanvas::features::settings::PriceTable(vec![tcanvas::features::settings::PriceRow::new("gpt", 1.0, 0.0, 0.0, 0.0)]);
+        h.state_mut().dispatch(vec![Event::SetSettings(settings)]);
+        let id = agent_at_work(&mut h);
+        agent_usage(&mut h, &id);
+        ctrl_shift(&h, Key::A);
+        steps(&mut h, 5);
+        assert!(h.query_by_label(today).is_some(), "{lang:?}");
+        assert!(h.query_by_label(tokens).is_some(), "{lang:?}: the tokens still count");
+        assert!(h.query_by_label_contains("$").is_none(), "{lang:?}: no cost anywhere");
+        assert_eq!(h.state().activity.usage().agents[&id].task.cost, None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// A subagent doing something with a long text, in a narrow column: its cost keeps its room and
+/// stays on screen, the action is cut short.
+#[test]
+fn a_subagents_long_action_never_pushes_its_cost_out_of_the_column() {
+    use tcanvas::features::activity::graph::{ActivityInput, Target};
+    for lang in [Lang::Fr, Lang::En] {
+        let dir = temp_dir(&format!("activity-long-action-{lang:?}"));
+        let mut h = harness_in(&dir, lang);
+        let id = agent_at_work(&mut h);
+        let line = format!("cargo test --workspace {}", "--features very-long-feature-name ".repeat(12));
+        h.state_mut().activity.feed(ActivityInput::Tool {
+            delegated: None,
+            failed: false,
+            subagent_kind: Some("Explore".into()),
+            card: id.clone(),
+            subagent: Some("a7".into()),
+            tool: "Bash".into(),
+            target: Target::Command(line),
+        });
+        agent_usage(&mut h, &id);
+        for width in [1440.0, 900.0] {
+            h.set_size(Vec2::new(width, 800.0));
+            steps(&mut h, 3);
+            if !h.state().world.activity_open {
+                ctrl_shift(&h, Key::A);
+                steps(&mut h, 5);
+            }
+            if h.state().activity.selected().is_none() {
+                h.get_by_label_contains(if lang == Lang::Fr { "Agent Claude Code, terminals" } else { "Claude Code agent, terminals" }).click();
+                steps(&mut h, 3);
+            }
+            let cost = if lang == Lang::Fr { "2,00 $" } else { "$2.00" };
+            let r = widget_rect(&h, cost);
+            assert!(r.max.x <= width + 0.5 && r.min.x >= 0.0 && r.width() > 1.0, "{lang:?} {width}: the subagent's cost on screen, {r:?}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// The agent starts again (an update): what it counted goes until it counts again, and the hub's
+/// cost with it.
+#[test]
+fn a_new_agent_clears_the_activity_views_tokens_until_it_counts_again() {
+    let dir = temp_dir("activity-usage-hello");
+    let mut h = harness(&dir);
+    let id = agent_at_work(&mut h);
+    agent_usage(&mut h, &id);
+    ctrl_shift(&h, Key::A);
+    steps(&mut h, 5);
+    assert!(h.query_by_label("AUJOURD'HUI").is_some());
+    activity_hello(&mut h, true);
+    steps(&mut h, 3);
+    assert!(h.query_by_label("AUJOURD'HUI").is_none(), "no counts from the new agent yet");
+    assert!(h.state().activity.usage().is_empty());
+    agent_usage(&mut h, &id);
+    steps(&mut h, 3);
+    assert!(h.query_by_label("10,00 $").is_some(), "counted again");
+}
+
 // --- The activity view: edges, other states of the app, many agents ---
 
 /// A terminal of `project` that runs Claude Code, with this status.
