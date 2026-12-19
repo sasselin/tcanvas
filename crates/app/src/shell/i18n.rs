@@ -431,6 +431,11 @@ pub struct Texts {
     pub status_waiting: &'static str,
     pub status_failed: &'static str,
     pub status_dead: &'static str,
+    /// A coding agent whose turn is over, already looked at (`Card::wait_seen`): no longer waiting
+    /// for the user.
+    pub status_agent_ready: &'static str,
+    /// A coding agent whose turn is over while its background work runs (`SessionInfo::background`).
+    pub status_background: &'static str,
 
     // Problems reported by the agent.
     pub not_a_dir: fn(&str) -> String,
@@ -1546,6 +1551,8 @@ pub const EN: Texts = Texts {
     status_waiting: "waiting for input",
     status_failed: "failed",
     status_dead: "stopped",
+    status_agent_ready: "agent ready",
+    status_background: "in background",
 
     not_a_dir: |p| format!("“{p}” is not a folder"),
     dir_not_found: |p| format!("folder not found: {p}"),
@@ -2607,6 +2614,8 @@ pub const FR: Texts = Texts {
     status_waiting: "attend saisie",
     status_failed: "échec",
     status_dead: "arrêté",
+    status_agent_ready: "agent prêt",
+    status_background: "en arrière-plan",
 
     not_a_dir: |p| format!("« {p} » n'est pas un dossier"),
     dir_not_found: |p| format!("dossier introuvable : {p}"),

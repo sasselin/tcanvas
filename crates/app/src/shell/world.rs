@@ -7,7 +7,7 @@ use egui::{Pos2, Rect, Vec2};
 
 use crate::features::settings::Placement;
 use crate::features::tiles::{self, Tiles};
-use protocol::{Priority, SESSION_PREFIX, SessionInfo, TaskList, TermStatus};
+use protocol::{Priority, SESSION_PREFIX, SessionInfo, TaskList, TermStatus, WaitingFor};
 use serde::{Deserialize, Serialize};
 
 use super::i18n::t;
@@ -50,6 +50,21 @@ pub struct Card {
     /// When it last got the keyboard (`World::note_focus`): the jump palette lists the latest first.
     #[serde(skip)]
     pub recent: u64,
+    /// The coding agent's wait for a message that the user already looked at (`Card::wait_seen`).
+    /// In memory only: after a restart, a wait shows as new once.
+    #[serde(skip)]
+    pub seen: Option<SeenWait>,
+}
+
+/// Which wait for a message the user looked at: while it was on, its terminal got the keyboard or
+/// the user typed or clicked in it (`World::engage`). Having looked is the answer; a new turn end is
+/// a new wait.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SeenWait {
+    /// The turn that ended (`SessionInfo::agent_turn_mark`): seen for as long as the mark stays.
+    Turn(String),
+    /// No turn mark (no hooks, an older agent): seen until the wait ends.
+    Untracked,
 }
 
 impl Card {
@@ -58,18 +73,85 @@ impl Card {
     }
 
     pub fn with_id(id: CardId, cwd: Option<String>) -> Self {
-        Self { id, name: None, cwd, project: None, screen: None, info: None, attention: false, pty_dead: false, recent: 0 }
+        Self { id, name: None, cwd, project: None, screen: None, info: None, attention: false, pty_dead: false, recent: 0, seen: None }
     }
 
     pub fn session(&self) -> String {
         format!("{SESSION_PREFIX}{}", self.id)
     }
 
+    /// What the terminal asks of the user: its status, except that a wait for a message already
+    /// looked at (`wait_seen`) asks nothing and counts as idle.
     pub fn status(&self) -> Option<TermStatus> {
         if self.pty_dead {
             return Some(TermStatus::Dead);
         }
+        if self.wait_seen() {
+            return Some(TermStatus::Idle);
+        }
         self.info.as_ref().map(|i| i.status)
+    }
+
+    /// Its coding agent's turn is over and it expects a message (not a permission nor a choice,
+    /// nor anything unknown: those stay until answered).
+    pub fn waits_for_message(&self) -> bool {
+        !self.pty_dead && self.info.as_ref().is_some_and(|i| i.status == TermStatus::WaitingInput && i.waiting_for == Some(WaitingFor::Message))
+    }
+
+    /// It waits for a message, and the user already looked at this very wait (same turn).
+    pub fn wait_seen(&self) -> bool {
+        let Some(info) = self.info.as_ref().filter(|_| self.waits_for_message()) else { return false };
+        match (&self.seen, &info.agent_turn_mark) {
+            (Some(SeenWait::Turn(seen)), Some(mark)) => seen == mark,
+            (Some(SeenWait::Untracked), None) => true,
+            _ => false,
+        }
+    }
+
+    /// Its coding agent's turn is over but its background work runs (shown as running).
+    pub fn in_background(&self) -> bool {
+        !self.pty_dead && self.info.as_ref().is_some_and(|i| i.background && i.status == TermStatus::Running)
+    }
+
+    /// The word of its status: "agent ready" for a wait already looked at, "in background" while
+    /// its agent's background work runs.
+    pub fn status_word(&self) -> Option<&'static str> {
+        if self.wait_seen() {
+            return Some(t().status_agent_ready);
+        }
+        if self.in_background() {
+            return Some(t().status_background);
+        }
+        self.status().map(|s| t().status(s))
+    }
+
+    /// The user acts on it (`World::engage`): a wait for a message on now is seen.
+    pub fn see(&mut self) {
+        if self.waits_for_message() && !self.wait_seen() {
+            let mark = self.info.as_ref().and_then(|i| i.agent_turn_mark.clone());
+            self.seen = Some(mark.map_or(SeenWait::Untracked, SeenWait::Turn));
+        }
+    }
+
+    /// Takes what the agent says of its session. A seen wait is forgotten once it is over for good:
+    /// another turn mark, or, without marks, the end of the wait. A wait that starts is never seen
+    /// at once, even in the terminal that has the keyboard: the user may be reading another tile, or
+    /// be away. A turn over with background work running calls nobody: an alert left from before
+    /// (the wait it may have had) is dropped (`attention`, the rail's bell, the border).
+    pub fn set_info(&mut self, info: SessionInfo) {
+        let over = match &self.seen {
+            Some(SeenWait::Turn(seen)) => info.agent_turn_mark.as_ref() != Some(seen),
+            Some(SeenWait::Untracked) => info.agent_turn_mark.is_some() || info.status != TermStatus::WaitingInput || info.waiting_for != Some(WaitingFor::Message),
+            None => false,
+        };
+        if over {
+            self.seen = None;
+        }
+        let was_background = self.in_background();
+        self.info = Some(info);
+        if self.in_background() && !was_background {
+            self.attention = false;
+        }
     }
 
     pub fn current_cwd(&self) -> Option<&str> {
@@ -432,6 +514,20 @@ impl World {
 
     pub fn project(&self, id: &str) -> Option<&Project> {
         self.projects.iter().find(|p| p.id == id)
+    }
+
+    /// The user acts on this terminal: it gets the keyboard (a click, `GoToCard`, Ctrl+Shift+J, a
+    /// row, the keyboard given back), or they type or click in it. Its wait for a message on now is
+    /// seen (`Card::see`): it leaves "Your turn" and calls nobody any more. Merely keeping the
+    /// keyboard from before the wait started is no look. Only in a focused window, and not while a
+    /// reply to it is open: the user is answering it from its row.
+    pub fn engage(&mut self, id: &str) {
+        if !self.window_focused || self.replying_to.as_deref() == Some(id) {
+            return;
+        }
+        if let Some(card) = self.card_mut(id) {
+            card.see();
+        }
     }
 
     /// The card just got the keyboard.
@@ -797,11 +893,135 @@ mod tests {
             agent_prompt_head: None,
             agent_turn_head: None,
             waiting_for: None,
+            background: false,
             message_to: None,
         });
         assert_eq!(c.title(), "python3 -m http.server");
         c.name = Some("API".into());
         assert_eq!(c.title(), "API");
+    }
+
+    fn agent_info(status: TermStatus, waiting_for: Option<WaitingFor>, turn: Option<&str>) -> SessionInfo {
+        SessionInfo {
+            session: "tc_a".into(),
+            status,
+            waiting_for,
+            message_to: None,
+            background: false,
+            command: Some("claude".into()),
+            cwd: None,
+            last_exit: None,
+            last_duration_secs: None,
+            tail: vec![],
+            agent_session_id: Some("s".into()),
+            agent_transcript: None,
+            last_prompt: None,
+            agent_prompt_mark: None,
+            agent_turn_mark: turn.map(String::from),
+            agent_prompt_head: None,
+            agent_turn_head: None,
+        }
+    }
+
+    #[test]
+    fn a_wait_for_a_message_once_looked_at_stays_seen_for_its_turn_only() {
+        crate::shell::i18n::set(crate::shell::i18n::Lang::Fr);
+        use TermStatus::*;
+        let message = |turn| agent_info(WaitingInput, Some(WaitingFor::Message), turn);
+        let mut c = card();
+        c.set_info(message(Some("t1")));
+        assert_eq!((c.status(), c.wait_seen()), (Some(WaitingInput), false), "not looked at yet");
+        c.see();
+        assert_eq!((c.status(), c.status_word()), (Some(Idle), Some("agent prêt")), "looked at: calm, still named");
+        // Back to work for a moment and waiting again in the same turn: still the wait looked at.
+        c.set_info(agent_info(Running, None, Some("t1")));
+        assert_eq!(c.status(), Some(Running));
+        c.set_info(message(Some("t1")));
+        assert!(c.wait_seen());
+        // A new turn end is a new wait.
+        c.set_info(message(Some("t2")));
+        assert_eq!((c.status(), c.seen.clone()), (Some(WaitingInput), None));
+        // Not even one that starts in the terminal with the keyboard: the user may look elsewhere.
+        c.set_info(message(Some("t3")));
+        assert!(!c.wait_seen());
+        // A dead terminal is dead, seen or not.
+        c.pty_dead = true;
+        assert_eq!(c.status(), Some(Dead));
+    }
+
+    #[test]
+    fn without_turn_marks_a_seen_wait_lasts_until_the_wait_ends() {
+        use TermStatus::*;
+        let message = agent_info(WaitingInput, Some(WaitingFor::Message), None);
+        let mut c = card();
+        c.set_info(message.clone());
+        c.see();
+        assert_eq!(c.seen, Some(SeenWait::Untracked));
+        c.set_info(message.clone());
+        assert!(c.wait_seen(), "the same wait, reported again");
+        c.set_info(agent_info(Running, None, None));
+        assert_eq!(c.seen, None);
+        c.set_info(message);
+        assert!(!c.wait_seen(), "the next wait is new");
+    }
+
+    #[test]
+    fn looking_never_settles_a_question_nor_an_unknown_wait() {
+        use TermStatus::*;
+        for waiting_for in [Some(WaitingFor::Choice), None] {
+            let mut c = card();
+            c.set_info(agent_info(WaitingInput, waiting_for, Some("t1")));
+            c.see();
+            assert_eq!((c.status(), c.wait_seen(), c.seen.clone()), (Some(WaitingInput), false, None), "{waiting_for:?}");
+        }
+    }
+
+    #[test]
+    fn background_work_shows_as_running_with_its_word() {
+        crate::shell::i18n::set(crate::shell::i18n::Lang::En);
+        let mut c = card();
+        c.set_info(SessionInfo { background: true, ..agent_info(TermStatus::Running, None, Some("t1")) });
+        assert_eq!((c.status(), c.in_background(), c.status_word()), (Some(TermStatus::Running), true, Some("in background")));
+        c.set_info(agent_info(TermStatus::Running, None, Some("t1")));
+        assert_eq!(c.status_word(), Some("active"));
+    }
+
+    #[test]
+    fn a_wait_is_seen_when_the_user_acts_on_its_terminal_in_a_focused_window() {
+        let mut w = World::default();
+        let mut c = card();
+        let id = c.id.clone();
+        c.set_info(agent_info(TermStatus::WaitingInput, Some(WaitingFor::Message), Some("t1")));
+        w.cards.push(c);
+        // Keeping the keyboard is no look.
+        w.focused = Some(id.clone());
+        w.window_focused = true;
+        assert!(!w.cards[0].wait_seen(), "nothing done yet");
+        w.window_focused = false;
+        w.engage(&id);
+        assert!(!w.cards[0].wait_seen(), "the user is away");
+        w.window_focused = true;
+        w.replying_to = Some(id.clone());
+        w.engage(&id);
+        assert!(!w.cards[0].wait_seen(), "being answered from its row");
+        w.replying_to = None;
+        w.engage(&id);
+        assert!(w.cards[0].wait_seen());
+    }
+
+    #[test]
+    fn background_work_drops_the_alert_of_the_wait_before_it() {
+        let mut c = card();
+        c.set_info(agent_info(TermStatus::WaitingInput, Some(WaitingFor::Message), Some("t1")));
+        c.attention = true;
+        c.set_info(agent_info(TermStatus::Running, None, Some("t1")));
+        assert!(c.attention, "at work again: a missed wait still rings");
+        c.set_info(SessionInfo { background: true, ..agent_info(TermStatus::Running, None, Some("t2")) });
+        assert!(!c.attention, "its turn over, work running behind: nobody is called");
+        // Dropped when it goes into the background only: an alert raised since stays.
+        c.attention = true;
+        c.set_info(SessionInfo { background: true, ..agent_info(TermStatus::Running, None, Some("t2")) });
+        assert!(c.attention);
     }
 
     #[test]

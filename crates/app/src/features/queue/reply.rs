@@ -18,7 +18,6 @@
 use std::collections::HashMap;
 
 use egui::{Button, CornerRadius, Event as Input, FontId, Frame, Id, ImeEvent, Key, KeyboardShortcut, Margin, Modifiers, RichText, ScrollArea, Shape, Stroke, StrokeKind, TextEdit, Ui, vec2};
-use protocol::{TermStatus, WaitingFor};
 
 use super::project_name;
 use crate::shell::event::{Event, SendOutcome, SendRefusal};
@@ -46,10 +45,10 @@ pub fn expects_message(card: &Card) -> bool {
     agent_of(card).is_some()
 }
 
-/// Which coding agent expects a message there.
+/// Which coding agent expects a message there. The raw wait, not `Card::status()`: a wait already
+/// looked at shows as idle, and can still be answered (from a review's row, say).
 fn agent_of(card: &Card) -> Option<&str> {
-    let info = card.info.as_ref().filter(|i| i.waiting_for == Some(WaitingFor::Message))?;
-    info.message_to.as_deref().filter(|_| card.status() == Some(TermStatus::WaitingInput))
+    card.info.as_ref().filter(|_| card.waits_for_message())?.message_to.as_deref()
 }
 
 /// What became of the last reply that did not go through.

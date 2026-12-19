@@ -49,7 +49,8 @@ pub fn classify(o: &Observation) -> TermStatus {
     if o.fg_running {
         match o.agent {
             Some(AgentState::Ready | AgentState::Asking) => return TermStatus::WaitingInput,
-            Some(AgentState::Working) => return TermStatus::Running,
+            // Background work goes on without the user: running, like a turn.
+            Some(AgentState::Working | AgentState::Background) => return TermStatus::Running,
             None => {}
         }
         let quiet = o.now.saturating_sub(o.activity);
@@ -211,6 +212,14 @@ mod tests {
         // Back at the shell prompt, a leftover mark means nothing.
         let shell = Observation { agent: Some(AgentState::Ready), ..Default::default() };
         assert_eq!(classify(&shell), TermStatus::Idle);
+    }
+
+    #[test]
+    fn background_work_is_running() {
+        let o = Observation { agent: Some(AgentState::Background), alternate: true, coding_agent: true, was_waiting: true, ..running(5000, 1000) };
+        assert_eq!(classify(&o), TermStatus::Running, "however long the screen stays quiet");
+        let shell = Observation { agent: Some(AgentState::Background), ..Default::default() };
+        assert_eq!(classify(&shell), TermStatus::Idle, "a leftover mark at the shell prompt");
     }
 
     #[test]

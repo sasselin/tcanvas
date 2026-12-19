@@ -43,13 +43,25 @@ Cargo workspace (`Cargo.toml`, edition 2024, resolver 3):
   Codex's `PostModelRequest` hook file per pane (`codex.rs`), the day's list of conversations seen
   that lets "today" survive a restart; all under `~/.local/state/tcanvas/usage/`).
 - Coding agents (Claude Code, Codex, Gemini CLI, Copilot CLI, Qwen Code) report `working`,
-  `ready` (turn over, a message is expected) or `asking` (a permission, a choice, anything
-  unknown) through their own hooks: `install-hooks` merges `tcanvas-agent hook <event>` into
+  `ready` (turn over, a message is expected), `asking` (a permission, a choice, anything
+  unknown) or `background` (turn over, but a subagent, monitor, workflow or teammate it started
+  is still active: `background_tasks` of the turn end, shells and entries surely finished or idle
+  left out; an entry whose status is not known makes the turn end `asking`; a question pending
+  in a subagent (`@tc_agent_question`, per agent id, until that agent's next tool or a prompt the
+  user submits) makes it `asking` too; `agent_hooks::state_of`) through their own hooks: `install-hooks` merges
+  `tcanvas-agent hook <event>` into
   their settings, the hook sets the pane option `@tc_agent` (state + its ancestor pids), and
   the status loop trusts it only while one of those pids is in the foreground. Both `ready` and
-  `asking` are `TermStatus::WaitingInput`; `SessionInfo::waiting_for` tells them apart. Codex's
-  `PostModelRequest` hook never touches the mark: it only appends the request's tokens to its pane's
-  file (`usage::codex`, capped, a failure ignored). An Enter
+  `asking` are `TermStatus::WaitingInput`; `SessionInfo::waiting_for` tells them apart;
+  `background` is `Running` with `SessionInfo::background`, and is never typed to. App side,
+  a `ready` wait is settled once, during that wait and in a focused window, its terminal gets the
+  keyboard (a click, `GoToCard`, Ctrl+Shift+J, a row) or the user types or clicks in it
+  (`World::engage`, `Card::wait_seen`, per `agent_turn_mark`, memory only); merely keeping the
+  keyboard from before the wait is no look, nor is typing in a palette or a popup over it.
+  `Card::status()` then says `Idle`, its word "agent ready" (`Card::status_word`, also on its rail
+  row); `asking` is never settled that way. A turn over with background work running is shown "in
+  background", and drops the alert of the wait before it (`Card::set_info`). Codex's `PostModelRequest` hook never touches the mark: it only appends the
+  request's tokens to its pane's file (`usage::codex`, capped, a failure ignored). An Enter
   on a permission prompt usually means "Yes": when in doubt the mark is `asking`, and
   `SendText { only_if_ready }` checks it again before the paste and before the Enter, and refuses
   several lines where they could be several Enters (`send.rs`, `takes_lines`: depends on the tmux
@@ -393,7 +405,12 @@ pull request with what was done about each (fixed, or why not).
   open popup keeps the keyboard from the terminals (`App::typing_elsewhere`), and a global shortcut
   closes it.
 - "Your turn" (`queue`) sits at the top of the rail, above the projects, and takes at most 40 % of
-  its height. Its rows never take the keyboard from a terminal: no arrow keys, Ctrl+Shift+J walks
+  its height. A turn over already looked at (`Card::wait_seen`) is not listed, rings no bell, sends
+  no notification and is not counted among the waiting. What displays or counts a wait reads
+  `Card::status()`; what decides whether text can be typed (a reply: `Card::waits_for_message`), or
+  whether to notify (`notifications::decide`: a new status, a new turn mark, a question after a
+  message), reads the raw `info`. A reply open for a terminal keeps its wait unsettled
+  (`World::engage`). Its rows never take the keyboard from a terminal: no arrow keys, Ctrl+Shift+J walks
   the list. What it lists is told there only: a project's bell rings for the rest (a long command
   that finished, `rail::rings`). Rows and buttons get their id from what they are about, so a click
   acts on the row pressed even if the rows moved since.

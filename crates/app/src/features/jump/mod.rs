@@ -193,7 +193,7 @@ fn label(world: &World, target: &Target) -> Option<(Atom<'static>, RichText)> {
             let card = world.card(id)?;
             let project = world.project_of(card).map(|p| format!("  ·  {}", p.name)).unwrap_or_default();
             // The status in words too: the palette lists terminals of every project.
-            let status = card.status().map(|s| format!("  ·  {}", t().status(s))).unwrap_or_default();
+            let status = card.status_word().map(|s| format!("  ·  {s}")).unwrap_or_default();
             (widgets::status_atom(card.status()), RichText::new(format!("{}{project}{status}  —  {}", card.title(), card.current_cwd().unwrap_or(""))))
         }
         Target::Project(id) => {

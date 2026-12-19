@@ -3,7 +3,8 @@
 //!
 //! Rows, kind by kind:
 //! 1. `Waiting`: a terminal (or its coding agent) asking for permission or input, for as long as
-//!    it asks.
+//!    it asks; a coding agent whose turn is over leaves once the user went to its terminal or
+//!    typed in it during that wait (`World::engage`, `Card::wait_seen`), until its next turn ends.
 //! 2. `Review`: a task in review.
 //! 3. `Alert`: a terminal failed (not a Ctrl+C) or ended, while its alert is not looked
 //!    at (`Card::attention`): the same statuses `event::alert` reports, and gone once the user
@@ -187,13 +188,13 @@ pub fn inputs(world: &World) -> u64 {
         (&p.id, &p.cwd).hash(&mut h);
     }
     for c in &world.cards {
-        (&c.id, &c.project, c.attention, c.pty_dead).hash(&mut h);
+        (&c.id, &c.project, c.attention, c.pty_dead, c.wait_seen()).hash(&mut h);
         if let Some(i) = &c.info {
             std::mem::discriminant(&i.status).hash(&mut h);
             if let protocol::TermStatus::Exited(code) = i.status {
                 code.hash(&mut h);
             }
-            (i.tail.last(), &i.last_prompt).hash(&mut h);
+            (i.tail.last(), &i.last_prompt, i.background).hash(&mut h);
         }
     }
     h.finish()
@@ -260,6 +261,7 @@ mod tests {
             agent_prompt_head: None,
             agent_turn_head: None,
             waiting_for: None,
+            background: false,
             message_to: None,
         }
     }
@@ -339,6 +341,29 @@ mod tests {
         w.cards[0].attention = true;
         let rows = build(&w, &mut Since::default(), 0);
         assert_eq!((keys(&rows), rows[0].status), (vec!["asks".to_string()], Some(Dead)), "its terminal stopped");
+    }
+
+    #[test]
+    fn a_turn_over_looked_at_leaves_until_the_next_turn_and_background_work_is_no_question() {
+        use TermStatus::*;
+        let mut w = world(&[("ready", Some("api"), WaitingInput, false), ("asks", Some("api"), WaitingInput, false), ("behind", Some("api"), Running, false)]);
+        for (c, waiting_for) in w.cards.iter_mut().zip([Some(protocol::WaitingFor::Message), Some(protocol::WaitingFor::Choice), None]) {
+            let info = c.info.as_mut().unwrap();
+            (info.waiting_for, info.agent_turn_mark, info.agent_session_id) = (waiting_for, Some("t1".into()), Some("s".into()));
+        }
+        w.cards[2].info.as_mut().unwrap().background = true;
+        let before = inputs(&w);
+        assert_eq!(keys(&build(&w, &mut Since::default(), 0)), ["ready", "asks"]);
+        for c in &mut w.cards {
+            c.see();
+        }
+        assert_ne!(inputs(&w), before, "built again");
+        assert_eq!(keys(&build(&w, &mut Since::default(), 0)), ["asks"], "a question stays until answered");
+        assert_eq!(working(&w).map(|c| c.id.as_str()).collect::<Vec<_>>(), ["behind"], "at work, not waiting");
+        // Its next turn ends: back.
+        let info = w.cards[0].info.clone().unwrap();
+        w.cards[0].set_info(SessionInfo { agent_turn_mark: Some("t2".into()), ..info });
+        assert_eq!(keys(&build(&w, &mut Since::default(), 0)), ["ready", "asks"]);
     }
 
     #[test]

@@ -704,12 +704,14 @@ impl TerminalCards {
         }
     }
 
-    /// Sends the captured keyboard input to the focused card.
-    fn write_keys(&mut self, focused: Option<&str>) {
+    /// Sends the captured keyboard input to the focused card. True when the user typed something
+    /// there (a key pressed, text, a paste), sent or not.
+    fn write_keys(&mut self, focused: Option<&str>) -> bool {
         let keys = std::mem::take(&mut self.keys);
-        let Some(id) = focused else { return };
+        let Some(id) = focused else { return false };
+        let typed = keys.iter().any(|(ev, _)| !matches!(ev, egui::Event::Key { pressed: false, .. }));
         if !self.runtimes.contains_key(id) && self.launcher != Launcher::Disabled {
-            return;
+            return typed;
         }
         let mode = self.mode_of(id);
         let app_cursor = mode.contains(TermMode::APP_CURSOR);
@@ -730,6 +732,7 @@ impl TerminalCards {
             }
         }
         self.type_into(id, out);
+        typed
     }
 
     fn ensure_runtimes(&mut self, world: &World, cell: Vec2) {
@@ -816,7 +819,12 @@ impl TerminalCards {
         world.cell = cell;
         self.ensure_runtimes(world, cell);
         let focused = world.focused.clone();
-        self.write_keys(focused.as_deref());
+        if self.write_keys(focused.as_deref())
+            && let Some(id) = &focused
+        {
+            // Typed in: the user is there.
+            world.engage(id);
+        }
 
         for c in &mut world.cards {
             c.screen = None;
@@ -897,8 +905,13 @@ impl TerminalCards {
         let alt = ui.input(|inp| inp.modifiers.alt);
         // Right-click = paste, as in Windows Terminal (Alt+right-click: tmux menu).
         let paste_click = body_r.secondary_clicked() && !alt;
-        if !focused && (body_r.clicked() || body_r.drag_started() || paste_click) {
-            events.push(Event::FocusCard(id.clone()));
+        if body_r.clicked() || body_r.drag_started() || paste_click {
+            if focused {
+                // A click in it: the user is there.
+                world.engage(&id);
+            } else {
+                events.push(Event::FocusCard(id.clone()));
+            }
         }
         if paste_click {
             self.paste_clipboard(&id);
@@ -1502,6 +1515,8 @@ impl TerminalCards {
                     world.focused = Some(id.clone());
                     world.keyboard_owner = None;
                     world.note_focus(id);
+                    // The keyboard arrives (or a click on its title bar): the user is there.
+                    world.engage(id);
                 }
             }
             // Shown in its tile here; `spaces` handles the event next and opens its project, before
@@ -1603,7 +1618,7 @@ impl TerminalCards {
                         card.cwd = info.cwd.clone();
                         world.revision += 1;
                     }
-                    card.info = Some(info.clone());
+                    card.set_info(info.clone());
                 } else if let Some(id) = info.session.strip_prefix(SESSION_PREFIX).filter(|_| !self.killed.contains(&info.session)) {
                     // tmux session without a card (lost layout, created by hand…): adopt it.
                     let mut card = Card::with_id(id.to_string(), info.cwd.clone());
@@ -1874,7 +1889,7 @@ fn paint_placeholder(painter: &egui::Painter, card: &Card, body: Rect) {
     let big = (body.height() * 0.16).clamp(6.0, 48.0);
     painter.text(body.center() - vec2(0.0, big * 0.6), Align2::CENTER_CENTER, card.title(), FontId::proportional(big), theme::TEXT);
     if let Some(s) = status {
-        painter.text(body.center() + vec2(0.0, big * 0.5), Align2::CENTER_CENTER, t().status(s), FontId::proportional(big * 0.6), theme::status_color(status));
+        painter.text(body.center() + vec2(0.0, big * 0.5), Align2::CENTER_CENTER, card.status_word().unwrap_or(t().status(s)), FontId::proportional(big * 0.6), theme::status_color(status));
     }
     if let Some(info) = &card.info {
         let px = 12.0;
@@ -1930,6 +1945,7 @@ mod tests {
             agent_prompt_head: None,
             agent_turn_head: None,
             waiting_for: None,
+            background: false,
             message_to: None,
         }
     }
@@ -2290,6 +2306,7 @@ mod tests {
             agent_prompt_head: None,
             agent_turn_head: None,
             waiting_for: None,
+            background: false,
             message_to: None,
         });
         assert!(close_message(&card).1.starts_with("« cargo run » est en cours"));
@@ -2317,6 +2334,7 @@ mod tests {
             agent_prompt_head: None,
             agent_turn_head: None,
             waiting_for: None,
+            background: false,
             message_to: None,
         };
         card.info = Some(info(Some("  ajoute le total TTC ")));

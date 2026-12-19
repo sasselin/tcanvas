@@ -193,6 +193,7 @@ fn sessions_and_prompts_read_from_the_status() {
         agent_turn_mark: None,
         agent_prompt_head: None,
         agent_turn_head: None,
+        background: Default::default(),
     };
     let live = Live::of(&info);
     assert_eq!((live.source, live.agent_session.as_deref(), live.transcript.as_deref(), live.prompt_at_ms), (Some(UsageSource::ClaudeCode), Some("s"), Some("/t.jsonl"), Some(2)));
