@@ -154,7 +154,7 @@ fn behind(tasks: &Value) -> Behind {
     let (mut active, mut inactive) = (false, false);
     for task in all {
         let Some(task) = task.as_object() else { return Behind::Unknown };
-        if task.get("type").and_then(Value::as_str) == Some("shell") {
+        if task.get("type").and_then(Value::as_str).is_some_and(|t| t.trim().eq_ignore_ascii_case("shell")) {
             continue;
         }
         match task.get("status").and_then(Value::as_str) {
@@ -1197,6 +1197,7 @@ mod tests {
         }
         assert_eq!(turn_end(json!([{"type": "shell", "status": "running"}, {"type": "subagent", "status": "idle"}])), unless, "a running shell is no work of an agent");
         assert_eq!(turn_end(json!([{"type": "shell", "status": "something_new"}, {"type": "teammate", "status": "done"}])), unless, "a shell is ignored, whatever its status");
+        assert_eq!(turn_end(json!([{"type": "Shell", "status": "?"}, {"type": " SHELL "}])), Some(MarkChange::Set(AgentState::Ready)), "the kind without case");
         // `session_crons` alone is left out of the decision (#107).
         let crons = json!({"background_tasks": [], "session_crons": [{"id": "c1", "cron": "*/5 * * * *"}]});
         assert_eq!(state_of("Stop", Some(&crons)), Some(MarkChange::Set(AgentState::Ready)));
