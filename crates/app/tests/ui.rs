@@ -9286,7 +9286,6 @@ fn a_turn_over_looked_at_in_a_narrow_window() {
 /// loop's beat): the second one is a new wait, back in "Your turn" and with its alert, like any
 /// new wait (#106: "a new turn is a new wait").
 #[test]
-#[ignore = "bug: no alert for a new turn end without a status change in between (notifications::decide)"]
 fn a_second_turn_end_in_a_row_calls_again() {
     let dir = temp_dir("seen-two-turns");
     let mut h = harness(&dir);
@@ -9307,7 +9306,6 @@ fn a_second_turn_end_in_a_row_calls_again() {
 /// permission): calm becomes amber, and the user must be called (#106: "a background subagent asks a
 /// permission: yes, yes").
 #[test]
-#[ignore = "bug: no alert when a seen wait for a message becomes a question (notifications::decide)"]
 fn a_question_after_a_seen_wait_calls_the_user() {
     let dir = temp_dir("seen-then-asks");
     let mut h = harness(&dir);

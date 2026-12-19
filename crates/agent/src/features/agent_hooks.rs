@@ -1205,23 +1205,23 @@ mod tests {
 
     #[test]
     fn odd_background_entries_are_read_one_by_one() {
-        let (background, unless) = (Some(MarkChange::BackgroundUnlessAsking), Some(MarkChange::ReadyUnlessAsking));
-        // Entries that are not objects never hide an active one, nor count as one.
+        let (background, asking) = (Some(MarkChange::BackgroundUnlessAsking), Some(MarkChange::Set(AgentState::Asking)));
+        // An entry that is not an object is not known: in doubt, a question, active entries or not.
         let mixed = json!(["shell", 3, null, [], {"type": "subagent", "status": "running"}]);
-        assert_eq!(turn_end(mixed), background);
-        assert_eq!(turn_end(json!([null, 3, {"running": true}])), unless);
+        assert_eq!(turn_end(mixed), asking);
+        assert_eq!(turn_end(json!([null, 3, {"running": true}])), asking);
         // A `type` that is not the string "shell" is another kind of work.
         assert_eq!(turn_end(json!([{"type": 5, "status": "running"}])), background);
         assert_eq!(turn_end(json!([{"type": null, "status": "pending"}])), background);
-        // Statuses: case and surrounding blanks do not matter, anything else does.
+        // Statuses: case and surrounding blanks do not matter, anything else is not known.
         for status in ["PENDING", "\tPending\n", "Running "] {
             assert_eq!(turn_end(json!([{"type": "monitor", "status": status}])), background, "{status}");
         }
         for status in ["run", "running!", "not running", "runningg", "pending_approval", "in progress"] {
-            assert_eq!(turn_end(json!([{"type": "monitor", "status": status}])), unless, "{status}");
+            assert_eq!(turn_end(json!([{"type": "monitor", "status": status}])), asking, "{status}");
         }
         // The status of the entry itself, never one nested deeper.
-        assert_eq!(turn_end(json!([{"type": "subagent", "status": {"status": "running"}}])), unless);
+        assert_eq!(turn_end(json!([{"type": "subagent", "status": {"status": "running"}}])), asking);
         // Extra fields change nothing.
         assert_eq!(turn_end(json!([{"type": "subagent", "status": "running", "id": 7, "extra": [1, 2]}])), background);
     }

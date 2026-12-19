@@ -417,7 +417,7 @@ fn background_work_ends_in_a_wait_for_a_message() {
     write("ask", r#"{"session_id":"ask","notification_type":"permission_prompt"}"#);
     write("turn", r#"{"session_id":"turn","background_tasks":[]}"#);
     write("behind", r#"{"session_id":"behind","background_tasks":[{"id":"1","type":"monitor","status":"Running"}]}"#);
-    write("later", r#"{"session_id":"later","background_tasks":[{"id":"1","type":"workflow","status":"pending"},"odd",null]}"#);
+    write("later", r#"{"session_id":"later","background_tasks":[{"id":"1","type":"workflow","status":"pending"},{"id":"2","type":"shell"}]}"#);
     write("idler", r#"{"session_id":"idler","background_tasks":[{"id":"1","type":"teammate","status":"idle"},{"id":"2","type":"subagent","status":"completed"}]}"#);
     write("shell", r#"{"session_id":"shell","background_tasks":[{"id":"0","type":"shell","status":"running"}]}"#);
     write("plain", r#"{"session_id":"plain"}"#);
