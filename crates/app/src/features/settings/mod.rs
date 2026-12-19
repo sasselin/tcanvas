@@ -112,11 +112,21 @@ pub struct Settings {
     pub close_drawer_in_full_screen: bool,
     pub min_tile: MinTile,
     pub language: Language,
+    /// The activity view moves (sparks, glows, a layout that settles); off, it is drawn still.
+    pub animate_activity: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { placement: Placement::Split, keep: KEEP_DEFAULT, larger_text_in_full_screen: false, close_drawer_in_full_screen: true, min_tile: MinTile::Small, language: Language::System }
+        Settings {
+            placement: Placement::Split,
+            keep: KEEP_DEFAULT,
+            larger_text_in_full_screen: false,
+            close_drawer_in_full_screen: true,
+            min_tile: MinTile::Small,
+            language: Language::System,
+            animate_activity: true,
+        }
     }
 }
 
@@ -143,6 +153,7 @@ impl Settings {
             close_drawer_in_full_screen: field(value, "close_drawer_in_full_screen", d.close_drawer_in_full_screen),
             min_tile: field(value, "min_tile", d.min_tile),
             language: field(value, "language", d.language),
+            animate_activity: field(value, "animate_activity", d.animate_activity),
         }
     }
 
@@ -300,7 +311,7 @@ impl SettingsWindow {
     }
 }
 
-/// The "General" section: the language of the interface.
+/// The "General" section: the language of the interface, the activity view's motion.
 fn general_section(ui: &mut Ui, s: &mut Settings, forced: Option<Lang>, system: Lang) {
     ui.label(widgets::strong(t().settings_language, 14.0));
     // What `TCANVAS_LANG` forces shows as chosen, and cannot be changed.
@@ -319,6 +330,9 @@ fn general_section(ui: &mut Ui, s: &mut Settings, forced: Option<Lang>, system: 
     if forced.is_some() {
         ui.add(Label::new(RichText::new(t().settings_language_forced).small().color(theme::TEXT_DIM)).wrap());
     }
+    ui.add_space(10.0);
+    ui.checkbox(&mut s.animate_activity, t().settings_animate_activity);
+    help_line(ui, t().settings_animate_activity_help);
 }
 
 /// The "Layout" section.
@@ -393,6 +407,9 @@ mod tests {
         assert_eq!(s.min_tile.cells(), (40, 10));
         assert_eq!(s.keep_percent(), 60);
         assert_eq!(s.language, Language::System, "the system's, as before the setting");
+        assert!(s.animate_activity, "the activity view moves by default");
+        let still: Settings = serde_json::from_str(r#"{"animate_activity": false}"#).unwrap();
+        assert!(!still.animate_activity && !still.is_default());
         assert!(s.is_default());
     }
 
@@ -452,7 +469,15 @@ mod tests {
 
     #[test]
     fn settings_survive_a_round_trip() {
-        let s = Settings { placement: Placement::Ask, keep: 0.7, larger_text_in_full_screen: true, close_drawer_in_full_screen: false, min_tile: MinTile::Small, language: Language::Fr };
+        let s = Settings {
+            placement: Placement::Ask,
+            keep: 0.7,
+            larger_text_in_full_screen: true,
+            close_drawer_in_full_screen: false,
+            min_tile: MinTile::Small,
+            language: Language::Fr,
+            animate_activity: false,
+        };
         assert_eq!(serde_json::from_str::<Settings>(&serde_json::to_string(&s).unwrap()).unwrap(), s);
     }
 

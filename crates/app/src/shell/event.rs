@@ -327,6 +327,8 @@ pub enum Event {
     Agent(AgentEvent),
     /// Collapses or expands the rail on the left.
     ToggleRail,
+    /// Opens the activity view in the room of the tiles, or closes it (`activity`).
+    ToggleActivity,
     /// Shows or hides the list of the "Your turn" queue, in the rail (expanded if it was not).
     ToggleQueue,
     /// Opens the drawer on its "Changes" tab, or closes it if that tab is the open one.

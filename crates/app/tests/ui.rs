@@ -11132,3 +11132,113 @@ fn the_text_size_shows_however_long_the_tab_names_are() {
     let full = widget_rect(&h, "Plein écran another-very-long-terminal-name-for-tab-2");
     assert!(chip.max.x <= full.min.x, "left of the buttons");
 }
+
+// --- The activity view ---
+
+/// A terminal of the open project ("terminals") that runs Claude Code, at work, and what it does.
+fn agent_at_work(h: &mut Harness<'_, App>) -> String {
+    use tcanvas::features::activity::graph::{ActivityInput, Target};
+    let id = card_with_prompt(h, "Add the taxes to the PDF total");
+    h.state_mut().activity.feed(ActivityInput::Tool { card: id.clone(), subagent: None, tool: "Edit".into(), target: Target::File("src/invoice/pdf.rs".into()) });
+    h.state_mut().activity.feed(ActivityInput::SubagentStarted { card: id.clone(), id: "a7".into(), kind: "Explore".into() });
+    id
+}
+
+#[test]
+fn the_activity_view_opens_with_its_shortcut_and_from_the_rail() {
+    let dir = temp_dir("activity-open");
+    let mut h = harness(&dir);
+    let id = agent_at_work(&mut h);
+    h.state_mut().dispatch(vec![Event::FocusCard(id.clone())]);
+    steps(&mut h, 2);
+    ctrl_shift(&h, Key::A);
+    steps(&mut h, 3);
+    assert!(h.state().world.activity_open);
+    assert_eq!(h.state().world.focused, None, "nothing is typed in a terminal out of sight");
+    assert!(h.state().world.card(&id).unwrap().screen.is_none(), "no terminal drawn");
+    assert!(h.query_by_label("Retour aux tuiles").is_some());
+    h.event(egui::Event::Text("abc".into()));
+    steps(&mut h, 2);
+    // Escape: no agent selected, the view closes and the terminal gets the keyboard back.
+    h.key_press(Key::Escape);
+    steps(&mut h, 3);
+    assert!(!h.state().world.activity_open);
+    assert_eq!(h.state().world.focused.as_deref(), Some(id.as_str()), "the keyboard is back");
+    assert!(h.state().world.card(&id).unwrap().screen.is_some(), "the tiles are back");
+
+    h.get_by_label("Activité").click();
+    steps(&mut h, 3);
+    assert!(h.state().world.activity_open, "from the rail");
+    h.get_by_label("Retour aux tuiles").click();
+    steps(&mut h, 3);
+    assert!(!h.state().world.activity_open);
+    ctrl_shift(&h, Key::A);
+    steps(&mut h, 3);
+    ctrl_shift(&h, Key::A);
+    steps(&mut h, 3);
+    assert!(!h.state().world.activity_open, "the shortcut closes it too");
+}
+
+#[test]
+fn an_agent_of_the_activity_view_is_selected_then_leads_to_its_terminal() {
+    let dir = temp_dir("activity-select");
+    let mut h = harness(&dir);
+    let id = agent_at_work(&mut h);
+    ctrl_shift(&h, Key::A);
+    steps(&mut h, 10);
+    let name = "Agent Claude Code, terminals, au travail : Edit pdf.rs";
+    assert!(h.query_by_label("Sous-agent Explore de Claude Code, terminals").is_some(), "its subagent");
+    assert!(h.query_by_label("Aller à son terminal").is_none(), "nothing selected yet");
+    h.get_by_label(name).click();
+    steps(&mut h, 3);
+    assert_eq!(h.state().activity.selected().and_then(|k| k.card()), Some(id.as_str()));
+    assert!(h.query_by_label("Aller à son terminal").is_some(), "its details");
+    assert!(h.query_by_label_contains("Add the taxes to the PDF total").is_some(), "its prompt");
+    // Escape closes the details first, then the view.
+    h.key_press(Key::Escape);
+    steps(&mut h, 3);
+    assert!(h.state().activity.selected().is_none() && h.state().world.activity_open);
+    h.get_by_label(name).click();
+    steps(&mut h, 3);
+    h.get_by_label("Aller à son terminal").click();
+    steps(&mut h, 5);
+    assert!(!h.state().world.activity_open, "going to a terminal closes the view");
+    assert_eq!(h.state().world.focused.as_deref(), Some(id.as_str()));
+}
+
+#[test]
+fn a_double_click_on_an_agent_of_the_activity_view_goes_to_its_terminal() {
+    let dir = temp_dir("activity-double");
+    let mut h = harness(&dir);
+    let id = agent_at_work(&mut h);
+    // Still: the node stays where it is laid out.
+    let mut settings = h.state().world.settings;
+    settings.animate_activity = false;
+    h.state_mut().dispatch(vec![Event::SetSettings(settings), Event::ToggleActivity]);
+    steps(&mut h, 5);
+    let p = h.get_by_label_contains("Agent Claude Code").rect().center();
+    for _ in 0..2 {
+        h.drag_at(p);
+        h.step();
+        h.drop_at(p);
+        h.step();
+    }
+    steps(&mut h, 3);
+    assert!(!h.state().world.activity_open);
+    assert_eq!(h.state().world.focused.as_deref(), Some(id.as_str()));
+}
+
+#[test]
+fn the_activity_view_in_english() {
+    let dir = temp_dir("activity-en");
+    let mut h = harness_in(&dir, Lang::En);
+    agent_at_work(&mut h);
+    ctrl_shift(&h, Key::A);
+    steps(&mut h, 5);
+    assert!(h.query_by_label("Claude Code agent, terminals, running: Edit pdf.rs").is_some());
+    assert!(h.query_by_label("Explore subagent of Claude Code, terminals").is_some());
+    assert!(h.query_by_label("Back to tiles").is_some());
+    h.get_by_label("Claude Code agent, terminals, running: Edit pdf.rs").click();
+    steps(&mut h, 3);
+    assert!(h.query_by_label("Go to its terminal").is_some() && h.query_by_label("Open project").is_some());
+}

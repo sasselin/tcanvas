@@ -1,0 +1,270 @@
+//! The figures of the activity view: its status bar, the column on its right and the selected
+//! agent. Pure. Agents, subagents, waits and tool calls come from the graph and the `World`; tokens
+//! and cost come from the token counts of each session (`UsageBook`), filled once they are counted:
+//! until then they are `None`, and the view shows no row for them.
+
+use std::collections::BTreeMap;
+
+use super::graph::{AgentKind, AgentSeen, Graph, HubSeen};
+use crate::shell::world::{CardId, ProjectId};
+
+/// Tokens of a session, a task or a subagent, and their API-equivalent cost (`None`: no price
+/// known for its model).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Usage {
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+    pub cost: Option<f64>,
+}
+
+impl Usage {
+    pub fn tokens(&self) -> u64 {
+        self.input + self.output + self.cache_read + self.cache_write
+    }
+
+    /// Both together; a cost only if both have one (or the other has no tokens).
+    pub fn plus(self, other: Usage) -> Usage {
+        let cost = match (self.cost, other.cost) {
+            (Some(a), Some(b)) => Some(a + b),
+            (Some(a), None) if other.tokens() == 0 => Some(a),
+            (None, Some(b)) if self.tokens() == 0 => Some(b),
+            _ => None,
+        };
+        Usage { input: self.input + other.input, output: self.output + other.output, cache_read: self.cache_read + other.cache_read, cache_write: self.cache_write + other.cache_write, cost }
+    }
+}
+
+/// What the token counts say of one card's agent.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AgentUsage {
+    pub model: Option<String>,
+    /// Since local midnight, its subagents included.
+    pub today: Usage,
+    /// Since its current prompt, without its subagents.
+    pub task: Usage,
+    /// This task's subagents, by id.
+    pub subagents: BTreeMap<String, Usage>,
+    /// Tokens of each model request over the last minute, with its time (the graph's clock).
+    pub requests: Vec<(f64, u64)>,
+}
+
+/// The token counts of every card's agent: empty until they are counted.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UsageBook {
+    pub agents: BTreeMap<CardId, AgentUsage>,
+}
+
+impl UsageBook {
+    pub fn is_empty(&self) -> bool {
+        self.agents.is_empty()
+    }
+
+    /// Tokens of the model requests over the last minute; `None` without counts.
+    pub fn tokens_per_minute(&self, now: f64) -> Option<u64> {
+        (!self.is_empty()).then(|| self.agents.values().flat_map(|a| &a.requests).filter(|(t, _)| now - t < super::graph::MINUTE && now >= *t).map(|(_, n)| n).sum())
+    }
+}
+
+/// The status bar's figures.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Figures {
+    /// Agents at work (in the background included).
+    pub running: usize,
+    pub subagents: usize,
+    pub waiting: usize,
+    pub tool_calls_per_minute: usize,
+    pub tokens_per_minute: Option<u64>,
+}
+
+pub fn figures(agents: &[AgentSeen], graph: &Graph, book: &UsageBook, now: f64) -> Figures {
+    Figures {
+        running: agents.iter().filter(|a| a.state.running()).count(),
+        subagents: graph.running_subagents(),
+        waiting: agents.iter().filter(|a| a.state.waiting()).count(),
+        tool_calls_per_minute: graph.tool_calls_per_minute(now),
+        tokens_per_minute: book.tokens_per_minute(now),
+    }
+}
+
+/// Today, over every agent.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Today {
+    pub usage: Usage,
+    /// By agent kind, largest first.
+    pub by_kind: Vec<(AgentKind, Usage)>,
+    pub tokens_per_minute: u64,
+}
+
+/// Today's tokens and cost, `None` until they are counted.
+pub fn today(agents: &[AgentSeen], book: &UsageBook, now: f64) -> Option<Today> {
+    if book.is_empty() {
+        return None;
+    }
+    let mut by_kind: BTreeMap<AgentKind, Usage> = BTreeMap::new();
+    let mut usage = Usage::default();
+    for (card, u) in &book.agents {
+        usage = usage.plus(u.today);
+        // A closed terminal's agent still counts today, of a kind no longer known.
+        let kind = agents.iter().find(|a| &a.card == card).map_or(AgentKind::Other, |a| a.kind);
+        let entry = by_kind.entry(kind).or_default();
+        *entry = entry.plus(u.today);
+    }
+    let mut by_kind: Vec<_> = by_kind.into_iter().filter(|(_, u)| u.tokens() > 0).collect();
+    by_kind.sort_by(|a, b| b.1.tokens().cmp(&a.1.tokens()).then(a.0.cmp(&b.0)));
+    Some(Today { usage, by_kind, tokens_per_minute: book.tokens_per_minute(now).unwrap_or(0) })
+}
+
+/// A project's row in the column.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProjectFigures {
+    pub project: ProjectId,
+    pub name: String,
+    pub agents: usize,
+    pub running: usize,
+    pub waiting: usize,
+    pub tool_calls_per_minute: usize,
+    /// Today, once counted.
+    pub usage: Option<Usage>,
+}
+
+/// Every project with an agent, or counted today: the busiest first (most tokens today once they
+/// are counted, else most tool calls in the last minute), then by name.
+pub fn by_project(hubs: &[HubSeen], agents: &[AgentSeen], per_card_calls: impl Fn(&str) -> usize, book: &UsageBook, card_project: impl Fn(&str) -> Option<ProjectId>) -> Vec<ProjectFigures> {
+    let mut rows: Vec<ProjectFigures> = hubs
+        .iter()
+        .map(|h| {
+            let mine: Vec<&AgentSeen> = agents.iter().filter(|a| a.project == h.project).collect();
+            let usage =
+                (!book.is_empty()).then(|| book.agents.iter().filter(|(card, _)| card_project(card).as_deref() == Some(h.project.as_str())).fold(Usage::default(), |sum, (_, u)| sum.plus(u.today)));
+            ProjectFigures {
+                project: h.project.clone(),
+                name: h.name.clone(),
+                agents: mine.len(),
+                running: mine.iter().filter(|a| a.state.running()).count(),
+                waiting: mine.iter().filter(|a| a.state.waiting()).count(),
+                tool_calls_per_minute: mine.iter().map(|a| per_card_calls(&a.card)).sum(),
+                usage,
+            }
+        })
+        .filter(|r| r.agents > 0 || r.usage.is_some_and(|u| u.tokens() > 0))
+        .collect();
+    rows.sort_by(|a, b| {
+        let tokens = |r: &ProjectFigures| r.usage.map_or(0, |u| u.tokens());
+        tokens(b).cmp(&tokens(a)).then(b.tool_calls_per_minute.cmp(&a.tool_calls_per_minute)).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    rows
+}
+
+/// This task of an agent: its tokens with its subagents', and theirs alone.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TaskUsage {
+    pub total: Usage,
+    pub subagents: Usage,
+}
+
+/// The task of a card's agent, `None` until it is counted.
+pub fn task(book: &UsageBook, card: &str) -> Option<TaskUsage> {
+    let a = book.agents.get(card)?;
+    let subagents = a.subagents.values().fold(Usage::default(), |sum, u| sum.plus(*u));
+    Some(TaskUsage { total: a.task.plus(subagents), subagents })
+}
+
+/// Cost per hour at the pace of the last minute: `None` without a price.
+pub fn cost_per_hour(today: &Today) -> Option<f64> {
+    let cost = today.usage.cost?;
+    let tokens = today.usage.tokens();
+    (tokens > 0).then(|| cost / tokens as f64 * today.tokens_per_minute as f64 * 60.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::features::activity::graph::{ActivityInput, AgentState, Target};
+
+    fn usage(input: u64, output: u64, cost: Option<f64>) -> Usage {
+        Usage { input, output, cache_read: 0, cache_write: 0, cost }
+    }
+
+    fn agent(card: &str, project: &str, kind: AgentKind, state: AgentState) -> AgentSeen {
+        AgentSeen { card: card.into(), project: project.into(), kind, state, prompt: None }
+    }
+
+    fn agents() -> Vec<AgentSeen> {
+        vec![
+            agent("c1", "api", AgentKind::ClaudeCode, AgentState::Running),
+            agent("c2", "api", AgentKind::Codex, AgentState::Background),
+            agent("c3", "web", AgentKind::ClaudeCode, AgentState::Waiting { question: true }),
+            agent("c4", "web", AgentKind::ClaudeCode, AgentState::Idle),
+        ]
+    }
+
+    fn hubs() -> Vec<HubSeen> {
+        ["api", "web", "notes"].map(|p| HubSeen { project: p.into(), name: p.into() }).into()
+    }
+
+    #[test]
+    fn the_status_bar_counts_agents_subagents_waits_and_tool_calls() {
+        let mut g = Graph::default();
+        g.apply(ActivityInput::SubagentStarted { card: "c1".into(), id: "a".into(), kind: "Explore".into() }, 0.0);
+        g.apply(ActivityInput::SubagentStarted { card: "c1".into(), id: "b".into(), kind: "Explore".into() }, 0.0);
+        g.apply(ActivityInput::SubagentStopped { card: "c1".into(), id: "b".into() }, 1.0);
+        for t in [0.0, 20.0, 70.0] {
+            g.apply(ActivityInput::Tool { card: "c1".into(), subagent: None, tool: "Bash".into(), target: Target::Command("ls".into()) }, t);
+        }
+        let f = figures(&agents(), &g, &UsageBook::default(), 70.0);
+        assert_eq!(f, Figures { running: 2, subagents: 1, waiting: 1, tool_calls_per_minute: 2, tokens_per_minute: None });
+    }
+
+    #[test]
+    fn tokens_and_cost_stay_unknown_until_counted() {
+        let book = UsageBook::default();
+        assert_eq!(today(&agents(), &book, 0.0), None);
+        assert_eq!(task(&book, "c1"), None);
+        assert!(by_project(&hubs(), &agents(), |_| 0, &book, |_| None).iter().all(|r| r.usage.is_none()));
+    }
+
+    #[test]
+    fn today_adds_every_agent_by_kind() {
+        let mut book = UsageBook::default();
+        book.agents.insert("c1".into(), AgentUsage { today: usage(100, 50, Some(1.5)), requests: vec![(50.0, 300), (0.0, 1000)], ..Default::default() });
+        book.agents.insert("c2".into(), AgentUsage { today: usage(10, 10, Some(0.5)), requests: vec![(55.0, 100)], ..Default::default() });
+        book.agents.insert("gone".into(), AgentUsage { today: usage(5, 5, Some(0.1)), ..Default::default() });
+        let t = today(&agents(), &book, 60.0).expect("counted");
+        assert_eq!(t.usage.tokens(), 180);
+        assert!((t.usage.cost.unwrap() - 2.1).abs() < 1e-9);
+        assert_eq!(
+            t.by_kind.iter().map(|(k, u)| (*k, u.tokens())).collect::<Vec<_>>(),
+            vec![(AgentKind::ClaudeCode, 150), (AgentKind::Codex, 20), (AgentKind::Other, 10)],
+            "a closed terminal still counts today"
+        );
+        assert_eq!(t.tokens_per_minute, 400, "the last minute only");
+        let per_hour = cost_per_hour(&t).unwrap();
+        assert!((per_hour - 2.1 / 180.0 * 400.0 * 60.0).abs() < 1e-6);
+        let rows = by_project(&hubs(), &agents(), |_| 0, &book, |c| Some(if c == "gone" { "web".into() } else { "api".into() }));
+        assert_eq!(rows.iter().map(|r| (r.name.as_str(), r.usage.map(|u| u.tokens()))).collect::<Vec<_>>(), vec![("api", Some(170)), ("web", Some(10))], "largest first");
+    }
+
+    #[test]
+    fn a_task_counts_its_subagents() {
+        let mut book = UsageBook::default();
+        let subagents = BTreeMap::from([("a".to_string(), usage(30, 10, Some(0.04))), ("b".to_string(), usage(20, 5, Some(0.03)))]);
+        book.agents.insert("c1".into(), AgentUsage { task: usage(70, 30, Some(0.14)), subagents, ..Default::default() });
+        let t = task(&book, "c1").unwrap();
+        assert_eq!((t.total.tokens(), t.subagents.tokens()), (165, 65));
+        assert!((t.total.cost.unwrap() - 0.21).abs() < 1e-9 && (t.subagents.cost.unwrap() - 0.07).abs() < 1e-9);
+        // A model without a price: the sum has none.
+        assert_eq!(usage(1, 1, Some(1.0)).plus(usage(1, 0, None)).cost, None);
+        assert_eq!(usage(1, 1, Some(1.0)).plus(Usage::default()).cost, Some(1.0));
+    }
+
+    #[test]
+    fn projects_list_the_busiest_first() {
+        let calls = |c: &str| if c == "c3" { 9 } else { 1 };
+        let rows = by_project(&hubs(), &agents(), calls, &UsageBook::default(), |_| None);
+        assert_eq!(rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), vec!["web", "api"], "notes has no agent");
+        assert_eq!((rows[0].agents, rows[0].running, rows[0].waiting, rows[0].tool_calls_per_minute), (2, 0, 1, 10));
+        assert_eq!((rows[1].running, rows[1].waiting), (2, 0));
+    }
+}

@@ -233,7 +233,7 @@ coding agent hooks), `tcanvas-agent hooks [bash|zsh]` (print the hooks without i
 | **Unified** · **Side by side** in the Changes panel | Show removed and added lines in one column · the old text on the left, the new one on the right (kept after a restart). Both sides scroll together |
 | **Wrap** in the Changes panel | Continue long diff lines on the next row instead of scrolling sideways |
 | Magnifier at the bottom | The text filter (`Ctrl+Shift+F`) |
-| Gear at the right end of the status bar | **Settings**: in General, the language of the interface (the system's, English or French, applied at once); in Layout, where a new terminal goes (split, grid, choose each time), the share the split one keeps, larger text in full screen (off by default), closing the bottom panel in full screen (on by default), the smallest tile (also **Layout settings…** in the Layout menu, which opens on Layout) |
+| Gear at the right end of the status bar | **Settings**: in General, the language of the interface (the system's, English or French, applied at once) and **Animate the activity view** (on by default; off, the graph stays still and is drawn again on each event); in Layout, where a new terminal goes (split, grid, choose each time), the share the split one keeps, larger text in full screen (off by default), closing the bottom panel in full screen (on by default), the smallest tile (also **Layout settings…** in the Layout menu, which opens on Layout) |
 | *n* **waiting**, *n* **idle**... at the bottom · Ctrl+click | Dim the terminals in other statuses · add it to the filter |
 | A project in the rail | **Open that project alone**, its tiles as they were; the other projects are hidden. Amber disc: something waits for you there, green disc: something runs, bell: a long command finished and you have not looked at it yet, pencil: files are being written there |
 | Drag a project in the rail · right-click | Move it (and its `Ctrl+Shift+1`…`9`) · the project's menu, and **sort** them all by name |
@@ -241,6 +241,8 @@ coding agent hooks), `tcanvas-agent hooks [bash|zsh]` (print the hooks without i
 | **All** · **Agents** · **Modified** in the rail | List every project · those where a coding agent works or waits · those whose linked folder has changes |
 | Rail button (top of the rail) | Collapse or expand the rail (kept after a restart). Collapsed: the count of "Your turn" (click: go to the next row) and one square per project where something waits, plus the open one; **+N** expands it. A window under 1000 points wide shows it collapsed, and it can still be expanded there |
 | **Go to** at the top of the rail | The "Go to" palette (`Ctrl+Shift+P`) |
+| **Activity** at the bottom of the rail | The **activity view** (`Ctrl+Shift+A`), in the room of the tiles: every coding agent of every project, live. Each project is a hub, its agents hang on it (circle Claude Code, hexagon Codex, diamond Gemini CLI, square the others; green at work, amber waiting for you, a `?` when it asks something, hollow when idle), their subagents on them, and the files they touch glow, then fade. The terminals keep running behind it; **Back to tiles** at the top, or `Esc`, closes it |
+| Activity view: hover a node · click an agent · **double-click** it | Dim everything but what it is linked to · its details on the right (its prompt, what it does, its subagents), with **Go to its terminal** and **Open project** · go to its terminal. `Esc` closes the details, then the view |
 | Version at the bottom of the rail | What's new, and every earlier version |
 | A row of **Your turn**, at the top of the rail | Go to that terminal, or show that task |
 | **review** on a task of "Your turn" · right-click the row | Review its branch · menu: its terminal, a reply to its agent, its review |
@@ -263,6 +265,7 @@ Global shortcuts (they work even when a terminal has the keyboard):
 | `Ctrl+Shift+J` | Go to the next item of the "Your turn" list, even hidden (from a reply: the row after it, the text is kept) |
 | `Ctrl+Shift+K` | Every shortcut and mouse gesture (also the keyboard button at the bottom of the rail, or the "Go to" palette) |
 | `Ctrl+Shift+Z` | Full screen for the focused terminal, or back to the layout |
+| `Ctrl+Shift+A` | Open or close the activity view: every coding agent of every project, live |
 | `Ctrl+Shift+arrows` · `Ctrl+Shift+Alt+arrows` | Go to the terminal in the tile on that side · swap the focused terminal with it |
 
 Ctrl+C, Ctrl+K, Ctrl+P, Ctrl+plus/minus, Esc, Tab… go to the terminal. Ctrl+V and `Ctrl+Shift+V` paste (an image pastes the path of a saved PNG).

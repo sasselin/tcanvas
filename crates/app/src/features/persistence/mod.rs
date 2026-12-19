@@ -393,7 +393,15 @@ mod tests {
         w.changes_list_width = Some(260.0);
         w.changes_wrap = true;
         w.diff_side_by_side = true;
-        w.settings = Settings { placement: Placement::Ask, keep: 0.7, larger_text_in_full_screen: true, close_drawer_in_full_screen: false, min_tile: MinTile::Large, language: Language::En };
+        w.settings = Settings {
+            placement: Placement::Ask,
+            keep: 0.7,
+            larger_text_in_full_screen: true,
+            close_drawer_in_full_screen: false,
+            min_tile: MinTile::Large,
+            language: Language::En,
+            animate_activity: false,
+        };
         w
     }
 
@@ -618,7 +626,15 @@ mod tests {
         assert_eq!(p.last_error, None);
         assert_eq!(
             w.settings,
-            Settings { placement: Placement::Split, keep: 0.65, larger_text_in_full_screen: true, close_drawer_in_full_screen: false, min_tile: MinTile::Medium, language: Language::System }
+            Settings {
+                placement: Placement::Split,
+                keep: 0.65,
+                larger_text_in_full_screen: true,
+                close_drawer_in_full_screen: false,
+                min_tile: MinTile::Medium,
+                language: Language::System,
+                animate_activity: true
+            }
         );
         fs::remove_dir_all(dir).unwrap();
     }

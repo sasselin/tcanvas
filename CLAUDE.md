@@ -86,7 +86,9 @@ Cargo workspace (`Cargo.toml`, edition 2024, resolver 3):
   persistence, agent_link, updates, shortcuts, `settings` (the Settings window, `World::settings`),
   `spaces` (one open project; `rail.rs`: the rail that lists them all), `worktrees` (branch
   menu, create dialog, cleanup window, recipe trust), `tasks` (list, editor, task start), `queue`
-  ("Your turn", drawn in the rail; `reply.rs`: answering a coding agent from its row), `drawer` (the panel under the tiles, with the tabs Changes and
+  ("Your turn", drawn in the rail; `reply.rs`: answering a coding agent from its row), `activity` (every coding agent of
+  every project as a live graph, in the room of the tiles: `graph.rs` its nodes from the `World` and `ActivityInput`,
+  `layout.rs` the force layout, `stats.rs` the figures, `view.rs` the painting), `drawer` (the panel under the tiles, with the tabs Changes and
   Tasks; `status_bar.rs`: the bar under it), ...). Review and merge live in `changes` (`review.rs`, `merge.rs`), next
   to what they share with the working changes: `diff.rs` (git's text to files and numbered lines, pure),
   `rows.rs` (those lines on screen), `list.rs` (files and commits); command
@@ -121,6 +123,8 @@ Cargo workspace (`Cargo.toml`, edition 2024, resolver 3):
     notifications), `review_unsupported` and
     `reviewed_worktrees` (by changes, read by the branch menu), `settings` (by settings, read by
     `World`'s tile placement), `room` and `cell` (measured each frame by the shell and terminal_card).
+  - `ToggleActivity` (rail, Ctrl+Shift+A, the view's header -> activity, the only slice that sets
+    `World::activity_open`); going to a terminal, a project or a panel of the tiles closes the view.
   - `GoToCard` (queue, jump, rail, notifications, tasks, worktrees, a new terminal: opens its project,
     shows its tab, gives it the keyboard), `ShowCard` (the same without the keyboard: a reply, a
     filter).
@@ -327,7 +331,14 @@ pull request with what was done about each (fixed, or why not).
   not send ^C) and **Ctrl+Shift+V** / **right-click** to paste (`terminal_card/input.rs`
   `clip_action`, `terminal_card/clipboard.rs` via `arboard`).
 - **Alt+right-click** goes to tmux (its menu); Alt+click and Shift+click go to the terminal.
-- One project is always open; no view shows several. Wires link **groups**, not terminals, from
+- One project is always open; no view shows several. **Deliberate exception**: the activity view
+  (`activity`) is an overview of every project, not a workspace: it shows no terminal and types nowhere
+  (opening it borrows the keyboard, closing it gives it back; going to a terminal, a project or a panel
+  closes it). It takes the room of the tiles and the drawer, its figures replace the status bar's (the
+  problems and the gear stay); the terminals keep running behind it, none drawn nor resized. Its
+  colors keep their meaning (amber only for a wait from `Card::status`/`wait_seen`/`in_background`,
+  never decided by the view), an agent's kind is a shape, and it animates (`request_repaint`) only
+  while open, visible, and "Animate the activity view" is on. Wires link **groups**, not terminals, from
   inside the open one: in the header, the **+** after its linked projects adds a link, right-click
   on one removes it (two are shown, the others are in the menu of "+N"). A terminal always belongs to a group (`World::recover_cards`).
 - **Tiles, not a canvas**: the open project's terminals share all the room between the header, the
@@ -447,7 +458,7 @@ pull request with what was done about each (fixed, or why not).
   the room that is left: nothing to frame, nothing remembered about a view.
 - Global shortcuts are Ctrl+Shift+<key> (`GLOBAL` and `shortcut_of` in
   `features/shortcuts/keymap.rs`, which also feeds the shortcuts window: P, N, F, W, K, T (Tasks),
-  Q (shows or hides "Your turn"), J (its next row), Z (full screen), 1-9, arrows (the neighboring
+  Q (shows or hides "Your turn"), J (its next row), Z (full screen), A (the activity view), 1-9, arrows (the neighboring
   tile; with Alt, swap with it)); digits use the physical key so they work on AZERTY
   layouts. Z and the arrows stay with a text field that has the keyboard (redo, select words).
 - **Full screen** (`Tiles::full_screen`, per project, saved): one terminal over the whole room, the

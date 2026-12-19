@@ -37,10 +37,12 @@ pub enum Icon {
     MainOnTop,
     /// Corners pointing in: back from full screen.
     Restore,
+    /// Three nodes linked: the activity view.
+    Activity,
 }
 
 impl Icon {
-    pub const ALL: [Icon; 29] = [
+    pub const ALL: [Icon; 30] = [
         Icon::Plus,
         Icon::Search,
         Icon::Changes,
@@ -70,6 +72,7 @@ impl Icon {
         Icon::Grid,
         Icon::MainOnTop,
         Icon::Restore,
+        Icon::Activity,
     ];
 }
 
@@ -249,6 +252,14 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             pen.rect(1.5, 3.0, 13.0, 10.0);
             pen.line(&[(1.5, 9.2), (14.5, 9.2)]);
             pen.line(&[(8.0, 9.2), (8.0, 13.0)]);
+        }
+        Icon::Activity => {
+            pen.line(&[(5.0, 5.0), (11.0, 7.0)]);
+            pen.line(&[(5.0, 5.0), (6.5, 11.5)]);
+            pen.line(&[(11.0, 7.0), (6.5, 11.5)]);
+            pen.circle(4.0, 4.5, 2.0);
+            pen.circle(12.0, 7.0, 1.6);
+            pen.circle(6.5, 12.0, 1.6);
         }
         Icon::Gear => {
             pen.circle(8.0, 8.0, 4.3);
