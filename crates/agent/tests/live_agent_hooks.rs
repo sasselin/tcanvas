@@ -397,6 +397,86 @@ fn an_idle_notification_never_hides_a_pending_choice() {
     assert_eq!(server.mark(session), old);
 }
 
+/// Background work, then a turn end with nothing active behind: a plain wait for a message again,
+/// whatever the payload says of what is left (nothing, idle work, commands, nothing at all), and
+/// each turn end moves the turn mark the app tells waits apart with.
+#[test]
+fn background_work_ends_in_a_wait_for_a_message() {
+    if !has("tmux") || !has("bash") {
+        eprintln!("tmux or bash missing: test skipped");
+        return;
+    }
+    let server = Server { socket: format!("tcanvas-agentbg-{}", std::process::id()) };
+    let session = "tc_bg";
+    server.tmux(&["-f", "/dev/null", "new-session", "-d", "-s", session, "-x", "100", "-y", "20", "bash --norc --noprofile -i"]);
+    let dir = TempDir(std::env::temp_dir().join(format!("tcanvas-agentbg-{}", std::process::id())));
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let write = |name: &str, json: &str| std::fs::write(dir.0.join(name), json).unwrap();
+    write("work", r#"{"session_id":"work"}"#);
+    write("idle", r#"{"session_id":"idle","notification_type":"idle_prompt"}"#);
+    write("ask", r#"{"session_id":"ask","notification_type":"permission_prompt"}"#);
+    write("turn", r#"{"session_id":"turn","background_tasks":[]}"#);
+    write("behind", r#"{"session_id":"behind","background_tasks":[{"id":"1","type":"monitor","status":"Running"}]}"#);
+    write("later", r#"{"session_id":"later","background_tasks":[{"id":"1","type":"workflow","status":"pending"},"odd",null]}"#);
+    write("idler", r#"{"session_id":"idler","background_tasks":[{"id":"1","type":"teammate","status":"idle"},{"id":"2","type":"subagent","status":"completed"}]}"#);
+    write("shell", r#"{"session_id":"shell","background_tasks":[{"id":"0","type":"shell","status":"running"}]}"#);
+    write("plain", r#"{"session_id":"plain"}"#);
+    std::fs::write(dir.0.join("agent.sh"), format!("cd {}\nwhile read event file; do {AGENT} hook $event <$file >/dev/null; done\n", dir.0.display())).unwrap();
+    server.type_line(session, &format!("sh {}", dir.0.join("agent.sh").display()));
+
+    let mut child = Command::new(AGENT).env("TCANVAS_TMUX_SOCKET", &server.socket).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let _stdin = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let (tx, events) = mpsc::channel();
+    thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            let _ = tx.send(protocol::decode(&line).expect("valid JSON line"));
+        }
+    });
+    let agent = Agent { child, events };
+    let token = |s: &Server| s.tmux(&["display", "-p", "-t", session, "#{@tc_agent_turn_mark}"]);
+    let ready = |file: &str| {
+        let before = token(&server);
+        server.type_line(session, &format!("Stop {file}"));
+        agent.wait_status(session, &format!("Stop {file}: a wait for a message"), |i| {
+            i.agent_session_id.as_deref() == Some(file) && i.status == TermStatus::WaitingInput && i.waiting_for == Some(WaitingFor::Message) && !i.background && i.message_to.is_some()
+        });
+        assert_ne!(token(&server), before, "Stop {file}: a new turn mark");
+    };
+    let background = |file: &str| {
+        let before = token(&server);
+        server.type_line(session, &format!("Stop {file}"));
+        agent.wait_status(session, &format!("Stop {file}: in background"), |i| {
+            i.agent_session_id.as_deref() == Some(file) && i.status == TermStatus::Running && i.background && i.waiting_for.is_none() && i.message_to.is_none()
+        });
+        assert_ne!(token(&server), before, "Stop {file}: a new turn mark");
+        assert!(server.mark(session).starts_with("background "), "{}", server.mark(session));
+    };
+    server.type_line(session, "UserPromptSubmit work");
+    agent.wait_status(session, "working", |i| i.agent_session_id.as_deref() == Some("work") && i.status == TermStatus::Running && !i.background);
+    // Background, then the next turn end without a prompt in between: each payload says what is left.
+    for left in ["turn", "idler", "shell", "plain"] {
+        background("behind");
+        ready(left);
+    }
+    // Two turn ends in background in a row: still background, each one counted.
+    background("behind");
+    background("later");
+    // An idle notification while in background, then a question of that work, then the agent
+    // woken by the end of the work.
+    server.type_line(session, "Notification idle");
+    agent.wait_status(session, "idle: still in background", |i| i.agent_session_id.as_deref() == Some("idle") && i.background && i.status == TermStatus::Running);
+    server.type_line(session, "Notification ask");
+    agent.wait_status(session, "a question of the work", |i| i.agent_session_id.as_deref() == Some("ask") && !i.background && i.waiting_for == Some(WaitingFor::Choice));
+    server.type_line(session, "UserPromptSubmit work");
+    agent.wait_status(session, "woken", |i| i.agent_session_id.as_deref() == Some("work") && i.status == TermStatus::Running && !i.background);
+    ready("turn");
+    // Back at the shell with a background mark left over: no agent, no background.
+    background("behind");
+    server.tmux(&["send-keys", "-t", session, "C-c"]);
+    agent.wait_status(session, "the shell, without its agent", |i| i.status != TermStatus::Running && !i.background && i.waiting_for.is_none());
+}
+
 /// An agent in a terminal of its own inside the pane (`script`, then the agent): its status is
 /// known, but the pane's foreground process is not the agent, so no message is ever offered.
 #[test]

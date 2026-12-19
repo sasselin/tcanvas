@@ -1204,6 +1204,41 @@ mod tests {
     }
 
     #[test]
+    fn odd_background_entries_are_read_one_by_one() {
+        let (background, unless) = (Some(MarkChange::BackgroundUnlessAsking), Some(MarkChange::ReadyUnlessAsking));
+        // Entries that are not objects never hide an active one, nor count as one.
+        let mixed = json!(["shell", 3, null, [], {"type": "subagent", "status": "running"}]);
+        assert_eq!(turn_end(mixed), background);
+        assert_eq!(turn_end(json!([null, 3, {"running": true}])), unless);
+        // A `type` that is not the string "shell" is another kind of work.
+        assert_eq!(turn_end(json!([{"type": 5, "status": "running"}])), background);
+        assert_eq!(turn_end(json!([{"type": null, "status": "pending"}])), background);
+        // Statuses: case and surrounding blanks do not matter, anything else does.
+        for status in ["PENDING", "\tPending\n", "Running "] {
+            assert_eq!(turn_end(json!([{"type": "monitor", "status": status}])), background, "{status}");
+        }
+        for status in ["run", "running!", "not running", "runningg", "pending_approval", "in progress"] {
+            assert_eq!(turn_end(json!([{"type": "monitor", "status": status}])), unless, "{status}");
+        }
+        // The status of the entry itself, never one nested deeper.
+        assert_eq!(turn_end(json!([{"type": "subagent", "status": {"status": "running"}}])), unless);
+        // Extra fields change nothing.
+        assert_eq!(turn_end(json!([{"type": "subagent", "status": "running", "id": 7, "extra": [1, 2]}])), background);
+    }
+
+    #[test]
+    fn huge_background_lists_are_read_whole() {
+        let (background, unless) = (Some(MarkChange::BackgroundUnlessAsking), Some(MarkChange::ReadyUnlessAsking));
+        let shells: Vec<Value> = (0..20_000).map(|i| json!({"id": i.to_string(), "type": "shell", "status": "running"})).collect();
+        assert_eq!(turn_end(Value::Array(shells.clone())), Some(MarkChange::Set(AgentState::Ready)), "only commands");
+        let mut last_active = shells.clone();
+        last_active.push(json!({"type": "subagent", "status": "running"}));
+        assert_eq!(turn_end(Value::Array(last_active)), background, "the one active entry is the last");
+        let idle: Vec<Value> = (0..20_000).map(|_| json!({"type": "teammate", "status": "idle"})).collect();
+        assert_eq!(turn_end(Value::Array(idle)), unless);
+    }
+
+    #[test]
     fn a_turn_end_that_does_not_read_is_asking() {
         let asking = Some(MarkChange::Set(AgentState::Asking));
         for tasks in [json!("odd"), json!(null), json!({"type": "subagent", "status": "running"})] {
