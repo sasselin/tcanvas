@@ -363,15 +363,17 @@ pub enum Event {
         requested_by: Option<String>,
     },
     /// What became of a `StartTaskByAgent` (`tasks` -> `dispatch`): `title` is the task's, once
-    /// found.
+    /// found; `why`, a failed start's reason in words (shown in a toast).
     AgentStartAnswered {
         request: String,
         project: ProjectId,
         title: Option<String>,
         outcome: protocol::StartTaskOutcome,
+        why: Option<String>,
     },
-    /// Makes the dispatcher's project (its folder, its terminal running Claude Code), or goes to it
-    /// when there is one (`dispatch`).
+    /// Makes the dispatcher's project (its folder, its terminal running Claude Code; remembered in
+    /// `Settings::dispatcher`, which also turns on `agents_start_tasks`), or goes to it when there
+    /// is one (`dispatch`).
     NewDispatcher,
     /// Opens the group's space and the drawer's "Tasks" tab, on this task (its id).
     ShowTask {

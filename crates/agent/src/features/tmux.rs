@@ -62,6 +62,18 @@ pub fn pane_paths() -> Option<Vec<String>> {
     }
 }
 
+/// The names of the sessions on the canvas socket. Empty when there can be none (no tmux, no
+/// server); `None` when tmux fails while its server may be up.
+pub fn session_names() -> Option<Vec<String>> {
+    let socket = socket_path();
+    match tmux(&["list-sessions", "-F", "#{session_name}"]) {
+        Ok(out) if out.status.success() => Some(String::from_utf8_lossy(&out.stdout).lines().filter(|l| !l.is_empty()).map(String::from).collect()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Some(Vec::new()),
+        Err(_) => (!socket.exists()).then(Vec::new),
+        Ok(out) => no_server(socket.exists(), &String::from_utf8_lossy(&out.stderr)).then(Vec::new),
+    }
+}
+
 /// A failed tmux call means "no server" when its socket is absent, or when tmux says nothing
 /// listens on it (a socket left behind by a server that died).
 pub fn no_server(socket_exists: bool, stderr: &str) -> bool {

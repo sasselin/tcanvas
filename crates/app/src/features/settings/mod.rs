@@ -124,9 +124,13 @@ pub struct Settings {
     pub animate_activity: bool,
     /// The activity view shows only the projects at work (#110): set from its header.
     pub activity_only_active: bool,
-    /// A coding agent (the dispatcher) may start tasks (`AgentEvent::StartTaskRequest`); off, the
-    /// app refuses every such start.
+    /// The dispatcher may start tasks (`AgentEvent::StartTaskRequest`); off (the default, and for
+    /// older files), the app refuses every such start. "New dispatcher" turns it on.
     pub agents_start_tasks: bool,
+    /// The dispatcher's project (`dispatch`): only its terminals may ask for a start. Set by "New
+    /// dispatcher", never by a folder's name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dispatcher: Option<String>,
 }
 
 impl Default for Settings {
@@ -141,7 +145,8 @@ impl Default for Settings {
             prices: PriceTable::default(),
             animate_activity: true,
             activity_only_active: false,
-            agents_start_tasks: true,
+            agents_start_tasks: false,
+            dispatcher: None,
         }
     }
 }
@@ -173,6 +178,7 @@ impl Settings {
             animate_activity: field(value, "animate_activity", d.animate_activity),
             activity_only_active: field(value, "activity_only_active", d.activity_only_active),
             agents_start_tasks: field(value, "agents_start_tasks", d.agents_start_tasks),
+            dispatcher: field::<Option<String>>(value, "dispatcher", None).filter(|id| !id.trim().is_empty()),
         }
     }
 
@@ -577,11 +583,16 @@ mod tests {
     }
 
     #[test]
-    fn agents_may_start_tasks_unless_turned_off() {
+    fn agents_start_no_task_unless_turned_on() {
         let s: Settings = serde_json::from_str(r#"{"placement": "grid"}"#).unwrap();
-        assert!(s.agents_start_tasks);
-        let s: Settings = serde_json::from_str(r#"{"agents_start_tasks": false}"#).unwrap();
-        assert!(!s.agents_start_tasks && !s.is_default());
+        assert!(!s.agents_start_tasks && s.dispatcher.is_none(), "an older file: off");
+        let s: Settings = serde_json::from_str(r#"{"agents_start_tasks": true, "dispatcher": "p7"}"#).unwrap();
+        assert!(s.agents_start_tasks && s.dispatcher.as_deref() == Some("p7") && !s.is_default());
+        let s: Settings = serde_json::from_str(r#"{"agents_start_tasks": "yes", "dispatcher": 3}"#).unwrap();
+        assert!(!s.agents_start_tasks && s.dispatcher.is_none(), "unreadable values take their defaults");
+        let s: Settings = serde_json::from_str(r#"{"dispatcher": " "}"#).unwrap();
+        assert!(s.dispatcher.is_none());
+        assert!(!serde_json::to_string(&Settings::default()).unwrap().contains("dispatcher"));
     }
 
     #[test]
@@ -604,7 +615,8 @@ mod tests {
             prices: Default::default(),
             animate_activity: false,
             activity_only_active: true,
-            agents_start_tasks: false,
+            agents_start_tasks: true,
+            dispatcher: Some("p1".into()),
         };
         assert_eq!(serde_json::from_str::<Settings>(&serde_json::to_string(&s).unwrap()).unwrap(), s);
         assert!(!serde_json::to_string(&s).unwrap().contains("prices"), "the default prices are not saved: the next version's apply");

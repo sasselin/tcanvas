@@ -69,8 +69,19 @@ fn clean_text(text: &str, max: usize) -> String {
     visible.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(max).collect()
 }
 
-/// A folder kept: absolute, bounded, no control character, no `..` nor `.` component.
-fn clean_folder(path: &str) -> Option<String> {
+/// `~` or `~/...` with the home `home` in its place; any other path as it is.
+pub fn expand_home(path: &str, home: &Path) -> String {
+    match path.strip_prefix('~') {
+        Some("") => home.to_string_lossy().into_owned(),
+        Some(rest) if rest.starts_with('/') => format!("{}/{}", home.to_string_lossy().trim_end_matches('/'), rest.trim_start_matches('/')),
+        _ => path.to_string(),
+    }
+}
+
+/// A folder kept: `~` expanded with `home`, absolute, bounded, no control character, no `..` nor
+/// `.` component.
+fn clean_folder(path: &str, home: &Path) -> Option<String> {
+    let path = &expand_home(path.trim(), home);
     let ok = path.starts_with('/')
         && path.len() <= MAX_PATH_BYTES
         && !path.chars().any(is_hidden_char)
@@ -80,8 +91,9 @@ fn clean_folder(path: &str) -> Option<String> {
 }
 
 /// The projects as kept: ids that are short visible text and unique, names on one line (the id
-/// when empty), folders that are clean absolute paths (deduplicated), all bounded.
-pub fn sanitize(projects: Vec<ProjectEntry>) -> Vec<ProjectEntry> {
+/// when empty), folders that are clean absolute paths (`~` read as `home`, deduplicated), all
+/// bounded.
+pub fn sanitize(projects: Vec<ProjectEntry>, home: &Path) -> Vec<ProjectEntry> {
     let mut out: Vec<ProjectEntry> = Vec::new();
     for p in projects {
         if out.len() >= MAX_PROJECTS {
@@ -93,7 +105,7 @@ pub fn sanitize(projects: Vec<ProjectEntry>) -> Vec<ProjectEntry> {
         }
         let name = Some(clean_text(&p.name, MAX_NAME_CHARS)).filter(|n| !n.is_empty()).unwrap_or_else(|| id.clone());
         let mut folders: Vec<String> = Vec::new();
-        for f in p.folders.iter().filter_map(|f| clean_folder(f)) {
+        for f in p.folders.iter().filter_map(|f| clean_folder(f, home)) {
             if folders.len() < MAX_FOLDERS && !folders.contains(&f) {
                 folders.push(f);
             }
@@ -153,7 +165,7 @@ pub fn read_projects(path: &Path) -> Result<ProjectsFile, ProjectsError> {
         Err(e) => return Err(ProjectsError::Unreadable(e.to_string())),
     };
     let mut file: ProjectsFile = serde_json::from_slice(&bytes).map_err(|e| ProjectsError::Unreadable(e.to_string()))?;
-    file.projects = sanitize(file.projects);
+    file.projects = sanitize(file.projects, &home());
     Ok(file)
 }
 
@@ -213,9 +225,19 @@ pub fn project_holding<'a>(projects: &'a [ProjectEntry], path: &Path, canon: &dy
     }
 }
 
+/// How a project may be named.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Naming {
+    /// Its id, its name or a folder: what writes (`add`, `note`, `status`, `dep`, `start`).
+    Exact,
+    /// Also a unique start of its name: what only reads (`list`, `show`, `prime`).
+    Prefix,
+}
+
 /// The project `query` names: its id, its name (any case), a folder of it (or a path inside one),
-/// or a unique start of its name. Unknown or ambiguous: refused, naming the candidates.
-pub fn find_project<'a>(projects: &'a [ProjectEntry], query: &str, cwd: &Path, home: &Path, canon: &dyn Fn(&str) -> PathBuf) -> Result<&'a ProjectEntry, String> {
+/// or (`Naming::Prefix` only) a unique start of its name. Unknown or ambiguous: refused, naming
+/// the candidates.
+pub fn find_project<'a>(projects: &'a [ProjectEntry], query: &str, naming: Naming, cwd: &Path, home: &Path, canon: &dyn Fn(&str) -> PathBuf) -> Result<&'a ProjectEntry, String> {
     let q = query.trim();
     if q.is_empty() {
         return Err("The project cannot be empty.".into());
@@ -239,6 +261,10 @@ pub fn find_project<'a>(projects: &'a [ProjectEntry], query: &str, cwd: &Path, h
         return project_holding(projects, &path, canon)?.ok_or_else(|| format!("No project holds {}; the projects are {}.", path.display(), candidates(&projects.iter().collect::<Vec<_>>())));
     }
     let starting: Vec<&ProjectEntry> = projects.iter().filter(|p| p.name.to_lowercase().starts_with(&lower)).collect();
+    if naming == Naming::Exact {
+        let near = if starting.is_empty() { projects.iter().collect() } else { starting };
+        return Err(format!("No project named exactly {q:?}: a command that writes takes a project's id, its whole name or one of its folders; candidates: {}.", candidates(&near)));
+    }
     match starting.as_slice() {
         [one] => Ok(one),
         [] => Err(format!("No project {q:?}; the projects are {}.", candidates(&projects.iter().collect::<Vec<_>>()))),
@@ -257,9 +283,9 @@ pub fn list_folder(p: &ProjectEntry) -> Result<PathBuf, String> {
 }
 
 /// `--project` resolved for a command run in `cwd`: the project and the folder of its list.
-pub fn resolve_project(query: &str, cwd: &Path) -> Result<(ProjectEntry, PathBuf), String> {
+pub fn resolve_project(query: &str, naming: Naming, cwd: &Path) -> Result<(ProjectEntry, PathBuf), String> {
     let file = read_projects(&projects_path()).map_err(|e| e.message())?;
-    let p = find_project(&file.projects, query, cwd, &home(), &canon)?;
+    let p = find_project(&file.projects, query, naming, cwd, &home(), &canon)?;
     let folder = list_folder(p)?;
     Ok((p.clone(), folder))
 }
@@ -270,8 +296,9 @@ pub const PROJECTS_HELP: &str = "\
 usage: tcanvas-agent projects [--json]
 
 The tcanvas projects, as the app last shared them: each name, its id and its folders (the
-first one that exists holds the project's task list). Use a name, an id or a folder with
-`tcanvas-agent task <command> --project <project>`.
+first one that exists holds the project's task list). Use an id (best), a whole name or a
+folder with `tcanvas-agent task <command> --project <project>`; list, show and prime also take
+a unique start of a name.
 ";
 
 /// The human listing.
@@ -343,16 +370,16 @@ mod tests {
             entry("p2", "", &["/"]),
             entry("p3", &long, &[]),
         ];
-        let kept = sanitize(projects);
+        let kept = sanitize(projects, Path::new("/home/me"));
         assert_eq!(kept.len(), 3, "{kept:?}");
         assert_eq!(kept[0], entry("p1", "Billing app", &["/home/me/billing"]));
         assert_eq!(kept[1], entry("p2", "p2", &["/"]), "an empty name becomes the id");
         assert_eq!(kept[2].name.chars().count(), MAX_NAME_CHARS);
         let many: Vec<ProjectEntry> = (0..MAX_PROJECTS + 5).map(|i| entry(&format!("p{i}"), "n", &[])).collect();
-        assert_eq!(sanitize(many).len(), MAX_PROJECTS);
+        assert_eq!(sanitize(many, Path::new("/h")).len(), MAX_PROJECTS);
         let folders: Vec<String> = (0..MAX_FOLDERS + 5).map(|i| format!("/f{i}")).collect();
         let one = ProjectEntry { id: "p".into(), name: "n".into(), folders };
-        assert_eq!(sanitize(vec![one])[0].folders.len(), MAX_FOLDERS);
+        assert_eq!(sanitize(vec![one], Path::new("/h"))[0].folders.len(), MAX_FOLDERS);
     }
 
     #[test]
@@ -361,7 +388,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         let path = dir.join("share").join(PROJECTS_FILE);
         assert_eq!(read_projects(&path), Err(ProjectsError::Missing));
-        let ps = sanitize(vec![entry("p1", "Billing", &["/home/me/billing"])]);
+        let ps = sanitize(vec![entry("p1", "Billing", &["/home/me/billing"])], Path::new("/home/me"));
         write_projects(&path, &ps, 42).unwrap();
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
@@ -391,7 +418,8 @@ mod tests {
         ];
         let home = Path::new("/home/me");
         let cwd = Path::new("/home/me/billing/src");
-        let find = |q: &str| find_project(&ps, q, cwd, home, &plain).map(|p| p.id.clone());
+        let find = |q: &str| find_project(&ps, q, Naming::Prefix, cwd, home, &plain).map(|p| p.id.clone());
+        let exact = |q: &str| find_project(&ps, q, Naming::Exact, cwd, home, &plain).map(|p| p.id.clone());
         assert_eq!(find("p2"), Ok("p2".into()));
         assert_eq!(find("billing"), Ok("p1".into()), "any case");
         assert_eq!(find("Billb"), Ok("p2".into()), "a unique start");
@@ -408,10 +436,29 @@ mod tests {
         assert!(unknown.contains("No project \"nothing\"") && unknown.contains("Billboard (id p2)"), "{unknown}");
         assert!(find("/opt/x").unwrap_err().contains("No project holds /opt/x"));
         assert!(find(" ").is_err());
-        assert!(find_project(&[], "x", cwd, home, &plain).unwrap_err().contains("no project"));
+        assert!(find_project(&[], "x", Naming::Prefix, cwd, home, &plain).unwrap_err().contains("no project"));
         // Two projects sharing a folder: ambiguous.
         let shared = vec![entry("a", "A", &["/w"]), entry("b", "B", &["/w"])];
-        assert!(find_project(&shared, "/w/x", cwd, home, &plain).unwrap_err().contains("several projects"));
+        assert!(find_project(&shared, "/w/x", Naming::Prefix, cwd, home, &plain).unwrap_err().contains("several projects"));
+        // What writes takes an id, a whole name or a folder, never a start of a name.
+        assert_eq!(exact("p2"), Ok("p2".into()));
+        assert_eq!(exact("billboard"), Ok("p2".into()));
+        assert_eq!(exact("~/board/src"), Ok("p2".into()));
+        let start = exact("Billb").unwrap_err();
+        assert!(start.contains("No project named exactly \"Billb\"") && start.contains("Billboard (id p2)") && !start.contains("Site"), "{start}");
+        let none = exact("zzz").unwrap_err();
+        assert!(none.contains("Site (id p3)"), "every project is a candidate: {none}");
+    }
+
+    #[test]
+    fn folders_under_the_home_written_with_a_tilde_are_kept() {
+        let home = Path::new("/home/me");
+        assert_eq!(expand_home("~", home), "/home/me");
+        assert_eq!(expand_home("~/x", home), "/home/me/x");
+        assert_eq!(expand_home("~//x/", Path::new("/home/me/")), "/home/me/x/");
+        assert_eq!(expand_home("~root/x", home), "~root/x");
+        let kept = sanitize(vec![entry("d", "Dispatcher", &["~/tcanvas-dispatcher", "~", "~/../etc", "~root/x"])], home);
+        assert_eq!(kept[0].folders, vec!["/home/me/tcanvas-dispatcher".to_string(), "/home/me".to_string()]);
     }
 
     #[test]

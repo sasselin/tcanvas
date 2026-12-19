@@ -3,19 +3,25 @@
 //! This slice tells the agent the app's projects and their folders (`AgentCmd::SetProjects`: on
 //! every `Hello` that says `dispatch`, then whenever they change, held a moment so that a burst of
 //! changes goes as one). A start asked by an agent (`AgentEvent::StartTaskRequest`) is refused here
-//! when the setting "Let agents start tasks" is off, the project is unknown or too many were asked
-//! lately; otherwise the `tasks` slice runs it (`Event::StartTaskByAgent`) and says what became of
-//! it (`Event::AgentStartAnswered`), which goes back to the agent, with a toast when it started.
+//! when the setting "Let agents start tasks" is off (`Disabled`, its default), when it does not
+//! come from a terminal of the dispatcher's project (`NotDispatcher`: `requested_by` must be the
+//! tmux session of one of its cards), when the project is unknown, or when `MAX_STARTS` were
+//! accepted (or are under way) in the last hour; otherwise the `tasks` slice runs it
+//! (`Event::StartTaskByAgent`) and says what became of it (`Event::AgentStartAnswered`), which goes
+//! back to the agent, with a toast when it started or failed.
 //!
 //! "New dispatcher" (Settings > General) makes the dispatcher's project once: the agent makes its
-//! folder (`AgentCmd::EnsureDispatcherFolder`), then a project named "Dispatcher" opens on it with
-//! a terminal that installs the dispatcher there and runs Claude Code. When it exists, the button
-//! goes to it.
+//! folder and installs the dispatcher in it (`AgentCmd::EnsureDispatcherFolder`); once it says so,
+//! a project named "Dispatcher" opens on it with a terminal running Claude Code, and the settings
+//! remember it (`Settings::dispatcher`, by id) and turn "Let agents start tasks" on. When it
+//! exists, the button goes to it.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
-use protocol::{AgentCmd, AgentEvent, ProjectEntry, StartRefusal, StartTaskOutcome, WorktreeList};
+use protocol::{AgentCmd, AgentEvent, ProjectEntry, SESSION_PREFIX, StartRefusal, StartTaskOutcome, WorktreeList};
+
+use crate::features::settings::Settings;
 
 use crate::shell::event::Event;
 use crate::shell::i18n::t;
@@ -23,15 +29,11 @@ use crate::shell::world::{Project, ProjectId, World};
 
 /// Where the dispatcher lives in WSL (the agent reads `~/` as its home).
 pub const DISPATCHER_FOLDER: &str = "~/tcanvas-dispatcher";
-/// The folder's name: a project whose folder ends with it is the dispatcher's.
-const FOLDER_NAME: &str = "tcanvas-dispatcher";
-/// Run first in the dispatcher's terminal, in its folder (the agent's own subcommand).
-pub const INSTALL_COMMAND: &str = "tcanvas-agent install-dispatcher .";
-/// What the dispatcher's terminal runs.
+/// What the dispatcher's terminal runs (its folder is ready: the agent installed it there).
 pub const DISPATCHER_COMMAND: &str = "claude";
 /// A change of the projects is sent once nothing changed for this long.
 pub const SETTLE: Duration = Duration::from_millis(500);
-/// At most this many starts asked by agents in `WINDOW`.
+/// At most this many starts asked by agents accepted (or under way) in `WINDOW`.
 pub const MAX_STARTS: usize = 12;
 pub const WINDOW: Duration = Duration::from_secs(3600);
 
@@ -64,9 +66,32 @@ pub fn list_folders(list: &WorktreeList) -> Vec<String> {
     folders
 }
 
-/// The dispatcher's project: the one whose folder is the dispatcher's.
+/// The dispatcher's project: the one "New dispatcher" made (`Settings::dispatcher`), while it
+/// exists.
 pub fn dispatcher_project(world: &World) -> Option<&Project> {
-    world.projects.iter().find(|p| p.cwd.as_deref().is_some_and(|c| c.trim_end_matches('/').rsplit('/').next() == Some(FOLDER_NAME)))
+    world.settings.dispatcher.as_deref().and_then(|id| world.project(id))
+}
+
+/// Whether a start asked from the tmux session `requested_by` comes from a terminal of the
+/// dispatcher's project.
+pub fn from_dispatcher(world: &World, requested_by: Option<&str>) -> bool {
+    let Some(dispatcher) = dispatcher_project(world) else { return false };
+    let card = requested_by.and_then(|s| s.strip_prefix(SESSION_PREFIX)).and_then(|id| world.card(id));
+    card.is_some_and(|c| c.project.as_deref() == Some(dispatcher.id.as_str()))
+}
+
+/// Who asked for a start, as a toast says it: the dispatcher, else the terminal's title and its
+/// project.
+pub fn requester(world: &World, requested_by: Option<&str>) -> Option<String> {
+    if from_dispatcher(world, requested_by) {
+        return None;
+    }
+    let card = requested_by.and_then(|s| s.strip_prefix(SESSION_PREFIX)).and_then(|id| world.card(id))?;
+    let project = card.project.as_deref().and_then(|p| world.project(p)).map(|p| p.name.clone());
+    Some(match project {
+        Some(project) => format!("{} ({project})", card.title()),
+        None => card.title(),
+    })
 }
 
 /// What to send the agent, held until the projects settle: a change replaces the one waiting and
@@ -111,24 +136,31 @@ impl Settle {
     }
 }
 
-/// Starts asked lately, for the limit.
+/// Starts accepted lately, for the limit: a refused one does not count.
 #[derive(Default, Debug)]
 pub struct Limit {
-    asked: VecDeque<Instant>,
+    accepted: VecDeque<Instant>,
 }
 
 impl Limit {
-    /// One more start asked now: `false` when over the limit (not counted then).
-    pub fn take(&mut self, now: Instant) -> bool {
-        while self.asked.front().is_some_and(|at| now.duration_since(*at) >= WINDOW) {
-            self.asked.pop_front();
+    /// Whether one more start may go now, with `under_way` starts not answered yet.
+    pub fn allows(&mut self, now: Instant, under_way: usize) -> bool {
+        while self.accepted.front().is_some_and(|at| now.duration_since(*at) >= WINDOW) {
+            self.accepted.pop_front();
         }
-        if self.asked.len() >= MAX_STARTS {
-            return false;
-        }
-        self.asked.push_back(now);
-        true
+        self.accepted.len() + under_way < MAX_STARTS
     }
+
+    /// A start went through.
+    pub fn accepted(&mut self, now: Instant) {
+        self.accepted.push_back(now);
+    }
+}
+
+/// A start handed to the `tasks` slice, until it is answered.
+#[derive(Debug)]
+struct UnderWay {
+    requested_by: Option<String>,
 }
 
 #[derive(Default)]
@@ -143,6 +175,8 @@ pub struct Dispatch {
     seen: Option<(u64, usize, u64)>,
     lists: u64,
     limit: Limit,
+    /// Starts handed to `tasks`, by request id.
+    under_way: HashMap<String, UnderWay>,
     /// "New dispatcher" waits for its folder.
     making: bool,
 }
@@ -176,7 +210,10 @@ impl Dispatch {
                     out.push(Event::ToAgent(AgentCmd::SetProjects { projects }));
                 }
             }
-            Event::AgentLost => (self.capable, self.making, self.settle) = (false, false, Settle::default()),
+            Event::AgentLost => {
+                (self.capable, self.making, self.settle) = (false, false, Settle::default());
+                self.under_way.clear();
+            }
             Event::Agent(AgentEvent::Worktrees(list)) => {
                 let folders = list_folders(list);
                 if self.worktrees.get(&list.key) != Some(&folders) {
@@ -193,18 +230,35 @@ impl Dispatch {
                 let refuse = |reason| Event::ToAgent(AgentCmd::StartTaskAnswer { id: id.clone(), outcome: StartTaskOutcome::Refused { reason } });
                 if !world.settings.agents_start_tasks {
                     out.push(refuse(StartRefusal::Disabled));
+                } else if !from_dispatcher(world, requested_by.as_deref()) {
+                    out.push(refuse(StartRefusal::NotDispatcher));
                 } else if world.project(project).is_none() {
                     out.push(refuse(StartRefusal::UnknownProject));
-                } else if !self.limit.take(Instant::now()) {
+                } else if self.under_way.contains_key(id) || !self.limit.allows(Instant::now(), self.under_way.len()) {
                     out.push(refuse(StartRefusal::RateLimited));
                 } else {
+                    self.under_way.insert(id.clone(), UnderWay { requested_by: requested_by.clone() });
                     out.push(Event::StartTaskByAgent { request: id.clone(), project: project.clone(), task: task.clone(), requested_by: requested_by.clone() });
                 }
             }
-            Event::AgentStartAnswered { request, project, title, outcome } => {
-                if let (StartTaskOutcome::Started { .. }, Some(group)) = (outcome, world.project(project)) {
-                    let body = (t().dispatch_started)(title.as_deref().unwrap_or_default(), &group.name);
-                    out.push(Event::GroupNotice { project: project.clone(), title: t().dispatch_started_title.into(), body });
+            Event::AgentStartAnswered { request, project, title, outcome, why } => {
+                let asked = self.under_way.remove(request);
+                let title = title.as_deref().unwrap_or_default();
+                let group = world.project(project).map(|g| g.name.clone()).unwrap_or_else(|| project.clone());
+                match outcome {
+                    StartTaskOutcome::Started { .. } => {
+                        self.limit.accepted(Instant::now());
+                        let body = match requester(world, asked.and_then(|a| a.requested_by).as_deref()) {
+                            None => (t().dispatch_started)(title, &group),
+                            Some(by) => (t().dispatch_started_by)(&by, title, &group),
+                        };
+                        out.push(Event::GroupNotice { project: project.clone(), title: t().dispatch_started_title.into(), body });
+                    }
+                    StartTaskOutcome::Refused { reason: StartRefusal::Failed } => {
+                        let why = why.as_deref().unwrap_or_default();
+                        out.push(Event::GroupNotice { project: project.clone(), title: t().dispatch_failed_title.into(), body: (t().dispatch_failed)(title, &group, why) });
+                    }
+                    StartTaskOutcome::Refused { .. } => {}
                 }
                 out.push(Event::ToAgent(AgentCmd::StartTaskAnswer { id: request.clone(), outcome: outcome.clone() }));
             }
@@ -237,9 +291,11 @@ impl Dispatch {
                 }
                 let id = world.new_project(t().dispatch_project_name.into());
                 out.push(Event::SetProjectCwd(id.clone(), Some(path.clone())));
+                // Remembered by id; its terminals may now start tasks.
+                out.push(Event::SetSettings(Settings { dispatcher: Some(id.clone()), agents_start_tasks: true, ..world.settings.clone() }));
                 out.push(Event::EnterSpace(id.clone()));
-                // In its folder: the dispatcher installed first, Claude Code only if that went through.
-                out.push(Event::NewCard { project: Some(id), command: Some(DISPATCHER_COMMAND.into()), setup: Some(INSTALL_COMMAND.into()), cwd: None });
+                // The agent installed the dispatcher in its folder: Claude Code at once.
+                out.push(Event::NewCard { project: Some(id), command: Some(DISPATCHER_COMMAND.into()), setup: None, cwd: None });
             }
             _ => {}
         }
@@ -292,7 +348,11 @@ mod tests {
     }
 
     fn request(id: &str, project: &str) -> Event {
-        Event::Agent(AgentEvent::StartTaskRequest { id: id.into(), project: project.into(), task: "3".into(), requested_by: None })
+        asked_by(id, project, Some("tc_d1"))
+    }
+
+    fn asked_by(id: &str, project: &str, by: Option<&str>) -> Event {
+        Event::Agent(AgentEvent::StartTaskRequest { id: id.into(), project: project.into(), task: "3".into(), requested_by: by.map(String::from) })
     }
 
     fn refusal(out: &[Event]) -> Option<StartRefusal> {
@@ -300,6 +360,28 @@ mod tests {
             Event::ToAgent(AgentCmd::StartTaskAnswer { outcome: StartTaskOutcome::Refused { reason }, .. }) => Some(*reason),
             _ => None,
         })
+    }
+
+    fn card(w: &mut World, id: &str, project: &str, name: &str) {
+        let mut c = crate::shell::world::Card::with_id(id.into(), None);
+        c.project = Some(project.into());
+        c.name = Some(name.into());
+        w.cards.push(c);
+    }
+
+    /// A world with the project `web` and the dispatcher's project `disp`, whose terminal is
+    /// `tc_d1`, starts by agents on; `tc_w1` is a terminal of `web`.
+    fn with_dispatcher() -> World {
+        let mut w = world_with(vec![project("web", Some("~/web")), project("disp", Some("/home/me/tcanvas-dispatcher"))]);
+        w.settings.dispatcher = Some("disp".into());
+        w.settings.agents_start_tasks = true;
+        card(&mut w, "d1", "disp", "claude");
+        card(&mut w, "w1", "web", "vim");
+        w
+    }
+
+    fn answered(request: &str, title: Option<&str>, outcome: StartTaskOutcome, why: Option<&str>) -> Event {
+        Event::AgentStartAnswered { request: request.into(), project: "web".into(), title: title.map(String::from), outcome, why: why.map(String::from) }
     }
 
     #[test]
@@ -350,9 +432,9 @@ mod tests {
     }
 
     #[test]
-    fn requests_are_refused_when_disabled_unknown_or_too_many() {
+    fn only_the_dispatchers_terminals_may_start_tasks_and_only_when_turned_on() {
         let mut d = Dispatch::default();
-        let mut w = world_with(vec![project("web", Some("~/web"))]);
+        let mut w = with_dispatcher();
         capable(&mut d, &mut w);
         w.settings.agents_start_tasks = false;
         let mut out = Vec::new();
@@ -360,16 +442,58 @@ mod tests {
         assert_eq!(refusal(&out), Some(StartRefusal::Disabled));
         assert!(!out.iter().any(|e| matches!(e, Event::StartTaskByAgent { .. })));
         w.settings.agents_start_tasks = true;
+        // Another project's terminal, a session tcanvas does not know, none, or a stale id.
+        for by in [Some("tc_w1"), Some("tc_zz"), Some("d1"), None] {
+            let mut out = Vec::new();
+            d.handle(&asked_by("r2", "web", by), &mut w, &mut out);
+            assert_eq!(refusal(&out), Some(StartRefusal::NotDispatcher), "{by:?}");
+        }
+        // A project named like the dispatcher's folder is not the dispatcher: only the id counts.
+        let mut other = with_dispatcher();
+        other.settings.dispatcher = Some("gone".into());
         let mut out = Vec::new();
-        d.handle(&request("r2", "nope"), &mut w, &mut out);
+        d.handle(&request("r3", "web"), &mut other, &mut out);
+        assert_eq!(refusal(&out), Some(StartRefusal::NotDispatcher));
+        let mut out = Vec::new();
+        d.handle(&request("r4", "nope"), &mut w, &mut out);
         assert_eq!(refusal(&out), Some(StartRefusal::UnknownProject));
+        let mut out = Vec::new();
+        d.handle(&request("r5", "web"), &mut w, &mut out);
+        assert!(matches!(&out[..], [Event::StartTaskByAgent { project, task, requested_by: Some(by), .. }] if project == "web" && task == "3" && by == "tc_d1"));
+    }
+
+    #[test]
+    fn the_hourly_limit_counts_accepted_and_pending_starts_only() {
+        let mut d = Dispatch::default();
+        let mut w = with_dispatcher();
+        capable(&mut d, &mut w);
+        // Refused by the tasks slice: not counted.
+        for n in 0..MAX_STARTS * 2 {
+            let mut out = Vec::new();
+            d.handle(&request(&format!("no{n}"), "web"), &mut w, &mut out);
+            assert!(matches!(&out[..], [Event::StartTaskByAgent { .. }]), "{n}");
+            d.handle(&answered(&format!("no{n}"), None, StartTaskOutcome::Refused { reason: StartRefusal::NoTaskCommand }, None), &mut w, &mut Vec::new());
+        }
+        // Under way: counted until answered.
         for n in 0..MAX_STARTS {
             let mut out = Vec::new();
             d.handle(&request(&format!("ok{n}"), "web"), &mut w, &mut out);
-            assert!(matches!(&out[..], [Event::StartTaskByAgent { project, task, .. }] if project == "web" && task == "3"));
+            assert!(matches!(&out[..], [Event::StartTaskByAgent { .. }]), "{n}");
         }
         let mut out = Vec::new();
         d.handle(&request("late", "web"), &mut w, &mut out);
+        assert_eq!(refusal(&out), Some(StartRefusal::RateLimited));
+        // One refused frees its place; the others started fill the hour.
+        d.handle(&answered("ok0", None, StartTaskOutcome::Refused { reason: StartRefusal::AppBusy }, None), &mut w, &mut Vec::new());
+        for n in 1..MAX_STARTS {
+            d.handle(&answered(&format!("ok{n}"), Some("t"), StartTaskOutcome::Started { session: "tc_x".into() }, None), &mut w, &mut Vec::new());
+        }
+        let mut out = Vec::new();
+        d.handle(&request("one-more", "web"), &mut w, &mut out);
+        assert!(matches!(&out[..], [Event::StartTaskByAgent { .. }]));
+        d.handle(&answered("one-more", Some("t"), StartTaskOutcome::Started { session: "tc_y".into() }, None), &mut w, &mut Vec::new());
+        let mut out = Vec::new();
+        d.handle(&request("full", "web"), &mut w, &mut out);
         assert_eq!(refusal(&out), Some(StartRefusal::RateLimited));
     }
 
@@ -378,26 +502,48 @@ mod tests {
         let mut l = Limit::default();
         let t0 = Instant::now();
         for _ in 0..MAX_STARTS {
-            assert!(l.take(t0));
+            assert!(l.allows(t0, 0));
+            l.accepted(t0);
         }
-        assert!(!l.take(t0 + Duration::from_secs(10)));
-        assert!(l.take(t0 + WINDOW));
+        assert!(!l.allows(t0 + Duration::from_secs(10), 0));
+        assert!(l.allows(t0 + WINDOW, 0));
+        assert!(!l.allows(t0 + WINDOW, MAX_STARTS));
     }
 
     #[test]
     fn a_start_answered_goes_back_to_the_agent_with_a_toast() {
         i18n::set(Lang::Fr);
         let mut d = Dispatch::default();
-        let mut w = world_with(vec![project("web", Some("~/web"))]);
+        let mut w = with_dispatcher();
+        capable(&mut d, &mut w);
+        d.handle(&request("r", "web"), &mut w, &mut Vec::new());
         let mut out = Vec::new();
         let outcome = StartTaskOutcome::Started { session: "tc_1".into() };
-        d.handle(&Event::AgentStartAnswered { request: "r".into(), project: "web".into(), title: Some("Fix".into()), outcome: outcome.clone() }, &mut w, &mut out);
-        assert!(matches!(&out[0], Event::GroupNotice { project, body, .. } if project == "web" && body == "Le dispatcher a démarré « Fix » dans web"));
+        d.handle(&answered("r", Some("Fix"), outcome.clone(), None), &mut w, &mut out);
+        assert!(matches!(&out[0], Event::GroupNotice { project, body, .. } if project == "web" && body == "Le dispatcher a démarré « Fix » dans web"), "{out:?}");
         assert!(matches!(&out[1], Event::ToAgent(AgentCmd::StartTaskAnswer { id, outcome: o }) if id == "r" && *o == outcome));
+        // A refusal goes back without a toast; a failure says why.
         let mut out = Vec::new();
-        let outcome = StartTaskOutcome::Refused { reason: StartRefusal::UnknownTask };
-        d.handle(&Event::AgentStartAnswered { request: "r".into(), project: "web".into(), title: None, outcome }, &mut w, &mut out);
+        d.handle(&answered("r", None, StartTaskOutcome::Refused { reason: StartRefusal::UnknownTask }, None), &mut w, &mut out);
         assert_eq!(out.len(), 1);
+        let mut out = Vec::new();
+        d.handle(&answered("r", Some("Fix"), StartTaskOutcome::Refused { reason: StartRefusal::Failed }, Some("le dossier existe déjà.")), &mut w, &mut out);
+        assert!(
+            matches!(&out[0], Event::GroupNotice { title, body, .. } if title == "Une tâche demandée par un agent n'a pas démarré" && body == "« Fix » dans web : le dossier existe déjà."),
+            "{out:?}"
+        );
+        assert!(matches!(&out[1], Event::ToAgent(AgentCmd::StartTaskAnswer { .. })));
+    }
+
+    #[test]
+    fn a_toast_names_another_requester_by_its_terminal() {
+        i18n::set(Lang::En);
+        let w = with_dispatcher();
+        assert_eq!(requester(&w, Some("tc_d1")), None, "the dispatcher");
+        assert_eq!(requester(&w, Some("tc_w1")).as_deref(), Some("vim (web)"));
+        assert_eq!(requester(&w, None), None);
+        assert_eq!((t().dispatch_started_by)("vim (web)", "Fix", "web"), "vim (web) started \u{201c}Fix\u{201d} in web");
+        i18n::set(Lang::Fr);
     }
 
     #[test]
@@ -414,23 +560,33 @@ mod tests {
         d.handle(&Event::NewDispatcher, &mut w, &mut out);
         d.handle(&Event::NewDispatcher, &mut w, &mut out);
         assert!(matches!(&out[..], [Event::ToAgent(AgentCmd::EnsureDispatcherFolder { path })] if path == DISPATCHER_FOLDER));
+        // Not ready: nothing opens, it is said.
         let mut out = Vec::new();
-        d.handle(&Event::Agent(AgentEvent::DispatcherFolderReady { path: "/home/me/tcanvas-dispatcher".into(), ok: true }), &mut w, &mut out);
+        d.handle(&Event::Agent(AgentEvent::DispatcherFolderReady { path: "~/tcanvas-dispatcher".into(), ok: false }), &mut w, &mut out);
+        assert!(matches!(&out[..], [Event::Inform { .. }]) && w.projects.is_empty());
+        d.handle(&Event::NewDispatcher, &mut w, &mut Vec::new());
+        let mut out = Vec::new();
+        d.handle(&Event::Agent(AgentEvent::DispatcherFolderReady { path: "~/tcanvas-dispatcher".into(), ok: true }), &mut w, &mut out);
         assert_eq!(w.projects.len(), 1);
         let id = w.projects[0].id.clone();
         assert_eq!(w.projects[0].name, "Dispatcher");
-        assert!(matches!(&out[0], Event::SetProjectCwd(p, Some(path)) if *p == id && path == "/home/me/tcanvas-dispatcher"));
-        assert!(matches!(&out[1], Event::EnterSpace(p) if *p == id));
-        assert!(matches!(&out[2], Event::NewCard { project: Some(p), command: Some(c), setup: Some(s), cwd: None } if *p == id && c == "claude" && s == INSTALL_COMMAND));
+        assert!(matches!(&out[0], Event::SetProjectCwd(p, Some(path)) if *p == id && path == "~/tcanvas-dispatcher"));
+        assert!(matches!(&out[1], Event::SetSettings(s) if s.dispatcher.as_ref() == Some(&id) && s.agents_start_tasks));
+        assert!(matches!(&out[2], Event::EnterSpace(p) if *p == id));
+        // Installed by the agent already: Claude Code at once, no setup step.
+        assert!(matches!(&out[3], Event::NewCard { project: Some(p), command: Some(c), setup: None, cwd: None } if *p == id && c == "claude"));
         // An answer nobody asked for makes nothing.
         let mut out = Vec::new();
         d.handle(&Event::Agent(AgentEvent::DispatcherFolderReady { path: "/x/tcanvas-dispatcher".into(), ok: true }), &mut w, &mut out);
         assert!(out.is_empty());
-        // Once it exists: the button goes to it.
-        w.projects[0].cwd = Some("/home/me/tcanvas-dispatcher".into());
+        // Once it exists (the settings name it): the button goes to it.
+        w.settings.dispatcher = Some(id.clone());
         let mut out = Vec::new();
         d.handle(&Event::NewDispatcher, &mut w, &mut out);
         assert!(matches!(&out[0], Event::EnterSpace(p) if *p == id));
         assert!(matches!(&out[1], Event::NewCard { command: Some(c), setup: None, .. } if c == "claude"));
+        // Its folder's name alone makes no project the dispatcher.
+        w.settings.dispatcher = None;
+        assert!(dispatcher_project(&w).is_none());
     }
 }

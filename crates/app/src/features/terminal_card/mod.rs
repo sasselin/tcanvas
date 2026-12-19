@@ -1488,17 +1488,24 @@ impl TerminalCards {
     /// A terminal started by an agent (`TaskCard::by_agent`): placed by the setting in its project,
     /// which must exist, and nothing else moves. The tabs shown stay in front (a tab it becomes stays
     /// behind), full screen and the open project stay as they are, no terminal gets or loses the
-    /// keyboard, and the activity view stays open.
+    /// keyboard, and the activity view stays open. In Grid, the open project's grid is not rebuilt
+    /// under the user: the terminal becomes a tab behind the focused tile (else the last one).
     fn create_behind(&mut self, world: &mut World, id: CardId, project: &str, cwd: String, start: Option<Start>) {
         let Some(p) = world.project(project) else { return };
         let full = p.tiles.full_screen.clone().filter(|f| p.tiles.contains(f));
         let shown: Vec<CardId> = p.tiles.cards().into_iter().filter(|c| p.tiles.shows(c)).collect();
+        let behind = world.settings.placement == Placement::Grid && world.space.as_deref() == Some(project) && !p.tiles.is_empty();
         let mut card = Card::with_id(id.clone(), Some(cwd));
         card.project = Some(project.to_string());
         if let Some(start) = start {
             self.commands.insert(id, CommandRun::Pending(start));
         }
-        world.add_card(card);
+        if behind {
+            let target = world.focused_in(project);
+            world.add_card_at(card, Spot::Tab, target.as_deref());
+        } else {
+            world.add_card(card);
+        }
         if let Some(t) = world.tiles_mut(project) {
             for c in full.iter().chain(shown.iter()) {
                 t.set_active(c);

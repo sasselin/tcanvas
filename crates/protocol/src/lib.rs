@@ -3529,6 +3529,11 @@ mod tests {
             StartRefusal::NotStartable,
             StartRefusal::AppBusy,
             StartRefusal::Failed,
+            StartRefusal::NoTaskCommand,
+            StartRefusal::NotAGitRepo,
+            StartRefusal::BranchExists,
+            StartRefusal::NeedsPerson,
+            StartRefusal::NotDispatcher,
             StartRefusal::Unknown,
         ] {
             let cmd = AgentCmd::StartTaskAnswer { id: "x".into(), outcome: StartTaskOutcome::Refused { reason } };
@@ -3536,6 +3541,8 @@ mod tests {
         }
         let line = encode(&AgentCmd::StartTaskAnswer { id: "x".into(), outcome: StartTaskOutcome::Refused { reason: StartRefusal::RateLimited } });
         assert!(line.contains(r#""outcome":{"kind":"Refused","reason":"rate_limited"}"#), "{line}");
+        let line = encode(&AgentCmd::StartTaskAnswer { id: "x".into(), outcome: StartTaskOutcome::Refused { reason: StartRefusal::NoTaskCommand } });
+        assert!(line.contains(r#""reason":"no_task_command""#), "{line}");
         // A reason from a newer app.
         let newer = r#"{"type":"StartTaskAnswer","id":"x","outcome":{"kind":"Refused","reason":"quota_reached"}}"#;
         assert_eq!(decode::<AgentCmd>(newer).unwrap(), AgentCmd::StartTaskAnswer { id: "x".into(), outcome: StartTaskOutcome::Refused { reason: StartRefusal::Unknown } });

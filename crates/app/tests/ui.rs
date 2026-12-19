@@ -12657,13 +12657,18 @@ fn dispatch_hello(h: &mut Harness<'_, App>) {
     h.state_mut().dispatch(vec![hello]);
 }
 
-/// The shop's tasks known to an agent that takes dispatcher requests, and the user in another
-/// project (`blog`), typing in its terminal. Returns that terminal.
+/// The shop's tasks known to an agent that takes dispatcher requests, the dispatcher's project
+/// (`disp`, made by "New dispatcher": starts by agents on) with its terminal, and the user in
+/// another project (`blog`), typing in its terminal. Returns that terminal.
 fn dispatcher_scene(h: &mut Harness<'_, App>) -> String {
     start_group(h);
     dispatch_hello(h);
     h.state_mut().dispatch(vec![only_main("p-shop"), task_board("p-shop", shop_tasks()), Event::ToggleTasks]);
     steps(h, 3);
+    let disp = add_project(h, "disp", Rect::from_min_size(pos2(0.0, 1000.0), Vec2::new(1400.0, 300.0)));
+    add_card(h, "claude", pos2(40.0, 1040.0));
+    let settings = tcanvas::features::settings::Settings { dispatcher: Some(disp), agents_start_tasks: true, ..h.state().world.settings.clone() };
+    h.state_mut().dispatch(vec![Event::SetSettings(settings)]);
     let blog = add_project(h, "blog", Rect::from_min_size(pos2(0.0, 500.0), Vec2::new(1400.0, 400.0)));
     h.state_mut().dispatch(vec![Event::EnterSpace(blog.clone())]);
     steps(h, 2);
@@ -12685,8 +12690,14 @@ fn start_answers(h: &Harness<'_, App>) -> Vec<(String, protocol::StartTaskOutcom
         .collect()
 }
 
+/// The tmux session of the dispatcher's terminal.
+fn dispatcher_session(h: &Harness<'_, App>) -> String {
+    h.state().world.cards.iter().find(|c| c.project.as_deref() == Some("p-disp")).expect("the dispatcher's terminal").session()
+}
+
 fn ask_start(h: &mut Harness<'_, App>, id: &str, task: &str) {
-    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::StartTaskRequest { id: id.into(), project: "p-shop".into(), task: task.into(), requested_by: None })]);
+    let by = dispatcher_session(h);
+    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::StartTaskRequest { id: id.into(), project: "p-shop".into(), task: task.into(), requested_by: Some(by) })]);
     steps(h, 2);
 }
 
@@ -12750,7 +12761,7 @@ fn an_agent_starts_a_task_behind_without_taking_the_keyboard_nor_the_view() {
     assert_eq!(start_answers(&h), vec![("r1".to_string(), protocol::StartTaskOutcome::Started { session: card.session() })]);
     assert!(h.query_by_label("Le dispatcher a démarré « Invoice PDF » dans shop").is_some(), "a toast says it");
     assert!(
-        task_edits(&h).iter().any(|(_, op, _)| matches!(op, protocol::TaskOp::AddNote { author: protocol::Author::Agent, text, .. } if text == "Démarrée par un agent via le dispatcher.")),
+        task_edits(&h).iter().any(|(_, op, _)| matches!(op, protocol::TaskOp::AddNote { author: protocol::Author::Agent, text, .. } if text == &format!("Démarrée par un agent ({}) via le dispatcher.", dispatcher_session(&h)))),
         "the task says it"
     );
     // The same task asked again while it starts: one start at a time.
@@ -12776,8 +12787,9 @@ fn an_agents_start_leaves_the_activity_view_and_full_screen_alone() {
 fn turning_agent_starts_off_refuses_them() {
     let dir = temp_dir("dispatch-off");
     let mut h = harness(&dir);
+    assert!(!h.state().world.settings.agents_start_tasks, "off by default");
     dispatcher_scene(&mut h);
-    assert!(h.state().world.settings.agents_start_tasks, "on by default");
+    assert!(h.state().world.settings.agents_start_tasks, "on with the dispatcher");
     h.state_mut().dispatch(vec![Event::OpenSettings(tcanvas::features::settings::Section::General)]);
     steps(&mut h, 3);
     h.get_by_label("Laisser les agents démarrer des tâches").click();
@@ -12785,19 +12797,50 @@ fn turning_agent_starts_off_refuses_them() {
     assert!(!h.state().world.settings.agents_start_tasks);
     ask_start(&mut h, "r1", "k3f");
     assert_eq!(start_answers(&h), vec![("r1".to_string(), protocol::StartTaskOutcome::Refused { reason: protocol::StartRefusal::Disabled })]);
-    assert!(sent_plans(&h).is_empty() && h.state().world.cards.len() == 2, "nothing started");
-    // An unknown project, and a task of no list.
+    assert!(sent_plans(&h).is_empty() && h.state().world.cards.len() == 3, "nothing started");
+    // An unknown project, a task of no list, and a terminal that is not the dispatcher's.
     h.state_mut().world.settings.agents_start_tasks = true;
-    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::StartTaskRequest { id: "r2".into(), project: "nope".into(), task: "k3f".into(), requested_by: None })]);
+    let by = dispatcher_session(&h);
+    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::StartTaskRequest { id: "r2".into(), project: "nope".into(), task: "k3f".into(), requested_by: Some(by) })]);
     ask_start(&mut h, "r3", "zzz");
+    let front = h.state().world.cards.iter().find(|c| c.project.as_deref() == Some("p-shop")).unwrap().session();
+    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::StartTaskRequest { id: "r4".into(), project: "p-shop".into(), task: "k3f".into(), requested_by: Some(front) })]);
+    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::StartTaskRequest { id: "r5".into(), project: "p-shop".into(), task: "k3f".into(), requested_by: None })]);
+    steps(&mut h, 2);
     let reasons: Vec<_> = start_answers(&h).into_iter().skip(1).collect();
+    let refused = |id: &str, reason| (id.to_string(), protocol::StartTaskOutcome::Refused { reason });
     assert_eq!(
         reasons,
         vec![
-            ("r2".to_string(), protocol::StartTaskOutcome::Refused { reason: protocol::StartRefusal::UnknownProject }),
-            ("r3".to_string(), protocol::StartTaskOutcome::Refused { reason: protocol::StartRefusal::UnknownTask })
+            refused("r2", protocol::StartRefusal::UnknownProject),
+            refused("r3", protocol::StartRefusal::UnknownTask),
+            refused("r4", protocol::StartRefusal::NotDispatcher),
+            refused("r5", protocol::StartRefusal::NotDispatcher),
         ]
     );
+    assert!(sent_plans(&h).is_empty(), "nothing started");
+}
+
+/// In Grid, a start in the background never rebuilds the open project's grid: a tab behind.
+#[test]
+fn an_agents_start_in_the_open_project_keeps_its_grid() {
+    let dir = temp_dir("dispatch-grid");
+    let mut h = harness(&dir);
+    dispatcher_scene(&mut h);
+    let settings = tcanvas::features::settings::Settings { placement: tcanvas::features::settings::Placement::Grid, ..h.state().world.settings.clone() };
+    h.state_mut().dispatch(vec![Event::SetSettings(settings), Event::EnterSpace("p-shop".into())]);
+    steps(&mut h, 3);
+    let front = h.state().world.cards.iter().find(|c| c.project.as_deref() == Some("p-shop")).unwrap().id.clone();
+    h.state_mut().dispatch(vec![Event::GoToCard(front.clone())]);
+    steps(&mut h, 3);
+    let before = h.state().world.project("p-shop").unwrap().tiles.clone();
+    let card = dispatched_pdf(&mut h);
+    let tiles = &h.state().world.project("p-shop").unwrap().tiles;
+    assert!(tiles.contains(&card.id), "placed");
+    assert!(tiles.shows(&front) && !tiles.shows(&card.id), "a tab behind the shown one");
+    let shown = |t: &tcanvas::features::tiles::tree::Tiles| t.cards().into_iter().filter(|c| t.shows(c)).collect::<Vec<_>>();
+    assert_eq!(shown(tiles), shown(&before), "no tile added, the grid as it was");
+    assert_eq!(h.state().world.focused.as_deref(), Some(front.as_str()), "the keyboard stays");
 }
 
 #[test]
@@ -12812,10 +12855,15 @@ fn new_dispatcher_makes_its_project_and_terminal_once() {
     steps(&mut h, 3);
     assert!(!h.state().settings_open(), "the window gives way");
     assert!(h.state().agent_sent().iter().any(|c| matches!(c, protocol::AgentCmd::EnsureDispatcherFolder { path } if path == "~/tcanvas-dispatcher")));
-    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::DispatcherFolderReady { path: "/home/me/tcanvas-dispatcher".into(), ok: true })]);
+    // Nothing opens before the agent says the folder is ready.
+    assert!(!h.state().world.projects.iter().any(|p| p.name == "Dispatcher"));
+    assert!(!h.state().world.settings.agents_start_tasks);
+    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::DispatcherFolderReady { path: "~/tcanvas-dispatcher".into(), ok: true })]);
     steps(&mut h, 3);
     let p = h.state().world.projects.iter().find(|p| p.name == "Dispatcher").expect("its project").clone();
-    assert_eq!(p.cwd.as_deref(), Some("/home/me/tcanvas-dispatcher"));
+    assert_eq!(p.cwd.as_deref(), Some("~/tcanvas-dispatcher"));
+    assert_eq!(h.state().world.settings.dispatcher.as_deref(), Some(p.id.as_str()), "remembered by id");
+    assert!(h.state().world.settings.agents_start_tasks, "its terminals may start tasks");
     assert_eq!(h.state().world.space.as_deref(), Some(p.id.as_str()), "opened");
     let card = h.state().world.cards.iter().find(|c| c.project.as_deref() == Some(p.id.as_str())).expect("its terminal").clone();
     assert_eq!(h.state().cards.pending_command(&card.id), Some("claude"));
@@ -12838,7 +12886,7 @@ fn the_dispatcher_in_english() {
     assert!(h.query_by_label("Dispatcher started \u{201c}Invoice PDF\u{201d} in shop").is_some());
     h.state_mut().dispatch(vec![Event::OpenSettings(tcanvas::features::settings::Section::General)]);
     steps(&mut h, 3);
-    for label in ["Let agents start tasks", "New dispatcher"] {
+    for label in ["Let agents start tasks", "Open the dispatcher"] {
         assert!(h.query_by_label(label).is_some(), "{label}");
     }
 }

@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use protocol::{StartRefusal, StartTaskOutcome, TaskStatus};
 use serde::{Deserialize, Serialize};
 
+use super::watch::{MAX_RUNNING, MAX_STARTS_PER_HOUR};
 use super::{clean_text, read_bounded};
 use crate::features::task_cli::{self, find_task};
 use crate::features::tasks::{self, Store};
@@ -168,106 +169,152 @@ pub fn serve_alive() -> bool {
 
 // --- `tcanvas-agent task start` --------------------------------------------------------------------
 
-/// A refusal in words.
-pub fn refusal_text(reason: StartRefusal) -> &'static str {
+/// A refusal in words, saying what the person must do when it is theirs to settle (`project`: the
+/// project's name).
+pub fn refusal_text(reason: StartRefusal, project: &str) -> String {
     match reason {
-        StartRefusal::Disabled => "Starting tasks from the command line is turned off in tcanvas (Settings), or this tcanvas cannot do it.",
-        StartRefusal::RateLimited => {
-            "Too many tasks started from the command line lately (at most 6 an hour, and 3 still running): wait for one to reach review, or ask the person to start it from the Tasks panel."
+        StartRefusal::Disabled => {
+            "Starting tasks from the command line is turned off in tcanvas: the person turns on \"Let agents start tasks\" in Settings > General (or this tcanvas cannot do it yet).".into()
         }
-        StartRefusal::UnknownProject => "tcanvas does not know this project (anymore).",
-        StartRefusal::UnknownTask => "The task is not in that project's list.",
-        StartRefusal::NotStartable => "The task cannot start: only an inbox or todo task with nothing left to wait for starts, and only once.",
-        StartRefusal::AppBusy => "tcanvas could not start it now (busy, or no answer in time): try again in a moment.",
-        StartRefusal::Failed => "tcanvas tried to start the task and failed: tcanvas shows why.",
-        StartRefusal::Unknown => "tcanvas refused the start (for a reason this version of tcanvas-agent does not know).",
+        StartRefusal::RateLimited => format!(
+            "Too many tasks started from the command line: the limits are {MAX_STARTS_PER_HOUR} an hour and {MAX_RUNNING} still running (a task runs while its terminal is open or until it reaches review), and tcanvas itself takes at most {APP_STARTS_PER_HOUR} an hour. Wait for one to reach review, or ask the person to start it from the Tasks panel, or to cancel or move stale tasks and close their terminals."
+        ),
+        StartRefusal::UnknownProject => format!("tcanvas does not know the project {project} (anymore): check tcanvas-agent projects."),
+        StartRefusal::UnknownTask => format!("The task is not in the list of the project {project}."),
+        StartRefusal::NotStartable => "The task cannot start: only an inbox or todo task with nothing left to wait for, never started before (no terminal linked), starts, and only once.".into(),
+        StartRefusal::AppBusy => "tcanvas could not start it now (busy, or no answer in time): check with task show, then try again in a moment.".into(),
+        StartRefusal::Failed => {
+            "tcanvas tried to start the task and failed (its worktree, its recipe or its terminal); tcanvas shows the reason in a notice and in the project's Tasks tab: tell the person.".into()
+        }
+        StartRefusal::NoTaskCommand => {
+            format!("The project {project} has no task command: the person sets one in its Tasks tab (the command that runs a coding agent on a task), then the task can start.")
+        }
+        StartRefusal::NotAGitRepo => {
+            format!("The folder of the project {project} is not in a git repository: a task starts in its own worktree only. The person starts it by hand, or makes the folder a git repository.")
+        }
+        StartRefusal::BranchExists => "The task's branch exists already: checking it out again is the person's choice. Ask them to start the task from its Tasks tab.".into(),
+        StartRefusal::NeedsPerson => format!(
+            "The project {project} needs the person first (its folder, its task list, the shell, an older agent, a task command tcanvas refuses, or a task linked to the main checkout): ask them to start the task from its Tasks tab and to look at what it says."
+        ),
+        StartRefusal::NotDispatcher => {
+            "Only the dispatcher's terminals may start tasks (the project made by Settings > General > New dispatcher): ask the person to start it, or to ask the dispatcher.".into()
+        }
+        StartRefusal::Unknown => "tcanvas refused the start (for a reason this version of tcanvas-agent does not know).".into(),
     }
 }
 
-/// Why a task cannot start, checked before asking: `None` when it can.
-pub fn not_startable(status: TaskStatus, waiting: usize) -> Option<StartRefusal> {
-    (!matches!(status, TaskStatus::Inbox | TaskStatus::Todo) || waiting > 0).then_some(StartRefusal::NotStartable)
+/// Why a task cannot start, checked before asking: `None` when it can. `linked`: it has a terminal
+/// (a session link) already.
+pub fn not_startable(status: TaskStatus, waiting: usize, linked: bool) -> Option<StartRefusal> {
+    (!matches!(status, TaskStatus::Inbox | TaskStatus::Todo) || waiting > 0 || linked).then_some(StartRefusal::NotStartable)
 }
 
 /// The command's output for an outcome: (text, exit code).
-pub fn outcome_text(outcome: &StartTaskOutcome, reference: &str, json: bool) -> (String, i32) {
+pub fn outcome_text(outcome: &StartTaskOutcome, reference: &str, project: &str, json: bool) -> (String, i32) {
     let code = if matches!(outcome, StartTaskOutcome::Started { .. }) { 0 } else { 1 };
-    if json {
-        return (format!("{}\n", serde_json::json!({ "task": reference, "outcome": outcome })), code);
-    }
     let text = match outcome {
-        StartTaskOutcome::Started { session } => format!("Started #{reference}: its coding agent runs in the tcanvas terminal {session}.\n"),
-        StartTaskOutcome::Refused { reason } => format!("Not started: {}\n", refusal_text(*reason)),
+        StartTaskOutcome::Started { session } => format!("Started #{reference}: its coding agent runs in the tcanvas terminal {session}."),
+        StartTaskOutcome::Refused { reason } => format!("Not started: {}", refusal_text(*reason, project)),
     };
-    (text, code)
+    if json {
+        return (format!("{}\n", serde_json::json!({ "task": reference, "outcome": outcome, "message": text })), code);
+    }
+    (format!("{text}\n"), code)
 }
 
-/// `task start <ref> [--project <p>] [--wait <secs>] [--json]`: the exit code (0 started, 1
-/// refused, 2 usage, 3 no answer in time: the request stays queued).
-pub fn start_main(project: Option<&str>, reference: &str, wait: u64, json: bool, cwd: &Path) -> i32 {
-    let fail = |text: String, code: i32| {
+/// The output of a start that ended before any outcome (`code`: 1 refused, 3 no answer in time):
+/// on stderr, or as JSON on stdout with `--json`.
+fn early(text: &str, reference: &str, code: i32, json: bool) -> i32 {
+    if json {
+        let still = code == EXIT_STILL_STARTING;
+        println!("{}", serde_json::json!({ "task": reference, "outcome": null, "still_starting": still, "message": text }));
+    } else {
         eprintln!("{text}");
-        code
-    };
+    }
+    code
+}
+
+/// The app's own hourly limit (`dispatch::MAX_STARTS` in the app), for the refusal's words.
+pub const APP_STARTS_PER_HOUR: usize = 12;
+
+/// The exit code of a start not answered in time: it may still be under way.
+pub const EXIT_STILL_STARTING: i32 = 3;
+
+/// `task start <ref> [--project <p>] [--wait <secs>] [--json]`: the exit code (0 started, 1
+/// refused, 2 usage, 3 no answer in time: the start may still be under way).
+pub fn start_main(project: Option<&str>, reference: &str, wait: u64, json: bool, cwd: &Path) -> i32 {
+    let fail = |text: String| early(&text, reference, 1, json);
     let file = match super::read_projects(&super::projects_path()) {
         Ok(f) => f,
-        Err(e) => return fail(e.message(), 1),
+        Err(e) => return fail(e.message()),
     };
     let home = super::home();
     let found = match project {
-        Some(q) => super::find_project(&file.projects, q, cwd, &home, &super::canon).map(Some),
+        Some(q) => super::find_project(&file.projects, q, super::Naming::Exact, cwd, &home, &super::canon).map(Some),
         None => super::project_holding(&file.projects, &fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf()), &super::canon),
     };
     let p = match found {
         Ok(Some(p)) => p,
-        Ok(None) => return fail("The current folder is in no tcanvas project: name one with --project (tcanvas-agent projects lists them).".into(), 1),
-        Err(e) => return fail(e, 1),
+        Ok(None) => return fail("The current folder is in no tcanvas project: name one with --project (tcanvas-agent projects --json lists their ids).".into()),
+        Err(e) => return fail(e),
     };
     let folder = match super::list_folder(p) {
         Ok(f) => f,
-        Err(e) => return fail(e, 1),
+        Err(e) => return fail(e),
     };
     let dir = spool_dir();
     if !serve_alive_in(&dir) {
-        return fail("tcanvas is not running (or not connected to WSL): open the tcanvas app, then try again. Nothing was started.".into(), 1);
+        return fail("tcanvas is not running (or not connected to WSL): the person opens the tcanvas app, then try again. Nothing was started.".into());
     }
     // Checked here for a quick answer; checked again by tcanvas.
     let store = Store::without_repair(tasks::data_dir());
     let list = match tasks::resolve_key(&folder.to_string_lossy()).and_then(|r| store.peek(&store.files(&r.key), &r.key)) {
         Ok(l) => l.list,
-        Err(problem) => return fail(task_cli::describe(&problem, None), 1),
+        Err(problem) => return fail(task_cli::describe(&problem, None)),
     };
     let task = match find_task(&list.tasks, reference) {
         Ok(t) => t,
-        Err(task_cli::Fail::Refused(why) | task_cli::Fail::Usage(why)) => return fail(why, 1),
+        Err(task_cli::Fail::Refused(why) | task_cli::Fail::Usage(why)) => return fail(why),
     };
     let reference = task.reference.clone();
-    if let Some(reason) = not_startable(task.status, task_cli::blocked_by(task, &list.tasks).len()) {
-        let (text, code) = outcome_text(&StartTaskOutcome::Refused { reason }, &reference, json);
+    if let Some(reason) = not_startable(task.status, task_cli::blocked_by(task, &list.tasks).len(), task.session.is_some()) {
+        let (text, code) = outcome_text(&StartTaskOutcome::Refused { reason }, &reference, &p.name, json);
         print!("{text}");
         return code;
     }
     if let Err(e) = ensure_spool(&dir) {
-        return fail(format!("The request cannot be written ({e})."), 1);
+        return fail(format!("The request cannot be written ({e})."));
     }
     let request = Request { id: new_id(), project: p.id.clone(), task: reference.clone(), requested_by: task_cli::tmux_session(), at: tasks::unix_now() };
     if let Err(e) = write_request(&dir, &request) {
-        return fail(format!("The request cannot be written ({e})."), 1);
+        return fail(format!("The request cannot be written ({e})."));
     }
     if wait == 0 {
-        println!("Asked tcanvas to start #{reference} (request {}).", request.id);
+        let text = format!("Asked tcanvas to start #{reference} (request {}). Check with: tcanvas-agent task show {reference} --project {}", request.id, p.id);
+        if json {
+            println!("{}", serde_json::json!({ "task": reference, "outcome": null, "still_starting": true, "message": text }));
+        } else {
+            println!("{text}");
+        }
         return 0;
     }
     let until = Instant::now() + Duration::from_secs(wait);
     while Instant::now() < until {
         if let Some(outcome) = take_answer(&dir, &request.id) {
-            let (text, code) = outcome_text(&outcome, &reference, json);
+            let (text, code) = outcome_text(&outcome, &reference, &p.name, json);
             print!("{text}");
             return code;
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    fail(format!("No answer from tcanvas within {wait} s: the request {} stays queued for a few minutes. Follow the task with: tcanvas-agent task show {reference} --project {}", request.id, p.id), 3)
+    early(&still_starting_text(&reference, wait, &p.id), &reference, EXIT_STILL_STARTING, json)
+}
+
+/// What exit code 3 says.
+pub fn still_starting_text(reference: &str, wait: u64, project_id: &str) -> String {
+    format!(
+        "No answer from tcanvas within {wait} s: #{reference} is still starting (a worktree or its recipe can take a while). Check with: tcanvas-agent task show {reference} --project {project_id}"
+    )
 }
 
 #[cfg(test)]
@@ -354,16 +401,30 @@ mod tests {
 
     #[test]
     fn outcomes_in_words_and_json() {
-        assert_eq!(outcome_text(&StartTaskOutcome::Started { session: "tc_9".into() }, "k3f", false), ("Started #k3f: its coding agent runs in the tcanvas terminal tc_9.\n".into(), 0));
-        let (text, code) = outcome_text(&StartTaskOutcome::Refused { reason: StartRefusal::RateLimited }, "k3f", false);
-        assert!(text.starts_with("Not started: Too many tasks") && code == 1, "{text}");
-        let (json, _) = outcome_text(&StartTaskOutcome::Refused { reason: StartRefusal::UnknownTask }, "k3f", true);
-        assert_eq!(json, "{\"task\":\"k3f\",\"outcome\":{\"kind\":\"Refused\",\"reason\":\"unknown_task\"}}\n");
-        assert_eq!(not_startable(TaskStatus::Todo, 0), None);
-        assert_eq!(not_startable(TaskStatus::Inbox, 0), None);
-        assert_eq!(not_startable(TaskStatus::Todo, 1), Some(StartRefusal::NotStartable));
+        assert_eq!(outcome_text(&StartTaskOutcome::Started { session: "tc_9".into() }, "k3f", "Shop", false), ("Started #k3f: its coding agent runs in the tcanvas terminal tc_9.\n".into(), 0));
+        let (text, code) = outcome_text(&StartTaskOutcome::Refused { reason: StartRefusal::RateLimited }, "k3f", "Shop", false);
+        assert!(text.starts_with("Not started: Too many tasks") && text.contains("cancel or move stale tasks") && code == 1, "{text}");
+        let (json, _) = outcome_text(&StartTaskOutcome::Refused { reason: StartRefusal::UnknownTask }, "k3f", "Shop", true);
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!((v["task"].as_str(), v["outcome"]["kind"].as_str(), v["outcome"]["reason"].as_str()), (Some("k3f"), Some("Refused"), Some("unknown_task")));
+        assert!(v["message"].as_str().unwrap().contains("Shop"));
+        // Each refusal the person must settle says what to do.
+        let words = |r| refusal_text(r, "Shop");
+        assert!(words(StartRefusal::NoTaskCommand).contains("The project Shop has no task command: the person sets one in its Tasks tab"));
+        assert!(words(StartRefusal::Disabled).contains("Let agents start tasks"));
+        assert!(words(StartRefusal::NotAGitRepo).contains("git repository"));
+        assert!(words(StartRefusal::BranchExists).contains("branch exists"));
+        assert!(words(StartRefusal::NeedsPerson).contains("Tasks tab"));
+        assert!(words(StartRefusal::NotDispatcher).contains("New dispatcher"));
+        assert!(words(StartRefusal::Failed).contains("notice"));
+        assert!(still_starting_text("k3f", 300, "p1").contains("still starting") && still_starting_text("k3f", 300, "p1").contains("task show k3f --project p1"));
+        assert!(!still_starting_text("k3f", 300, "p1").contains("queued"));
+        assert_eq!(not_startable(TaskStatus::Todo, 0, false), None);
+        assert_eq!(not_startable(TaskStatus::Inbox, 0, false), None);
+        assert_eq!(not_startable(TaskStatus::Todo, 1, false), Some(StartRefusal::NotStartable));
+        assert_eq!(not_startable(TaskStatus::Todo, 0, true), Some(StartRefusal::NotStartable), "started before: it has a terminal");
         for s in [TaskStatus::Active, TaskStatus::Review, TaskStatus::Done, TaskStatus::Canceled] {
-            assert_eq!(not_startable(s, 0), Some(StartRefusal::NotStartable));
+            assert_eq!(not_startable(s, 0, false), Some(StartRefusal::NotStartable));
         }
     }
 }

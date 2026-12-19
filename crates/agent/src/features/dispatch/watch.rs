@@ -3,9 +3,12 @@
 //! writes the app's answers back, and prepares the dispatcher's folder when the app asks.
 //!
 //! Limits, for starts asked from the command line (a new trust boundary): at most
-//! `MAX_STARTS_PER_HOUR` started (or being started) in the last hour, and at most
-//! `MAX_RUNNING` of the tasks started this way not yet in review. Starts are recorded in
-//! `requests/.starts.json`, so a restart of the agent does not reset them.
+//! `MAX_STARTS_PER_HOUR` started (or being started) in the last hour, and at most `MAX_RUNNING`
+//! of the tasks started this way still running: while their tmux session exists, or while their
+//! status is inbox, todo or active (a status set from the command line frees no slot while the
+//! terminal is open). Starts are recorded in `requests/.starts.json`, so a restart of the agent
+//! does not reset them; a file that cannot be read counts as an hour full of starts (written
+//! again at once).
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -21,6 +24,7 @@ use serde::{Deserialize, Serialize};
 use super::spool::{self, ANSWER_EXT, REQUEST_EXT, Request};
 use crate::features::task_cli::{self, find_task};
 use crate::features::tasks::{self, Store};
+use crate::features::tmux;
 
 pub const MAX_STARTS_PER_HOUR: usize = 6;
 pub const MAX_RUNNING: usize = 3;
@@ -30,8 +34,11 @@ pub const STALE_SECS: u64 = 10 * 60;
 /// A request waits this long for the app's projects (an app without the dispatcher never sends
 /// them): then it is refused as `Disabled`.
 pub const PROJECTS_GRACE: Duration = Duration::from_secs(10);
-/// The app's answer is awaited this long; then the request is answered `AppBusy`.
-pub const ANSWER_LIMIT: Duration = Duration::from_secs(10 * 60);
+/// The app's answer is awaited this long (longer than the app's own limit); then the request is
+/// answered `AppBusy`, and a late answer that it started is still recorded.
+pub const ANSWER_LIMIT: Duration = Duration::from_secs(protocol::dispatch::START_ANSWER_LIMIT_SECS);
+/// Requests given up are remembered this long, for a late answer.
+const LATE_LIMIT: Duration = Duration::from_secs(3600);
 /// Starts are remembered this long (for the running limit).
 const RECORD_SECS: u64 = 7 * 24 * 3600;
 const MAX_RECORDS: usize = 200;
@@ -52,6 +59,9 @@ pub struct Started {
     pub task: String,
     /// The folder of its list when it started.
     pub folder: String,
+    /// The tmux session of its terminal (missing from older records).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }
 
 /// A request forwarded to the app, waiting for its answer.
@@ -79,9 +89,27 @@ pub fn within_limits(l: &Limits) -> bool {
     last_hour + l.pending < MAX_STARTS_PER_HOUR && running + l.pending < MAX_RUNNING
 }
 
-/// Whether a task counts as still running: it exists and is not in review, done or canceled.
+/// Whether a task counts as still running by its status: it exists and is not in review, done or
+/// canceled.
 pub fn still_running(list: &TaskList, task: &str) -> bool {
     list.tasks.iter().any(|t| t.id == task && t.removed.is_none() && matches!(t.status, TaskStatus::Inbox | TaskStatus::Todo | TaskStatus::Active))
+}
+
+/// Whether a start counts as running: its terminal's session is there (`sessions`: `None` when
+/// they cannot be told, in doubt there), or its task still runs by its status (`list`: `None`
+/// when it cannot be read, in doubt running). A record with no task (an unreadable file's) only
+/// fills the hour.
+pub fn running(s: &Started, sessions: Option<&[String]>, list: Option<&TaskList>) -> bool {
+    if s.task.is_empty() {
+        return false;
+    }
+    let session = s.session.as_ref().is_some_and(|name| sessions.is_none_or(|all| all.iter().any(|n| n == name)));
+    session || list.is_none_or(|l| still_running(l, &s.task))
+}
+
+/// What an unreadable starts file counts as: the hour full, from `now`.
+pub fn hour_full(now: u64) -> Vec<Started> {
+    (0..MAX_STARTS_PER_HOUR).map(|_| Started { at: now, project: String::new(), task: String::new(), folder: String::new(), session: None }).collect()
 }
 
 /// The records worth keeping at `now`: recent, bounded.
@@ -91,8 +119,13 @@ pub fn prune(started: &mut Vec<Started>, now: u64) {
     started.drain(..extra);
 }
 
-fn read_started(dir: &Path) -> Vec<Started> {
-    super::read_bounded(&dir.join(STARTS_FILE), 1 << 20).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+/// The starts recorded: none without a file; `Err` when it cannot be read.
+fn read_started(dir: &Path) -> Result<Vec<Started>, ()> {
+    match super::read_bounded(&dir.join(STARTS_FILE), 1 << 20) {
+        Ok(b) => serde_json::from_slice(&b).map_err(|_| ()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(_) => Err(()),
+    }
 }
 
 fn write_started(dir: &Path, started: &[Started]) {
@@ -125,19 +158,31 @@ pub struct Watcher {
     started_at: Instant,
     lock: Option<fs::File>,
     pending: HashMap<String, Pending>,
+    /// Requests answered `AppBusy` by this agent, for a late answer of the app.
+    given_up: HashMap<String, Pending>,
     started: Vec<Started>,
     store: Store,
 }
 
 impl Watcher {
     pub fn new(dir: PathBuf, projects_file: PathBuf) -> Self {
-        Watcher { dir, projects_file, projects: None, started_at: Instant::now(), lock: None, pending: HashMap::new(), started: Vec::new(), store: Store::without_repair(tasks::data_dir()) }
+        Watcher {
+            dir,
+            projects_file,
+            projects: None,
+            started_at: Instant::now(),
+            lock: None,
+            pending: HashMap::new(),
+            given_up: HashMap::new(),
+            started: Vec::new(),
+            store: Store::without_repair(tasks::data_dir()),
+        }
     }
 
     pub fn handle(&mut self, cmd: Cmd, send: &impl Fn(&AgentEvent)) {
         match cmd {
             Cmd::Projects(projects) => {
-                let projects = super::sanitize(projects);
+                let projects = super::sanitize(projects, &super::home());
                 if let Err(e) = super::write_projects(&self.projects_file, &projects, tasks::unix_now()) {
                     eprintln!("the projects file cannot be written: {e}");
                 }
@@ -158,16 +203,28 @@ impl Watcher {
     }
 
     fn answered(&mut self, id: &str, outcome: StartTaskOutcome) {
+        // A late answer to a request already answered `AppBusy`: a start still counts.
+        if let Some(p) = self.given_up.remove(id) {
+            if let StartTaskOutcome::Started { session } = outcome {
+                self.record(p, session);
+            }
+            return;
+        }
         // Only the requests forwarded by this agent are answered.
         let Some(p) = self.pending.remove(id) else { return };
-        if matches!(outcome, StartTaskOutcome::Started { .. }) {
-            self.started.push(Started { at: tasks::unix_now(), project: p.project, task: p.task, folder: p.folder });
-            prune(&mut self.started, tasks::unix_now());
-            write_started(&self.dir, &self.started);
+        if let StartTaskOutcome::Started { session } = &outcome {
+            self.record(p, session.clone());
         }
         if let Err(e) = spool::write_answer(&self.dir, id, &outcome) {
             eprintln!("an answer cannot be written: {e}");
         }
+    }
+
+    fn record(&mut self, p: Pending, session: String) {
+        let now = tasks::unix_now();
+        self.started.push(Started { at: now, project: p.project, task: p.task, folder: p.folder, session: Some(session) });
+        prune(&mut self.started, now);
+        write_started(&self.dir, &self.started);
     }
 
     /// Takes the spool's lock if free (one agent answers), reads the new requests, removes what
@@ -181,14 +238,25 @@ impl Watcher {
             if self.lock.is_none() {
                 return;
             }
-            self.started = read_started(&self.dir);
+            self.started = match read_started(&self.dir) {
+                Ok(started) => started,
+                Err(()) => {
+                    eprintln!("the record of the starts cannot be read: no start for an hour");
+                    let full = hour_full(wall);
+                    write_started(&self.dir, &full);
+                    full
+                }
+            };
             prune(&mut self.started, wall);
         }
         let overdue: Vec<String> = self.pending.iter().filter(|(_, p)| now.duration_since(p.since) > ANSWER_LIMIT).map(|(id, _)| id.clone()).collect();
         for id in overdue {
-            self.pending.remove(&id);
+            if let Some(p) = self.pending.remove(&id) {
+                self.given_up.insert(id.clone(), p);
+            }
             let _ = spool::write_answer(&self.dir, &id, &StartTaskOutcome::Refused { reason: StartRefusal::AppBusy });
         }
+        self.given_up.retain(|_, p| now.duration_since(p.since) < ANSWER_LIMIT + LATE_LIMIT);
         let Ok(entries) = fs::read_dir(&self.dir) else { return };
         let mut requests: Vec<(u64, Request, PathBuf)> = Vec::new();
         for entry in entries.flatten() {
@@ -237,7 +305,7 @@ impl Watcher {
         let folder = super::list_folder(project).map_err(|_| StartRefusal::UnknownProject)?.to_string_lossy().into_owned();
         let list = self.list_of(&folder).ok_or(StartRefusal::UnknownTask)?;
         let task = find_task(&list.tasks, &r.task).map_err(|_| StartRefusal::UnknownTask)?;
-        if let Some(reason) = spool::not_startable(task.status, task_cli::blocked_by(task, &list.tasks).len()) {
+        if let Some(reason) = spool::not_startable(task.status, task_cli::blocked_by(task, &list.tasks).len(), task.session.is_some()) {
             return Err(reason);
         }
         if self.pending.values().any(|p| p.project == project.id && p.task == task.id) {
@@ -245,10 +313,11 @@ impl Watcher {
         }
         // Each list read once; one that cannot be read counts as running (in doubt, fewer starts).
         let lists: RefCell<HashMap<String, Option<TaskList>>> = RefCell::default();
+        let sessions = if self.started.iter().any(|s| s.session.is_some()) { tmux::session_names() } else { Some(Vec::new()) };
         let running = |s: &Started| {
             let mut lists = lists.borrow_mut();
             let list = lists.entry(s.folder.clone()).or_insert_with(|| self.list_of(&s.folder));
-            list.as_ref().is_none_or(|l| still_running(l, &s.task))
+            running(s, sessions.as_deref(), list.as_ref())
         };
         if !within_limits(&Limits { now: wall, started: &self.started, pending: self.pending.len(), running: &running }) {
             return Err(StartRefusal::RateLimited);
@@ -267,7 +336,7 @@ mod tests {
     use super::*;
 
     fn started(at: u64, task: &str) -> Started {
-        Started { at, project: "p".into(), task: task.into(), folder: "/f".into() }
+        Started { at, project: "p".into(), task: task.into(), folder: "/f".into(), session: None }
     }
 
     #[test]
@@ -309,5 +378,54 @@ mod tests {
         }
         assert!(still_running(&list, "a") && still_running(&list, "t"));
         assert!(!still_running(&list, "r") && !still_running(&list, "d") && !still_running(&list, "gone"));
+        // The terminal still open: running, whatever its status says (a status set from the
+        // command line frees no slot).
+        let with = Started { session: Some("tc_r".into()), ..started(1, "r") };
+        let open = ["tc_r".to_string()];
+        assert!(running(&with, Some(&open), Some(&list)));
+        assert!(!running(&with, Some(&[]), Some(&list)), "closed and in review: done");
+        assert!(running(&with, None, Some(&list)), "sessions unknown: in doubt running");
+        assert!(running(&started(1, "a"), Some(&[]), Some(&list)), "active, terminal closed");
+        assert!(running(&started(1, "r"), Some(&[]), None), "a list that cannot be read: in doubt running");
+        // An unreadable record fills the hour, and nothing more.
+        let full = hour_full(500);
+        assert!(full.iter().all(|s| !running(s, None, None)));
+        assert!(!within_limits(&Limits { now: 500, started: &full, pending: 0, running: &|s| running(s, None, None) }));
+        assert!(within_limits(&Limits { now: 500 + 3600, started: &full, pending: 0, running: &|s| running(s, None, None) }));
+    }
+
+    #[test]
+    fn a_late_answer_that_it_started_is_still_recorded() {
+        let dir = std::env::temp_dir().join(format!("tcanvas-late-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mut w = Watcher::new(dir.clone(), dir.join("projects.json"));
+        let pending = |task: &str| Pending { project: "p".into(), task: task.into(), folder: "/f".into(), since: Instant::now() };
+        w.given_up.insert("0000000000000001".into(), pending("late"));
+        w.given_up.insert("0000000000000002".into(), pending("refused"));
+        w.handle(Cmd::Answer { id: "0000000000000001".into(), outcome: StartTaskOutcome::Started { session: "tc_9".into() } }, &|_| {});
+        w.handle(Cmd::Answer { id: "0000000000000002".into(), outcome: StartTaskOutcome::Refused { reason: StartRefusal::Failed } }, &|_| {});
+        let recorded = read_started(&dir).unwrap();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!((recorded[0].task.as_str(), recorded[0].session.as_deref()), ("late", Some("tc_9")));
+        assert!(w.given_up.is_empty());
+        assert!(!dir.join("0000000000000001.answer").exists(), "already answered: nothing written for the command");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_unreadable_record_of_starts_is_an_error_and_a_missing_one_is_empty() {
+        let dir = std::env::temp_dir().join(format!("tcanvas-starts-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        assert_eq!(read_started(&dir), Ok(Vec::new()));
+        fs::write(dir.join(STARTS_FILE), "{ not json").unwrap();
+        assert_eq!(read_started(&dir), Err(()));
+        write_started(&dir, &[started(5, "t")]);
+        assert_eq!(read_started(&dir), Ok(vec![started(5, "t")]));
+        // An older record without a session reads.
+        fs::write(dir.join(STARTS_FILE), r#"[{"at":1,"project":"p","task":"t","folder":"/f"}]"#).unwrap();
+        assert_eq!(read_started(&dir), Ok(vec![started(1, "t")]));
+        let _ = fs::remove_dir_all(&dir);
     }
 }

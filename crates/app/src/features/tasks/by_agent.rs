@@ -1,14 +1,19 @@
 //! Starts asked by an agent (the dispatcher's `AgentEvent::StartTaskRequest`, handed over by the
 //! `dispatch` slice as `Event::StartTaskByAgent`): the same start as the tab's Start (same plan,
 //! same worktree creation, same recipe consent, same links), without any dialog. Whatever would
-//! need the user (no task command, a dependency not finished, a branch checked out again, no
-//! worktree, a problem in the plan) refuses the start instead of asking. The card opens behind
-//! (`TaskCard::by_agent`): never the keyboard, the view, the open project nor full screen. One start
-//! per task at a time; each answered once (`Event::AgentStartAnswered`), when the card exists.
+//! need the user refuses the start instead of asking, with a typed reason the dispatcher can put in
+//! words: no task command (`NoTaskCommand`), a folder outside git (`NotAGitRepo`), a branch checked
+//! out again (`BranchExists`), a dependency not finished or a task started before
+//! (`NotStartable`), the rest (no folder, a read-only list, the shell, an older agent, a command
+//! refused, the main checkout as the task's worktree: `NeedsPerson`). The card opens behind
+//! (`TaskCard::by_agent`): never the keyboard, the view, the open project nor full screen. One
+//! start per task at a time; each answered once (`Event::AgentStartAnswered`), `Started` once its
+//! card really exists, `Failed` with its reason in words (a toast says it). Turning "Let agents
+//! start tasks" off refuses the starts not launched yet.
 
 use std::time::{Duration, Instant};
 
-use protocol::{Author, SESSION_PREFIX, StartRefusal, StartTaskOutcome, TaskOp};
+use protocol::{Author, Problem, SESSION_PREFIX, StartRefusal, StartTaskOutcome, TaskOp};
 
 use super::logic::find;
 use super::start::{self, Blocked, Branch, RowAction, Target};
@@ -21,8 +26,9 @@ use crate::shell::world::{CardId, ProjectId, World};
 /// A start not launched within this time (its plan never came) is refused.
 const PLAN_LIMIT: Duration = Duration::from_secs(60);
 /// A start launched whose card did not open within this time (a worktree creation, a recipe) is
-/// given up: refused, the start itself goes on.
-const OPEN_LIMIT: Duration = Duration::from_secs(15 * 60);
+/// given up: refused, the start itself goes on. Shorter than the agent's own wait
+/// (`START_ANSWER_LIMIT_SECS`), so that this answer comes first.
+const OPEN_LIMIT: Duration = Duration::from_secs(protocol::dispatch::START_OPEN_LIMIT_SECS);
 
 /// A start asked by an agent, until its card opens or it is refused.
 pub(super) struct AgentStart {
@@ -41,7 +47,17 @@ pub(super) struct AgentStart {
 pub fn refusal_of(blocked: &Blocked) -> StartRefusal {
     match blocked {
         Blocked::Starting | Blocked::Waiting | Blocked::AgentOffline => StartRefusal::AppBusy,
-        Blocked::NoFolder | Blocked::AgentTooOld | Blocked::ReadOnly | Blocked::Shell => StartRefusal::NotStartable,
+        Blocked::NoFolder | Blocked::AgentTooOld | Blocked::ReadOnly | Blocked::Shell => StartRefusal::NeedsPerson,
+    }
+}
+
+/// A worktree's problem as told to the agent: what the person must settle, else a failure (its
+/// reason in words).
+pub fn problem_refusal(problem: &Problem) -> (StartRefusal, Option<String>) {
+    match problem {
+        Problem::NotAGitRepo => (StartRefusal::NotAGitRepo, None),
+        Problem::BranchExists { .. } | Problem::BranchCheckedOut { .. } => (StartRefusal::BranchExists, None),
+        other => (StartRefusal::Failed, Some(t().problem(other))),
     }
 }
 
@@ -51,8 +67,8 @@ pub fn names(task: &protocol::Task, wanted: &str) -> bool {
     !wanted.is_empty() && (task.reference == wanted || task.id == wanted)
 }
 
-fn answer(out: &mut Vec<Event>, request: &str, project: &str, title: Option<String>, outcome: StartTaskOutcome) {
-    out.push(Event::AgentStartAnswered { request: request.to_string(), project: project.to_string(), title, outcome });
+fn answer(out: &mut Vec<Event>, request: &str, project: &str, title: Option<String>, outcome: StartTaskOutcome, why: Option<String>) {
+    out.push(Event::AgentStartAnswered { request: request.to_string(), project: project.to_string(), title, outcome, why });
 }
 
 fn refused(reason: StartRefusal) -> StartTaskOutcome {
@@ -62,29 +78,27 @@ fn refused(reason: StartRefusal) -> StartTaskOutcome {
 impl Tasks {
     /// An agent asks to start `task` of the group `project`.
     pub(super) fn start_by_agent(&mut self, world: &World, request: &str, project: &str, task: &str, requested_by: Option<&str>, out: &mut Vec<Event>) {
-        let Some(group) = world.project(project) else {
-            return answer(out, request, project, None, refused(StartRefusal::UnknownProject));
-        };
+        let no = |out: &mut Vec<Event>, title: Option<String>, reason| answer(out, request, project, title, refused(reason), None);
+        let Some(group) = world.project(project) else { return no(out, None, StartRefusal::UnknownProject) };
         // Its list is not read yet: soon.
-        let Some(board) = self.boards.get(project) else {
-            return answer(out, request, project, None, refused(StartRefusal::AppBusy));
-        };
+        let Some(board) = self.boards.get(project) else { return no(out, None, StartRefusal::AppBusy) };
         let Some(found) = board.list.as_ref().and_then(|l| l.tasks.iter().find(|t| t.removed.is_none() && names(t, task))).cloned() else {
-            return answer(out, request, project, None, refused(StartRefusal::UnknownTask));
+            return no(out, None, StartRefusal::UnknownTask);
         };
         let title = Some(start::one_line(&found.title));
         let busy = self.agent_starts.contains_key(&found.id) || self.starts.contains_key(&found.id) || self.starter.as_ref().is_some_and(|s| s.task == found.id);
         if busy {
-            return answer(out, request, project, title, refused(StartRefusal::AppBusy));
+            return no(out, title, StartRefusal::AppBusy);
         }
-        if !matches!(start::row_action(&found, world), RowAction::Start | RowAction::Resume) {
-            return answer(out, request, project, title, refused(StartRefusal::NotStartable));
+        // Started before (it has a terminal): resuming it is the person's call.
+        if found.session.is_some() || !matches!(start::row_action(&found, world), RowAction::Start | RowAction::Resume) {
+            return no(out, title, StartRefusal::NotStartable);
         }
         if let Some(blocked) = self.start_blocked(world, project, &found.id) {
-            return answer(out, request, project, title, refused(refusal_of(&blocked)));
+            return no(out, title, refusal_of(&blocked));
         }
         if start::task_template(group).is_none() {
-            return answer(out, request, project, title, refused(StartRefusal::NotStartable));
+            return no(out, title, StartRefusal::NoTaskCommand);
         }
         let starter = Starter::new(project.to_string(), found.id.clone(), false, group.task_settings.clone());
         let start = AgentStart {
@@ -105,17 +119,23 @@ impl Tasks {
     pub(super) fn agent_step(&mut self, world: &World, task: &str, out: &mut Vec<Event>) {
         let Some(mut a) = self.agent_starts.remove(task) else { return };
         let now = Instant::now();
+        let failed = |why: &str| (refused(StartRefusal::Failed), Some(why.to_string()));
         if a.card.is_some() {
             if now.duration_since(a.since) >= OPEN_LIMIT {
-                answer(out, &a.request, &a.project, Some(a.title), refused(StartRefusal::Failed));
+                let (outcome, why) = failed(t().dispatch_why_open_late);
+                answer(out, &a.request, &a.project, Some(a.title), outcome, why);
             } else {
                 self.agent_starts.insert(task.to_string(), a);
             }
             return;
         }
+        // Turned off meanwhile: what is not launched yet does not go.
+        if !world.settings.agents_start_tasks {
+            return answer(out, &a.request, &a.project, Some(a.title), refused(StartRefusal::Disabled), None);
+        }
         let found = self.boards.get(&a.project).and_then(|b| b.list.as_ref()).and_then(|l| find(&l.tasks, task)).filter(|t| t.removed.is_none()).cloned();
         let (Some(project), Some(found)) = (world.project(&a.project).cloned(), found) else {
-            return answer(out, &a.request, &a.project, Some(a.title), refused(StartRefusal::UnknownTask));
+            return answer(out, &a.request, &a.project, Some(a.title), refused(StartRefusal::UnknownTask), None);
         };
         let before = a.starter.folder_choice.clone();
         let mut p = self.prepare(&mut a.starter, &project, &found, out, now);
@@ -123,27 +143,43 @@ impl Tasks {
         if a.starter.folder_choice != before {
             p = self.prepare(&mut a.starter, &project, &found, out, now);
         }
-        let needs_user = !p.waits.is_empty() || p.target == Target::Plain || matches!(p.branch, Some(Branch::Existing { .. }));
-        let failed = matches!(p.branch, Some(Branch::NoBase)) || p.plan.as_ref().is_some_and(|plan| !plan.problems.is_empty());
-        let outcome = if failed {
-            Some(refused(StartRefusal::Failed))
-        } else if needs_user || p.refused() || p.template.is_none() {
-            Some(refused(StartRefusal::NotStartable))
+        // Never the person's main checkout, even when the task names it as its worktree.
+        let main_checkout = match &p.target {
+            Target::Reuse { path, .. } => self.repos.get(&project.id).and_then(|r| r.as_ref()).is_some_and(|l| l.worktrees.iter().any(|w| w.main && start::same_path(&w.path, path))),
+            _ => false,
+        };
+        let problem = p.plan.as_ref().and_then(|plan| plan.problems.iter().find(|q| !matches!(q, Problem::DestinationExists { .. }) || plan.free_folder.is_none()));
+        let outcome = if p.template.is_none() {
+            Some((refused(StartRefusal::NoTaskCommand), None))
+        } else if p.target == Target::Plain {
+            Some((refused(StartRefusal::NotAGitRepo), None))
+        } else if matches!(p.branch, Some(Branch::Existing { .. })) {
+            Some((refused(StartRefusal::BranchExists), None))
+        } else if !p.waits.is_empty() {
+            Some((refused(StartRefusal::NotStartable), None))
+        } else if main_checkout || matches!(p.branch, Some(Branch::NoBase)) {
+            Some((refused(StartRefusal::NeedsPerson), None))
+        } else if let Some(problem) = problem {
+            let (reason, why) = problem_refusal(problem);
+            Some((refused(reason), why))
+        } else if p.refused() {
+            // A task command tcanvas refuses.
+            Some((refused(StartRefusal::NeedsPerson), None))
         } else if p.ready() {
             match self.launch(&a.starter, &project, &found, &p, true, out) {
                 Some(card) => {
                     a.card = Some(card);
                     None
                 }
-                None => Some(refused(StartRefusal::AppBusy)),
+                None => Some((refused(StartRefusal::AppBusy), None)),
             }
         } else if now.duration_since(a.since) >= PLAN_LIMIT {
-            Some(refused(StartRefusal::Failed))
+            Some(failed(t().dispatch_why_plan_late))
         } else {
             None
         };
         match outcome {
-            Some(outcome) => answer(out, &a.request, &a.project, Some(a.title), outcome),
+            Some((outcome, why)) => answer(out, &a.request, &a.project, Some(a.title), outcome, why),
             None => {
                 self.agent_starts.insert(task.to_string(), a);
             }
@@ -165,20 +201,26 @@ impl Tasks {
         }
     }
 
-    /// A task's card opened: the agent's start it was for is answered, and the task says who
-    /// started it (a note).
-    pub(super) fn agent_card_opened(&mut self, card: &str, out: &mut Vec<Event>) {
+    /// A task's card was asked for (`terminal_card` handled it first): the agent's start it was for
+    /// is answered (`Started` only when the card really exists), and the task says who started it
+    /// (a note).
+    pub(super) fn agent_card_opened(&mut self, world: &World, card: &str, out: &mut Vec<Event>) {
         let Some(task) = self.agent_starts.iter().find(|(_, a)| a.card.as_deref() == Some(card)).map(|(task, _)| task.clone()) else { return };
         let a = self.agent_starts.remove(&task).expect("just found");
+        if world.card(card).is_none() {
+            return answer(out, &a.request, &a.project, Some(a.title), refused(StartRefusal::Failed), Some(t().dispatch_why_no_card.into()));
+        }
         let note = TaskOp::AddNote { task: task.clone(), text: (t().dispatch_task_note)(a.requested_by.as_deref()), author: Author::Agent };
         self.send(&a.project, note, None, Pending::Silent, out);
-        answer(out, &a.request, &a.project, Some(a.title), StartTaskOutcome::Started { session: format!("{SESSION_PREFIX}{card}") });
+        answer(out, &a.request, &a.project, Some(a.title), StartTaskOutcome::Started { session: format!("{SESSION_PREFIX}{card}") }, None);
     }
 
-    /// The worktree of an agent's start was not created: refused. Whether it was one.
-    pub(super) fn agent_failed(&mut self, task: &str, out: &mut Vec<Event>) -> bool {
+    /// The worktree of an agent's start was not created: refused, typed when the person must
+    /// settle it, else a failure with its reason. Whether it was one.
+    pub(super) fn agent_failed(&mut self, task: &str, problem: &Problem, out: &mut Vec<Event>) -> bool {
         let Some(a) = self.agent_starts.remove(task) else { return false };
-        answer(out, &a.request, &a.project, Some(a.title), refused(StartRefusal::Failed));
+        let (reason, why) = problem_refusal(problem);
+        answer(out, &a.request, &a.project, Some(a.title), refused(reason), why);
         true
     }
 
@@ -201,6 +243,7 @@ mod tests {
         p.id = "shop".into();
         p.cwd = Some("/home/me/shop".into());
         p.templates.push(CommandTemplate { name: "Claude".into(), command: "claude \"$TCANVAS_TASK\"".into(), task: true });
+        w.settings.agents_start_tasks = true;
         w
     }
 
@@ -302,6 +345,35 @@ mod tests {
         })
     }
 
+    fn why(out: &[Event]) -> Option<String> {
+        out.iter().find_map(|e| match e {
+            Event::AgentStartAnswered { why, .. } => why.clone(),
+            _ => None,
+        })
+    }
+
+    fn planned_spec(out: &[Event]) -> crate::shell::event::TaskWorktreeSpec {
+        out.iter()
+            .find_map(|e| match e {
+                Event::PlanTaskWorktree(s) => Some((**s).clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("planned: {out:?}"))
+    }
+
+    fn plan_of(spec: crate::shell::event::TaskWorktreeSpec) -> TaskWorktreePlan {
+        TaskWorktreePlan {
+            spec,
+            branches: vec![LocalBranch { name: "main".into(), checked_out: Some("/home/me/shop".into()) }],
+            default_branch: Some("main".into()),
+            path: Some("/home/me/wt/x".into()),
+            free_folder: None,
+            exclude: None,
+            problems: vec![],
+            recipe: None,
+        }
+    }
+
     #[test]
     fn unknown_projects_and_tasks_are_refused() {
         crate::shell::i18n::set(crate::shell::i18n::Lang::Fr);
@@ -325,8 +397,73 @@ mod tests {
         let (mut slice, mut w) = ready(vec![task("a", "k3f")]);
         w.projects[0].templates.clear();
         let out = ask(&mut slice, &mut w, "r", "k3f");
-        assert_eq!(answered(&out), Some(("r".into(), refused(StartRefusal::NotStartable))));
+        assert_eq!(answered(&out), Some(("r".into(), refused(StartRefusal::NoTaskCommand))));
         assert!(!slice.has_dialog() && !slice.starting(), "no dialog for an agent");
+    }
+
+    #[test]
+    fn what_the_person_must_settle_is_typed() {
+        crate::shell::i18n::set(crate::shell::i18n::Lang::Fr);
+        // Started before: it has a terminal.
+        let mut linked = task("a", "k3f");
+        linked.session = Some("tc_old".into());
+        let (mut slice, mut w) = ready(vec![linked]);
+        assert_eq!(answered(&ask(&mut slice, &mut w, "r", "k3f")), Some(("r".into(), refused(StartRefusal::NotStartable))));
+        // The task names the person's main checkout as its worktree: never used.
+        let mut main = task("m", "m11");
+        main.worktree = Some("/home/me/shop".into());
+        let (mut slice, mut w) = ready(vec![main]);
+        let out = ask(&mut slice, &mut w, "r", "m11");
+        assert_eq!(answered(&out), Some(("r".into(), refused(StartRefusal::NeedsPerson))));
+        assert!(!out.iter().any(|e| matches!(e, Event::NewTaskCard(_))));
+        // A folder outside git.
+        let (mut slice, mut w) = ready(vec![task("a", "k3f")]);
+        slice.repos.insert("shop".into(), None);
+        let out = ask(&mut slice, &mut w, "r", "k3f");
+        assert_eq!(answered(&out), Some(("r".into(), refused(StartRefusal::NotAGitRepo))));
+        // A branch to check out again.
+        let mut again = task("a", "k3f");
+        again.branch = Some("task/old".into());
+        let (mut slice, mut w) = ready(vec![again]);
+        let spec = planned_spec(&ask(&mut slice, &mut w, "r", "k3f"));
+        let plan = TaskWorktreePlan { branches: vec![LocalBranch { name: "task/old".into(), checked_out: None }], ..plan_of(spec) };
+        let mut out = vec![];
+        slice.handle(&Event::TaskWorktreePlanned(Box::new(plan)), &mut w, &mut out);
+        assert_eq!(answered(&out), Some(("r".into(), refused(StartRefusal::BranchExists))));
+    }
+
+    #[test]
+    fn turning_the_setting_off_refuses_the_starts_not_launched_yet() {
+        crate::shell::i18n::set(crate::shell::i18n::Lang::Fr);
+        let (mut slice, mut w) = ready(vec![task("a", "k3f")]);
+        let out = ask(&mut slice, &mut w, "r1", "k3f");
+        assert_eq!(answered(&out), None, "waits for its plan");
+        w.settings.agents_start_tasks = false;
+        let mut out = vec![];
+        slice.agent_tick(&w, &mut out);
+        assert_eq!(answered(&out), Some(("r1".into(), refused(StartRefusal::Disabled))));
+        assert!(!slice.agent_starting("a"));
+    }
+
+    #[test]
+    fn started_only_once_the_card_really_exists() {
+        crate::shell::i18n::set(crate::shell::i18n::Lang::Fr);
+        let mut b = task("b", "b22");
+        b.worktree = Some("/home/me/wt/b".into());
+        let (mut slice, mut w) = ready(vec![b]);
+        let out = ask(&mut slice, &mut w, "r1", "b22");
+        let card = out
+            .iter()
+            .find_map(|e| match e {
+                Event::NewTaskCard(c) => Some(c.clone()),
+                _ => None,
+            })
+            .expect("the card asked for");
+        // `terminal_card` could not make it (its project went away meanwhile).
+        let mut out = vec![];
+        slice.handle(&Event::NewTaskCard(card), &mut w, &mut out);
+        assert_eq!(answered(&out), Some(("r1".into(), refused(StartRefusal::Failed))));
+        assert_eq!(why(&out).as_deref(), Some(t().dispatch_why_no_card));
     }
 
     #[test]
@@ -350,6 +487,10 @@ mod tests {
         // Asked again meanwhile: one start per task.
         let again = ask(&mut slice, &mut w, "r2", "b22");
         assert_eq!(answered(&again), Some(("r2".into(), refused(StartRefusal::AppBusy))));
+        // `terminal_card` made it first.
+        let mut made = crate::shell::world::Card::with_id(card.card.clone(), Some(card.cwd.clone()));
+        made.project = Some("shop".into());
+        w.cards.push(made);
         let mut out = vec![];
         slice.handle(&Event::NewTaskCard(card.clone()), &mut w, &mut out);
         assert_eq!(answered(&out), Some(("r1".into(), StartTaskOutcome::Started { session: format!("{SESSION_PREFIX}{}", card.card) })));
@@ -396,9 +537,18 @@ mod tests {
             .unwrap_or_else(|| panic!("created: {out:?}"));
         assert!(order.card.by_agent && !order.run_setup);
         let mut out = vec![];
-        slice.handle(&Event::TaskWorktreeFailed { project: "shop".into(), task: "a".into(), problem: protocol::Problem::NotAGitRepo }, &mut w, &mut out);
+        let problem = protocol::Problem::DirNotFound { path: "/home/me/wt".into() };
+        slice.handle(&Event::TaskWorktreeFailed { project: "shop".into(), task: "a".into(), problem: problem.clone() }, &mut w, &mut out);
         assert_eq!(answered(&out), Some(("r1".into(), refused(StartRefusal::Failed))));
+        assert_eq!(why(&out), Some(t().problem(&problem)), "the reason, for the toast");
         assert!(!slice.starting() && !slice.has_dialog(), "no start dialog opens for an agent's start");
+        // A branch found taken: typed, for the person.
+        let spec = planned_spec(&ask(&mut slice, &mut w, "r3", "k3f"));
+        let mut out = vec![];
+        slice.handle(&Event::TaskWorktreePlanned(Box::new(plan_of(spec))), &mut w, &mut out);
+        let mut out = vec![];
+        slice.handle(&Event::TaskWorktreeFailed { project: "shop".into(), task: "a".into(), problem: protocol::Problem::BranchExists { branch: "task/x".into() } }, &mut w, &mut out);
+        assert_eq!(answered(&out), Some(("r3".into(), refused(StartRefusal::BranchExists))));
         // A plan with a problem: refused at once.
         let out = ask(&mut slice, &mut w, "r2", "k3f");
         let spec = out
@@ -411,7 +561,7 @@ mod tests {
         let bad = TaskWorktreePlan { spec, problems: vec![protocol::Problem::NotAGitRepo], ..plan };
         let mut out = vec![];
         slice.handle(&Event::TaskWorktreePlanned(Box::new(bad)), &mut w, &mut out);
-        assert_eq!(answered(&out), Some(("r2".into(), refused(StartRefusal::Failed))));
+        assert_eq!(answered(&out), Some(("r2".into(), refused(StartRefusal::NotAGitRepo))));
     }
 
     #[test]

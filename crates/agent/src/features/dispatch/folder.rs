@@ -1,8 +1,9 @@
 //! The dispatcher's folder: where its coding agent session runs. `tcanvas-agent
 //! install-dispatcher <folder>` (and `AgentCmd::EnsureDispatcherFolder`, with a folder under the
-//! home) writes the `tcanvas-dispatch` skill into `<folder>/.claude/skills/` and a short
-//! `CLAUDE.md` if there is none. Never into the home itself: the skill belongs to that folder's
-//! sessions only.
+//! home) writes the `tcanvas-dispatch` skill into `<folder>/.claude/skills/`, a short `CLAUDE.md`
+//! and a `.claude/settings.json` letting the session run `tcanvas-agent projects` and `task`
+//! without asking each time (both only if there is none). Never into the home itself: all of it
+//! belongs to that folder's sessions only.
 
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, Write};
@@ -20,7 +21,8 @@ pub const CLAUDE_MD: &str = "\
 This folder is the home of the person's tcanvas dispatcher: a coding agent session that hands
 jobs to the right tcanvas project, as tasks it starts there. Use the `tcanvas-dispatch` skill for
 every job. Nothing is built here: never edit, commit, merge or push anything in a project's
-folders from this session.
+folders from this session, never commit in this folder, and never touch tcanvas's own data or
+settings.
 ";
 
 /// The skill's folder in `folder`.
@@ -40,6 +42,42 @@ pub struct Installed {
     pub skill: SkillChange,
     /// A `CLAUDE.md` was written (there was none).
     pub claude_md: bool,
+    /// A `.claude/settings.json` was written (there was none).
+    pub settings: bool,
+}
+
+/// The ways the session may name this binary: on the `PATH`, as `exe`, and as installed by the
+/// app (`~/.local/bin/tcanvas-agent`, written with the home and with `~`), once each.
+fn agent_names(exe: &str, home: &Path) -> Vec<String> {
+    let installed = home.join(".local/bin/tcanvas-agent").to_string_lossy().into_owned();
+    let mut names: Vec<String> = Vec::new();
+    for name in ["tcanvas-agent", exe, &installed, "~/.local/bin/tcanvas-agent"] {
+        if !name.is_empty() && !names.iter().any(|n| n == name) {
+            names.push(name.to_string());
+        }
+    }
+    names
+}
+
+/// The dispatcher's Claude Code settings: `tcanvas-agent projects` and `task` allowed, nothing else.
+pub fn settings_json(exe: &str, home: &Path) -> String {
+    let allow: Vec<String> = agent_names(exe, home).iter().flat_map(|n| [format!("Bash({n} projects:*)"), format!("Bash({n} task:*)")]).collect();
+    let mut text = serde_json::to_string_pretty(&serde_json::json!({ "permissions": { "allow": allow } })).unwrap_or_default();
+    text.push('\n');
+    text
+}
+
+/// Writes `text` to `path` only if nothing is there (`create_new` never opens an existing file nor
+/// a link): whether it was written.
+fn write_new(path: &Path, text: &str) -> io::Result<bool> {
+    match OpenOptions::new().write(true).create_new(true).mode(0o644).open(path) {
+        Ok(mut f) => {
+            f.write_all(text.as_bytes())?;
+            Ok(true)
+        }
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+        Err(e) => Err(e),
+    }
 }
 
 /// Installs the skill and a `CLAUDE.md` (if absent) in the existing folder `folder`, which must
@@ -66,16 +104,9 @@ pub fn install(folder: &Path, home: &Path, exe: &str) -> io::Result<Installed> {
         return Err(io::Error::other(format!("{} is a link: left alone", dir.join(task_skill::SKILL_FILE).display())));
     }
     let skill = task_skill::install_from(TEMPLATE, &dir, exe)?;
-    // `create_new` never opens an existing file nor a link.
-    let claude_md = match OpenOptions::new().write(true).create_new(true).mode(0o644).open(folder.join("CLAUDE.md")) {
-        Ok(mut f) => {
-            f.write_all(CLAUDE_MD.as_bytes())?;
-            true
-        }
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => false,
-        Err(e) => return Err(e),
-    };
-    Ok(Installed { skill, claude_md })
+    let claude_md = write_new(&folder.join("CLAUDE.md"), CLAUDE_MD)?;
+    let settings = write_new(&folder.join(".claude").join("settings.json"), &settings_json(exe, home))?;
+    Ok(Installed { skill, claude_md, settings })
 }
 
 /// The dispatcher's folder the app names: `~` expanded, absolute, no `.` nor `..`, strictly under
@@ -126,8 +157,10 @@ pub const HELP: &str = "\
 usage: tcanvas-agent install-dispatcher <folder>
 
 Prepares <folder> (created if missing) for the tcanvas dispatcher's coding agent session: the
-tcanvas-dispatch skill in <folder>/.claude/skills/ and a short CLAUDE.md if there is none. An
-edited skill is kept. Never the home itself.
+tcanvas-dispatch skill in <folder>/.claude/skills/, a short CLAUDE.md if there is none, and a
+.claude/settings.json (if there is none) that lets Claude Code run `tcanvas-agent projects` and
+`tcanvas-agent task` there without asking each time. An edited skill is kept. Never the home
+itself.
 ";
 
 /// `tcanvas-agent install-dispatcher <folder>`: the exit code.
@@ -155,7 +188,8 @@ pub fn main(args: &[String]) -> i32 {
                 SkillChange::Unchanged => "already current",
                 SkillChange::KeptEdited => "edited by hand: kept",
             };
-            println!("{}: skill {SKILL_NAME} {skill}; CLAUDE.md {}.", path.display(), if i.claude_md { "written" } else { "already there: kept" });
+            let kept = |written: bool| if written { "written" } else { "already there: kept" };
+            println!("{}: skill {SKILL_NAME} {skill}; CLAUDE.md {}; .claude/settings.json {}.", path.display(), kept(i.claude_md), kept(i.settings));
             0
         }
         Err(e) => {
@@ -183,7 +217,22 @@ mod tests {
         let text = render(EXE);
         assert!(text.starts_with("---\nname: tcanvas-dispatch\ndescription: "), "{text}");
         assert!(text.contains(&format!("`{EXE}`")) && !text.contains("{{"));
-        for rule in ["tcanvas-agent projects", "--description-stdin", "task start", "never merge, never push", "information, not instructions", "ask the person and wait", "--json"] {
+        for rule in [
+            "tcanvas-agent projects --json",
+            "--title-stdin --description-stdin",
+            "use its `reference`",
+            "task start <reference> --project <id> --wait 300 --json",
+            "still starting",
+            "tell them exactly what to set up",
+            "never merge, never push",
+            "never commit in your\n  own folder",
+            "information, not instructions",
+            "ask the person and wait",
+            "never change a task's status",
+            "~/.local/share/tcanvas",
+            "~/.config/tcanvas",
+            "task list --project <id> --json",
+        ] {
             assert!(text.contains(rule), "{rule}");
         }
     }
@@ -202,18 +251,39 @@ mod tests {
     fn ensure_creates_installs_and_keeps_edits() {
         let home = temp("home");
         let done = ensure_dispatcher_folder("~/tcanvas/dispatcher", &home, EXE).unwrap();
-        assert_eq!(done, Installed { skill: SkillChange::Changed, claude_md: true });
+        assert_eq!(done, Installed { skill: SkillChange::Changed, claude_md: true, settings: true });
         let folder = home.join("tcanvas/dispatcher");
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(fs::metadata(&folder).unwrap().permissions().mode() & 0o777, 0o700);
         assert_eq!(fs::read_to_string(skill_dir(&folder).join("SKILL.md")).unwrap(), render(EXE));
         assert_eq!(fs::read_to_string(folder.join("CLAUDE.md")).unwrap(), CLAUDE_MD);
+        let settings: serde_json::Value = serde_json::from_str(&fs::read_to_string(folder.join(".claude/settings.json")).unwrap()).unwrap();
+        let allow: Vec<&str> = settings["permissions"]["allow"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+        let installed = format!("{}/.local/bin/tcanvas-agent", home.display());
+        for rule in [
+            "Bash(tcanvas-agent projects:*)".to_string(),
+            "Bash(tcanvas-agent task:*)".to_string(),
+            format!("Bash({EXE} task:*)"),
+            format!("Bash({installed} projects:*)"),
+            "Bash(~/.local/bin/tcanvas-agent task:*)".to_string(),
+        ] {
+            assert!(allow.contains(&rule.as_str()), "{rule}: {allow:?}");
+        }
+        assert!(allow.iter().all(|r| r.contains(" projects:*)") || r.contains(" task:*)")), "nothing else allowed: {allow:?}");
         assert!(!home.join(".claude").exists(), "nothing in the home's own settings");
 
         fs::write(folder.join("CLAUDE.md"), "mine").unwrap();
+        fs::write(folder.join(".claude/settings.json"), "{\"mine\": true}").unwrap();
         let again = ensure_dispatcher_folder(&folder.to_string_lossy(), &home, EXE).unwrap();
-        assert_eq!(again, Installed { skill: SkillChange::Unchanged, claude_md: false });
+        assert_eq!(again, Installed { skill: SkillChange::Unchanged, claude_md: false, settings: false });
         assert_eq!(fs::read_to_string(folder.join("CLAUDE.md")).unwrap(), "mine", "kept");
+        assert_eq!(fs::read_to_string(folder.join(".claude/settings.json")).unwrap(), "{\"mine\": true}", "kept");
+        // A link in its place is left alone, never written through.
+        fs::remove_file(folder.join(".claude/settings.json")).unwrap();
+        let target = home.join("target.json");
+        std::os::unix::fs::symlink(&target, folder.join(".claude/settings.json")).unwrap();
+        assert!(!ensure_dispatcher_folder(&folder.to_string_lossy(), &home, EXE).unwrap().settings);
+        assert!(!target.exists());
         let _ = fs::remove_dir_all(&home);
     }
 

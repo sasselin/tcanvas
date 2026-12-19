@@ -476,7 +476,7 @@ impl Tasks {
     pub(super) fn worktree_failed(&mut self, world: &World, project: &str, task: &str, problem: &Problem, events: &mut Vec<Event>) {
         let Some(st) = self.starts.remove(task) else { return };
         // Asked by an agent: refused to it, said in the panel, and no dialog opens.
-        if self.agent_failed(task, events) {
+        if self.agent_failed(task, problem, events) {
             self.error = Some((project.to_string(), (t().start_failed)(&st.reference, &t().problem(problem))));
             return;
         }

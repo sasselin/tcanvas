@@ -260,7 +260,10 @@ fn projects_task_project_and_starts_through_the_app() {
     serve.send(&AgentCmd::StartTaskAnswer { id, outcome: StartTaskOutcome::Refused { reason: StartRefusal::Disabled } });
     let out = cli.wait_with_output().unwrap();
     assert_eq!(out.status.code(), Some(1));
-    assert_eq!(text(&out.stdout), format!("{{\"task\":\"{second}\",\"outcome\":{{\"kind\":\"Refused\",\"reason\":\"disabled\"}}}}\n"));
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["task"].as_str(), Some(second.as_str()));
+    assert_eq!(serde_json::from_value::<StartTaskOutcome>(json["outcome"].clone()).unwrap(), StartTaskOutcome::Refused { reason: StartRefusal::Disabled });
+    assert!(json["message"].as_str().unwrap().contains("Let agents start tasks"), "{json}");
 
     // One pending request per task: the second one is refused while the first waits.
     let cli = w.command(&["task", "start", &second, "--project", "p1"]).stdout(Stdio::piped()).spawn().unwrap();
@@ -366,6 +369,8 @@ fn the_dispatcher_folder_is_prepared_under_the_home_only() {
     let skill = std::fs::read_to_string(folder.join(".claude/skills/tcanvas-dispatch/SKILL.md")).unwrap();
     assert!(skill.starts_with("---\nname: tcanvas-dispatch\n") && skill.contains(AGENT), "{skill}");
     assert!(std::fs::read_to_string(folder.join("CLAUDE.md")).unwrap().contains("tcanvas-dispatch"));
+    let settings = std::fs::read_to_string(folder.join(".claude/settings.json")).unwrap();
+    assert!(settings.contains("Bash(tcanvas-agent task:*)") && settings.contains(&format!("Bash({AGENT} projects:*)")), "{settings}");
     assert!(!w.home.join(".claude").exists(), "nothing in the home's own settings");
 
     let outside = w.tmp.0.join("elsewhere").display().to_string();
@@ -408,6 +413,135 @@ fn a_request_names_the_tmux_session_it_came_from() {
     serve.send(&AgentCmd::StartTaskAnswer { id, outcome: StartTaskOutcome::Started { session: "tc_7".into() } });
     wait_for("the command's output", || std::fs::read_to_string(&out_file).is_ok_and(|t| t.contains("Started")));
     drop(cleanup);
+}
+
+impl World {
+    /// Runs the agent with `input` on its standard input.
+    fn run_with(&self, args: &[&str], input: &str) -> Output {
+        let mut child = self.command(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        child.wait_with_output().unwrap()
+    }
+}
+
+/// Projects stored with `~` keep their folder; what writes names a project exactly; titles come
+/// from the standard input; `task start --json` answers JSON whatever happens.
+#[test]
+fn tilde_folders_exact_names_titles_on_stdin_and_json_failures() {
+    let Some(w) = World::new("words") else { return };
+    let notes = w.home.join("notes");
+    std::fs::create_dir_all(&notes).unwrap();
+    git(&notes, &["init", "-q", "-b", "main"]);
+    let mut serve = w.serve();
+    let mut projects = w.projects();
+    projects.push(ProjectEntry { id: "p3".into(), name: "Notes".into(), folders: vec!["~/notes".into()] });
+    serve.send(&AgentCmd::SetProjects { projects });
+    wait_for("the projects", || w.run(&["projects", "--json"]).status.success());
+    let json: Vec<ProjectEntry> = serde_json::from_slice(&w.run(&["projects", "--json"]).stdout).unwrap();
+    assert_eq!(json[2].folders, vec![notes.display().to_string()], "~ is the home");
+
+    // The title (and the description) on the standard input, never in the command line.
+    let out = w.run_with(&["task", "add", "--title-stdin", "--description-stdin", "--project", "p3", "--status", "todo", "--json"], "Fix $(rm -rf ~) in the notes\nThe goal.\n\nDone when it works.\n");
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let task: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(task["title"].as_str(), Some("Fix $(rm -rf ~) in the notes"));
+    assert_eq!(task["description"].as_str(), Some("The goal.\n\nDone when it works."));
+    let reference = task["reference"].as_str().unwrap().to_string();
+    let out = w.run_with(&["task", "add", "--title-stdin", "--project", "Notes"], "Only a title\n");
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let out = w.run(&["task", "list", "--project", "~/notes"]);
+    assert!(text(&out.stdout).contains("Only a title") && text(&out.stdout).contains("in the notes"), "{}", text(&out.stdout));
+
+    // A start of a name only reads.
+    assert!(w.run(&["task", "list", "--project", "Not"]).status.success());
+    let out = w.run(&["task", "add", "Nope", "--project", "Not"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(text(&out.stderr).contains("No project named exactly \"Not\"") && text(&out.stderr).contains("Notes (id p3)"), "{}", text(&out.stderr));
+    let out = w.run(&["task", "start", &reference, "--project", "Not", "--json"]);
+    assert_eq!(out.status.code(), Some(1));
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {}", text(&out.stdout)));
+    assert!(json["outcome"].is_null() && json["message"].as_str().unwrap().contains("No project named exactly"), "{json}");
+
+    // No answer in time: still starting, said in words and in JSON.
+    let out = w.run(&["task", "start", &reference, "--project", "p3", "--wait", "1"]);
+    assert_eq!(out.status.code(), Some(3), "{}", text(&out.stderr));
+    assert!(text(&out.stderr).contains("still starting") && text(&out.stderr).contains(&format!("task show {reference} --project p3")), "{}", text(&out.stderr));
+    let (pending, ..) = serve.request();
+    serve.send(&AgentCmd::StartTaskAnswer { id: pending, outcome: StartTaskOutcome::Refused { reason: StartRefusal::NoTaskCommand } });
+    let only = w.run_with(&["task", "add", "--title-stdin", "--project", "p3", "--status", "todo"], "Another\n");
+    let other = text(&only.stdout).trim().trim_start_matches('#').to_string();
+    let out = w.run(&["task", "start", &other, "--project", "p3", "--wait", "1", "--json"]);
+    assert_eq!(out.status.code(), Some(3));
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["still_starting"].as_bool(), Some(true), "{json}");
+    let (pending, ..) = serve.request();
+    // Refused for a reason the person must settle: said with what to do.
+    let cli = w.command(&["task", "start", &reference, "--project", "p3"]).stdout(Stdio::piped()).spawn().unwrap();
+    let (id, ..) = serve.request();
+    serve.send(&AgentCmd::StartTaskAnswer { id, outcome: StartTaskOutcome::Refused { reason: StartRefusal::NoTaskCommand } });
+    let out = cli.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(text(&out.stdout).contains("The project Notes has no task command: the person sets one in its Tasks tab"), "{}", text(&out.stdout));
+    serve.send(&AgentCmd::StartTaskAnswer { id: pending, outcome: StartTaskOutcome::Refused { reason: StartRefusal::AppBusy } });
+}
+
+/// A record of the starts that cannot be read counts as an hour full of starts, and is written
+/// again.
+#[test]
+fn an_unreadable_record_of_starts_fills_the_hour() {
+    let Some(w) = World::new("corrupt") else { return };
+    std::fs::create_dir_all(w.spool()).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(w.spool(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(w.spool().join(".starts.json"), "{ not json").unwrap();
+    let mut serve = w.serve();
+    w.share(&mut serve);
+    let reference = w.add("Anything");
+    let out = w.run(&["task", "start", &reference, "--project", "p1", "--wait", "10"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(text(&out.stdout).contains("Too many tasks"), "{}", text(&out.stdout));
+    serve.no_request();
+    let written = std::fs::read(w.spool().join(".starts.json")).unwrap();
+    assert!(serde_json::from_slice::<serde_json::Value>(&written).is_ok_and(|v| v.as_array().is_some_and(|a| a.len() == 6)), "{}", text(&written));
+}
+
+/// A started task whose terminal is still open runs, whatever its status says: a status set from
+/// the command line frees no slot until the terminal closes.
+#[test]
+fn a_status_set_from_the_command_line_frees_no_slot_while_the_terminal_is_open() {
+    if !has("tmux") {
+        eprintln!("tmux missing: test skipped");
+        return;
+    }
+    let Some(w) = World::new("slots") else { return };
+    let mut tmux = Command::new("tmux");
+    tmux.args(["-L", &w.socket, "-f", "/dev/null", "new-session", "-d", "-s", "tc_alive", "sleep 600"]);
+    w.env(&mut tmux);
+    let started = tmux.status().unwrap();
+    let _cleanup = TmuxServer(w.socket.clone());
+    assert!(started.success());
+    let mut serve = w.serve();
+    w.share(&mut serve);
+    for i in 0..3 {
+        let reference = w.add(&format!("Task {i}"));
+        let cli = w.command(&["task", "start", &reference, "--project", "p1"]).stdout(Stdio::piped()).spawn().unwrap();
+        let (id, ..) = serve.request();
+        serve.send(&AgentCmd::StartTaskAnswer { id, outcome: StartTaskOutcome::Started { session: "tc_alive".into() } });
+        assert!(cli.wait_with_output().unwrap().status.success());
+        assert!(w.run(&["task", "status", &reference, "review", "--project", "p1"]).status.success());
+    }
+    let fourth = w.add("Fourth");
+    let out = w.run(&["task", "start", &fourth, "--project", "p1", "--wait", "10"]);
+    assert!(text(&out.stdout).contains("Too many tasks"), "the terminals are open: {}", text(&out.stdout));
+    serve.no_request();
+    let mut kill = Command::new("tmux");
+    kill.args(["-L", &w.socket, "kill-session", "-t", "=tc_alive"]);
+    w.env(&mut kill);
+    assert!(kill.status().unwrap().success());
+    let cli = w.command(&["task", "start", &fourth, "--project", "p1"]).stdout(Stdio::piped()).spawn().unwrap();
+    let (id, ..) = serve.request();
+    serve.send(&AgentCmd::StartTaskAnswer { id, outcome: StartTaskOutcome::Started { session: "tc_5".into() } });
+    assert!(cli.wait_with_output().unwrap().status.success());
 }
 
 /// Kills a throwaway tmux server, even on failure.

@@ -579,7 +579,7 @@ impl Tasks {
             }
             Event::StartTaskByAgent { request, project, task, requested_by } => self.start_by_agent(world, request, project, task, requested_by.as_deref(), out),
             // After `terminal_card`, which made it.
-            Event::NewTaskCard(card) => self.agent_card_opened(&card.card, out),
+            Event::NewTaskCard(card) => self.agent_card_opened(world, &card.card, out),
             Event::TaskWorktreeCreated { task, path, branch, .. } => self.worktree_created(task, path, branch, out),
             Event::TaskWorktreeFailed { project, task, problem } => self.worktree_failed(world, project, task, problem, out),
             Event::Agent(AgentEvent::Session(info)) => self.follow_session(info, out),
