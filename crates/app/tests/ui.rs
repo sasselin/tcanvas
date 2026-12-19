@@ -11981,6 +11981,38 @@ fn untrusted_activity_text_is_cut_and_written_out_in_accessibility_names() {
     }
 }
 
+/// Subagents named by their task: whatever the tasks, unique names, cut and written out.
+#[test]
+fn subagents_named_by_their_task_keep_unique_and_safe_names() {
+    use tcanvas::features::activity::graph::{ActivityInput, Target};
+    let dir = temp_dir("activity-task-names");
+    let mut h = harness_in(&dir, Lang::En);
+    let id = card_with_prompt(&mut h, "fix");
+    let huge = format!("\u{202E}{}", "Resolve \u{2066}conflicts ".repeat(250));
+    let prefix = "Resolve the merge conflicts of the branch in crates/app";
+    let tasks = [("a", "Review the branch".to_string()), ("b", "Review the branch".to_string()), ("c", format!("{prefix} first")), ("d", format!("{prefix} second")), ("e", huge)];
+    for (s, task) in &tasks {
+        h.state_mut().activity.feed(ActivityInput::SubagentStarted { card: id.clone(), id: (*s).into(), kind: "general-purpose".into() });
+        let target = Target::Text(task.clone());
+        h.state_mut().activity.feed(ActivityInput::Tool { card: id.clone(), subagent: None, subagent_kind: None, tool: "Agent".into(), target, failed: false, delegated: Some((*s).into()) });
+    }
+    ctrl_shift(&h, Key::A);
+    steps(&mut h, 5);
+    let names: Vec<String> = h.query_all_by(|n| n.label().is_some_and(|l| l.contains("subagent of"))).map(|n| label_of(&n)).collect();
+    assert_eq!(names.len(), 5, "{names:?}");
+    assert_eq!(names.iter().collect::<std::collections::BTreeSet<_>>().len(), 5, "each its own name: {names:?}");
+    assert!(names.contains(&"Review the branch (general-purpose) subagent of Claude Code, terminals".to_string()), "{names:?}");
+    assert!(names.contains(&"Review the branch (2) (general-purpose) subagent of Claude Code, terminals".to_string()), "{names:?}");
+    for name in &names {
+        assert!(name.chars().count() < 300 && !name.chars().any(|c| matches!(c, '\u{202E}' | '\u{2066}')), "{} chars: {name}", name.chars().count());
+    }
+    // The details list them too by their task, ranked.
+    h.get_by_label_contains("Claude Code agent").click();
+    steps(&mut h, 3);
+    assert!(h.query_by_label("Review the branch (2)").is_some());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// Accessibility names are unique on screen: tests and assistive tools tell nodes apart by them.
 #[test]
 fn every_node_of_the_activity_view_has_its_own_name() {
@@ -12352,7 +12384,7 @@ fn only_the_active_projects_share_the_whole_room() {
     steps(&mut h, 120);
     assert!((hub(&h, "busy") - own).length() < 2.0 && (hub(&h, "quiet") - middle).length() < 2.0);
     // Still (no animation): there at once.
-    let settings = h.state().world.settings;
+    let settings = h.state().world.settings.clone();
     h.state_mut().dispatch(vec![Event::SetSettings(tcanvas::features::settings::Settings { animate_activity: false, ..settings })]);
     steps(&mut h, 2);
     h.get_by_label("Projets actifs seulement").click();

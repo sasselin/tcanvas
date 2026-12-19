@@ -175,8 +175,9 @@ fn agent_label(state: AgentState, action: Option<&Action>) -> (String, Color32) 
     }
 }
 
-/// Characters of a subagent's task in its name on the graph and in the details' list.
-pub const TITLE_CHARS: usize = 40;
+/// Characters of a subagent's task in its name on the graph, where labels share the middle (the
+/// details' list shows what its width allows, the whole on hover).
+pub const TITLE_CHARS: usize = 24;
 
 /// A subagent's name: the task it was given when told (at most `max` characters), else its type;
 /// with its rank when its agent has several of that name (`Find the PDF (2)`, `Explore 2`); `#1`
@@ -905,12 +906,11 @@ fn selected_ui(ui: &mut Ui, world: &World, a: &AgentSeen, input: &Input<'_>, out
                         ui.label(RichText::new((t().activity_cost)(cost)).small().color(theme::TEXT));
                     }
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        let title = subagent_title(&s.kind, s.task.as_deref(), ordinal, TITLE_CHARS);
-                        let name = ui.add(egui::Label::new(widgets::strong(title, 12.0).color(theme::TEXT)).truncate());
+                        let title = subagent_title(&s.kind, s.task.as_deref(), ordinal, PROMPT_CHARS);
+                        let name = ui.add(egui::Label::new(widgets::strong(title.clone(), 12.0).color(theme::TEXT)).truncate());
                         if s.task.is_some() {
                             // The whole task, and its type.
-                            let whole = subagent_title(&s.kind, s.task.as_deref(), ordinal, PROMPT_CHARS);
-                            name.on_hover_text(kind.map_or(whole.clone(), |k| format!("{whole}\n{k}")));
+                            name.on_hover_text(kind.map_or(title.clone(), |k| format!("{title}\n{k}")));
                         }
                     });
                 });

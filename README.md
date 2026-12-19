@@ -367,7 +367,7 @@ prompt, what it does and its subagents, with the way to its terminal. The status
 agents at work, the subagents, the waits and the tool calls per minute, and shows the latest event
 of a project shown, within the last five minutes. **Only active projects** keeps the projects where
 an agent works, waits or did something in the last five minutes, laid out again over the whole room
-(one alone in the middle) whenever that set changes. What happened before the view
+(one alone in the middle) whenever that set or the room's shape changes. What happened before the view
 opened (the last events of each journal, up to twelve hours old) builds the graph without moving;
 only what happens next moves. Nothing is drawn faster than needed: at full rate only while
 something travels, about 30 frames a second while glows only breathe, once a second in a window

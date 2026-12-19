@@ -618,6 +618,10 @@ impl Graph {
     /// runs is never named by a guess.
     fn name_subagent(&mut self, card: &str, id: Option<&str>, text: &str) {
         let task = shown(text, PROMPT_CHARS);
+        if task.is_empty() {
+            // A task without words names nothing: its type stays the name.
+            return;
+        }
         match id {
             Some(id) => match self.subagents.iter_mut().find(|s| s.card == card && s.id == id) {
                 Some(s) => s.task = Some(task),
@@ -766,11 +770,13 @@ impl Graph {
         self.subagents.iter().filter(|s| s.stopped.is_none()).count()
     }
 
-    /// A subagent's rank among its agent's subagents of the same name (1 for the first started): the
-    /// same task, or without a task the same type.
+    /// A subagent's rank among its agent's subagents of the same name (1 for the first started): a
+    /// task that starts the same as far as the graph shows it (`view::TITLE_CHARS`), or without a
+    /// task the same type. Names are then unique, cut or whole.
     pub fn ordinal(&self, s: &Subagent) -> usize {
+        let cut = super::view::TITLE_CHARS;
         let same = |o: &Subagent| match (&s.task, &o.task) {
-            (Some(a), Some(b)) => a == b,
+            (Some(a), Some(b)) => a.chars().take(cut).eq(b.chars().take(cut)),
             (None, None) => o.kind == s.kind,
             _ => false,
         };
@@ -1079,6 +1085,45 @@ mod tests {
         assert_eq!(named(&g, "bg2"), (Some("Review the branch".into()), gp.clone(), 1), "its rank is among the same task, not the same type");
         assert_eq!(named(&g, "fg"), (Some("Resolve PR 111 merge conflicts".into()), gp, 2), "the same task twice: told apart by its rank");
         assert_eq!(named(&g, "late").0.as_deref(), Some("Read the docs"));
+    }
+
+    #[test]
+    fn untrusted_tasks_name_subagents_safely_and_apart() {
+        let agents = [agent("c1", "api")];
+        let look = |g: &Graph, id: &str| match g.scene(&[hub("api")], &agents, 9.0).node(&NodeKey::Subagent("c1".into(), id.into())).map(|n| n.look.clone()) {
+            Some(NodeLook::Subagent { task, ordinal, .. }) => (task, ordinal),
+            other => panic!("{other:?}"),
+        };
+        let mut g = Graph::default();
+        let start = |g: &mut Graph, id: &str, at: f64| g.apply(ActivityInput::SubagentStarted { card: "c1".into(), id: id.into(), kind: "general-purpose".into() }, at);
+        // Two given the very same description.
+        for (n, id) in ["same1", "same2"].into_iter().enumerate() {
+            start(&mut g, id, n as f64);
+            g.apply(task("c1", "Review the branch", Some(id)), n as f64);
+        }
+        assert_eq!((look(&g, "same1").1, look(&g, "same2").1), (1, 2));
+        // Two that differ only past what the graph shows of them: told apart too.
+        let long = "Resolve the merge conflicts of the branch in crates/app";
+        start(&mut g, "long1", 2.0);
+        g.apply(task("c1", &format!("{long} first"), Some("long1")), 2.0);
+        start(&mut g, "long2", 3.0);
+        g.apply(task("c1", &format!("{long} second"), Some("long2")), 3.0);
+        assert_eq!((look(&g, "long1").1, look(&g, "long2").1), (1, 2));
+        // A huge description full of bidi controls: cut, and written out.
+        let huge = "\u{202E}evil\u{2066}".repeat(800);
+        start(&mut g, "huge", 4.0);
+        g.apply(task("c1", &huge, Some("huge")), 4.0);
+        let named = look(&g, "huge").0.unwrap();
+        assert!(named.chars().count() <= PROMPT_CHARS, "{}", named.chars().count());
+        assert!(named.starts_with("<U+202E>evil<U+2066>") && !named.chars().any(crate::shell::widgets::is_hidden), "{named}");
+        // A description without words names nothing: its type stays its name.
+        start(&mut g, "blank", 5.0);
+        g.apply(task("c1", " \u{200B}\n", Some("blank")), 5.0);
+        g.apply(task("c1", "", Some("blank")), 5.0);
+        assert_eq!(look(&g, "blank"), (Some("<U+200B>".into()), 1));
+        start(&mut g, "empty", 6.0);
+        g.apply(task("c1", "  \n\t", Some("empty")), 6.0);
+        assert_eq!(look(&g, "empty"), (None, 1));
     }
 
     #[test]
