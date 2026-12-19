@@ -60,6 +60,8 @@ pub struct Input<'a> {
     pub hovered: Option<&'a NodeKey>,
     /// Projects left out by "Only active projects".
     pub hidden: usize,
+    /// "Only active projects" is on: the projects shown share the room.
+    pub only_active: bool,
     /// The agent sends no activity (an older one): a note says so.
     pub no_source: bool,
 }
@@ -173,14 +175,28 @@ fn agent_label(state: AgentState, action: Option<&Action>) -> (String, Color32) 
     }
 }
 
-/// A subagent's name: its type, with its rank when its agent has several of that type (`Explore 2`);
-/// `#1` without a type.
-pub fn subagent_title(kind: &str, ordinal: usize) -> String {
+/// Characters of a subagent's task in its name on the graph, where labels share the middle (the
+/// details' list shows what its width allows, the whole on hover).
+pub const TITLE_CHARS: usize = 24;
+
+/// A subagent's name: the task it was given when told (at most `max` characters), else its type;
+/// with its rank when its agent has several of that name (`Find the PDF (2)`, `Explore 2`); `#1`
+/// without either.
+pub fn subagent_title(kind: &str, task: Option<&str>, ordinal: usize, max: usize) -> String {
+    if let Some(task) = task {
+        let task = graph::shown(task, max);
+        return if ordinal == 1 { task } else { format!("{task} ({ordinal})") };
+    }
     match (kind.is_empty(), ordinal) {
         (true, n) => format!("#{n}"),
         (false, 1) => kind.to_string(),
         (false, n) => format!("{kind} {n}"),
     }
+}
+
+/// A subagent's type when its task names it (shown second); `None` when the type is its name.
+pub fn subagent_type<'a>(kind: &'a str, task: Option<&str>) -> Option<&'a str> {
+    task.and(Some(kind)).filter(|k| !k.is_empty())
 }
 
 /// Where an agent is, in words that tell it apart: its project, or its terminal when the project
@@ -201,8 +217,9 @@ pub fn agent_name(world: &World, a: &AgentSeen, graph: &Graph, agents: &[AgentSe
 
 #[allow(clippy::too_many_arguments)]
 fn subagent_name(world: &World, kind: AgentKind, card: &str, name: &str, ordinal: usize, task: Option<&str>, action: Option<&Action>, agents: &[AgentSeen]) -> String {
-    let doing = action.map(action_words).or_else(|| task.map(str::to_string)).unwrap_or_default();
-    (t().activity_subagent_a11y)(&subagent_title(name, ordinal), kind_name(kind), &place_of(world, card, agents), &doing)
+    let doing = action.map(action_words).unwrap_or_default();
+    let title = subagent_title(name, task, ordinal, PROMPT_CHARS);
+    (t().activity_subagent_a11y)(&title, subagent_type(name, task).unwrap_or_default(), kind_name(kind), &place_of(world, card, agents), &doing)
 }
 
 fn radius(key: &NodeKey) -> f32 {
@@ -236,6 +253,7 @@ pub fn show(ui: &mut Ui, world: &World, input: Input<'_>, layout: &mut Layout, l
         out.select = Some(None);
     }
     let scene = input.graph.scene(input.hubs, input.agents, input.now);
+    layout.center_hubs(input.only_active);
     out.moving = place(&scene, layout, laid_out, input.graph.revision, area.size(), input.animate);
     let at = |k: &NodeKey| layout.pos(k).map(|p| area.min + p);
     out.hovered = nodes_ui(ui, world, &scene, &input, &at, &mut out);
@@ -274,12 +292,14 @@ fn notes_ui(ui: &mut Ui, world: &World, input: &Input<'_>, area: Rect, column: b
 }
 
 /// Lays the nodes out: a step or two per frame while the view moves; at once, and only when the
-/// graph changed, while it is still (a new room only rescales what is laid out). Whether the layout
-/// still moves.
+/// graph changed or a hub got another place, while it is still (a new room only rescales what is
+/// laid out). Whether the layout still moves.
 fn place(scene: &Scene, layout: &mut Layout, laid_out: &mut Option<(u64, usize)>, revision: u64, size: Vec2, animate: bool) -> bool {
     let parent = |k: &NodeKey| scene.links.iter().find(|l| &l.to == k).map(|l| l.from.clone());
     let nodes: Vec<(NodeKey, Option<NodeKey>)> = scene.nodes.iter().map(|n| (n.key.clone(), parent(&n.key))).collect();
-    layout.sync(&nodes, size);
+    if layout.sync(&nodes, size) {
+        *laid_out = None;
+    }
     if animate {
         let mut moving = false;
         for _ in 0..STEPS_PER_FRAME {
@@ -570,8 +590,8 @@ fn labels_ui(ui: &Ui, p: &Painter, scene: &Scene, input: &Input<'_>, at: &dyn Fn
                 let (text, color) = agent_label(*state, action.as_ref());
                 LabelSpec { at: c, gap: AGENT_LABEL_GAP, text, font: mono(12.0), color, alpha: k, must }
             }
-            NodeLook::Subagent { name, ordinal, action, .. } => {
-                let title = subagent_title(name, *ordinal);
+            NodeLook::Subagent { name, ordinal, task, action, .. } => {
+                let title = subagent_title(name, task.as_deref(), *ordinal, TITLE_CHARS);
                 let (text, color) = match action {
                     Some(a) => (format!("{title} · {}", action_words(a)), if a.failed { theme::FAILED } else { theme::TEXT_DIM }),
                     None => (title, theme::TEXT_DIM),
@@ -930,28 +950,39 @@ fn selected_ui(ui: &mut Ui, world: &World, a: &AgentSeen, input: &Input<'_>, out
         ui.add_space(4.0);
         ui.label(RichText::new(t().activity_subagents).small().color(theme::TEXT_DIM));
         for s in subagents {
-            // Its cost keeps its room on the right; what it does is cut short first.
-            let cost = usage.and_then(|u| u.subagents.get(&s.id)).and_then(|u| u.cost);
-            egui::Sides::new().shrink_left().truncate().show(
-                ui,
-                |ui| {
-                    let (dot, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
-                    ui.painter().circle_filled(dot.center(), 3.0, theme::RUNNING);
-                    let name = ui.label(widgets::strong(subagent_title(&s.kind, input.graph.ordinal(s)), 12.0).color(theme::TEXT));
-                    if let Some(task) = &s.task {
-                        name.on_hover_text(task);
-                    }
-                    if let Some(action) = &s.action {
-                        let color = if action.failed { theme::FAILED } else { theme::TEXT_DIM };
-                        ui.label(RichText::new(action_words(action)).monospace().small().color(color));
-                    }
-                },
-                |ui| {
+            let ordinal = input.graph.ordinal(s);
+            let kind = subagent_type(&s.kind, s.task.as_deref());
+            ui.horizontal(|ui| {
+                let (dot, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                ui.painter().circle_filled(dot.center(), 3.0, theme::RUNNING);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let cost = usage.and_then(|u| u.subagents.get(&s.id)).and_then(|u| u.cost);
                     if let Some(cost) = cost {
                         ui.label(RichText::new((t().activity_cost)(cost)).small().color(theme::TEXT));
                     }
-                },
-            );
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        let title = subagent_title(&s.kind, s.task.as_deref(), ordinal, PROMPT_CHARS);
+                        let name = ui.add(egui::Label::new(widgets::strong(title.clone(), 12.0).color(theme::TEXT)).truncate());
+                        if s.task.is_some() {
+                            // The whole task, and its type.
+                            name.on_hover_text(kind.map_or(title.clone(), |k| format!("{title}\n{k}")));
+                        }
+                    });
+                });
+            });
+            // Under its name: its type when its task names it, and what it does.
+            if kind.is_some() || s.action.is_some() {
+                ui.horizontal(|ui| {
+                    ui.add_space(8.0 + ui.spacing().item_spacing.x);
+                    if let Some(kind) = kind {
+                        ui.add(egui::Label::new(RichText::new(kind).monospace().small().color(theme::TEXT_DIM)).truncate());
+                    }
+                    if let Some(action) = &s.action {
+                        let color = if action.failed { theme::FAILED } else { theme::TEXT_DIM };
+                        ui.add(egui::Label::new(RichText::new(action_words(action)).monospace().small().color(color)).truncate());
+                    }
+                });
+            }
         }
     }
     ui.add_space(8.0);
@@ -1062,7 +1093,14 @@ mod tests {
     #[test]
     fn names_tell_subagents_apart_and_failures_are_said_in_words() {
         i18n::set(Lang::En);
-        assert_eq!((subagent_title("Explore", 1), subagent_title("Explore", 2), subagent_title("", 3)), ("Explore".into(), "Explore 2".into(), "#3".into()));
+        assert_eq!((subagent_title("Explore", None, 1, 40), subagent_title("Explore", None, 2, 40), subagent_title("", None, 3, 40)), ("Explore".into(), "Explore 2".into(), "#3".into()));
+        // Its task names it, cut, and safe to draw; the type comes second.
+        let task = Some("Resolve PR 111 merge conflicts");
+        assert_eq!(subagent_title("general-purpose", task, 1, 40), "Resolve PR 111 merge conflicts");
+        assert_eq!(subagent_title("general-purpose", task, 2, 40), "Resolve PR 111 merge conflicts (2)");
+        assert_eq!(subagent_title("general-purpose", task, 1, 10), "Resolve P…");
+        assert_eq!(subagent_title("", Some("Find \u{202E}it"), 1, 40), "Find <U+202E>it");
+        assert_eq!((subagent_type("general-purpose", task), subagent_type("general-purpose", None), subagent_type("", task)), (Some("general-purpose"), None, None));
         assert_eq!(capitalized("waiting for you"), "Waiting for you");
         assert_eq!(capitalized("à vous"), "À vous");
         let failed = Action { failed: true, ..Action::new("Bash", super::super::graph::Target::Command("make".into())) };

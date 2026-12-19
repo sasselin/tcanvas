@@ -880,6 +880,19 @@ mod tests {
     }
 
     #[test]
+    fn claude_codes_agent_tool_is_read_as_a_delegated_task() {
+        // Claude Code names its `Task` tool `Agent`: the same description, the same subagent's id.
+        let payload = json!({
+            "session_id": "4f1c", "hook_event_name": "PostToolUse", "tool_name": "Agent", "tool_use_id": "toolu_01",
+            "tool_input": {"description": "Resolve PR 111 merge conflicts", "prompt": "private", "subagent_type": "general-purpose"},
+            "tool_response": {"status": "async_launched", "agentId": "a635a14931b98a474", "prompt": "private"}
+        });
+        let line = serde_json::to_string(&event_of("PostToolUse", Some(&payload), 1).unwrap()).unwrap();
+        assert!(line.contains(r#""tool":"Agent","tool_use_id":"toolu_01","target":{"kind":"Text","text":"Resolve PR 111 merge conflicts"},"delegated_to":"a635a14931b98a474"}"#), "{line}");
+        assert!(!line.contains("private"), "{line}");
+    }
+
+    #[test]
     fn claude_code_tool_calls_with_and_without_a_subagent() {
         let main = json!({
             "session_id": "4f1c", "transcript_path": "/home/me/.claude/projects/x/4f1c.jsonl", "cwd": "/home/me/api", "hook_event_name": "PostToolUse",

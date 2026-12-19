@@ -373,6 +373,7 @@ impl Activity {
             selected: self.selected.as_ref(),
             hovered: self.hovered.as_ref(),
             hidden,
+            only_active: world.settings.activity_only_active,
             no_source: self.source == Some(false) && !self.told,
         };
         let out = view::show(ui, world, input, &mut self.layout, &mut self.laid_out);

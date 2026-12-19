@@ -411,8 +411,9 @@ pub enum NodeLook {
         action: Option<Action>,
         prompt: Option<String>,
     },
-    /// `name`: its type (empty: never told); `ordinal`: its rank among its agent's subagents of that
-    /// type (1 for the first), which tells them apart.
+    /// `name`: its type (empty: never told); `task`: what it was asked, its title when told;
+    /// `ordinal`: its rank among its agent's subagents of that title (1 for the first), which tells
+    /// them apart.
     Subagent {
         kind: AgentKind,
         name: String,
@@ -585,9 +586,14 @@ impl Graph {
                 self.cap_files();
             }
             ActivityInput::SubagentStarted { card, id, kind } => {
-                // The same id again: started anew.
+                // The same id again: started anew, keeping the task that named it (its start may be
+                // told after its first tool call, or after the task that went to it).
+                let named = self.subagents.iter().find(|s| s.card == card && s.id == id).and_then(|s| s.task.clone());
                 self.subagents.retain(|s| !(s.card == card && s.id == id));
                 self.start_subagent(&card, &id, &kind, at);
+                if let (Some(task), Some(s)) = (named, self.subagents.last_mut().filter(|s| s.card == card && s.id == id)) {
+                    s.task.get_or_insert(task);
+                }
                 let track = self.agents.entry(card).or_default();
                 track.last = track.last.max(at);
             }
@@ -612,6 +618,10 @@ impl Graph {
     /// runs is never named by a guess.
     fn name_subagent(&mut self, card: &str, id: Option<&str>, text: &str) {
         let task = shown(text, PROMPT_CHARS);
+        if task.is_empty() {
+            // A task without words names nothing: its type stays the name.
+            return;
+        }
         match id {
             Some(id) => match self.subagents.iter_mut().find(|s| s.card == card && s.id == id) {
                 Some(s) => s.task = Some(task),
@@ -760,9 +770,17 @@ impl Graph {
         self.subagents.iter().filter(|s| s.stopped.is_none()).count()
     }
 
-    /// A subagent's rank among its agent's subagents of the same type (1 for the first started).
+    /// A subagent's rank among its agent's subagents of the same name (1 for the first started): a
+    /// task that starts the same as far as the graph shows it (`view::TITLE_CHARS`), or without a
+    /// task the same type. Names are then unique, cut or whole.
     pub fn ordinal(&self, s: &Subagent) -> usize {
-        self.subagents.iter().filter(|o| o.card == s.card && o.kind == s.kind && (o.started, &o.id) < (s.started, &s.id)).count() + 1
+        let cut = super::view::TITLE_CHARS;
+        let same = |o: &Subagent| match (&s.task, &o.task) {
+            (Some(a), Some(b)) => a.chars().take(cut).eq(b.chars().take(cut)),
+            (None, None) => o.kind == s.kind,
+            _ => false,
+        };
+        self.subagents.iter().filter(|o| o.card == s.card && same(o) && (o.started, &o.id) < (s.started, &s.id)).count() + 1
     }
 
     pub fn files(&self) -> usize {
@@ -1024,6 +1042,88 @@ mod tests {
         // Another card's subagent of the same id is another one.
         g.apply(task("c2", "Elsewhere", Some("c")), 3.0);
         assert_eq!(task_of(&g, "c"), None);
+    }
+
+    #[test]
+    fn a_subagent_ends_named_by_its_task_whatever_the_order() {
+        let agents = [agent("c1", "api")];
+        let named = |g: &Graph, id: &str| match g.scene(&[hub("api")], &agents, 5.2).node(&NodeKey::Subagent("c1".into(), id.into())).map(|n| n.look.clone()) {
+            Some(NodeLook::Subagent { task, name, ordinal, .. }) => (task, name, ordinal),
+            other => panic!("{other:?}"),
+        };
+        let mut g = Graph::default();
+        // In the background: the task's answer comes at its launch, before or after its start.
+        g.apply(task("c1", "Resolve PR 111 merge conflicts", Some("bg1")), 1.0);
+        g.apply(ActivityInput::SubagentStarted { card: "c1".into(), id: "bg1".into(), kind: "general-purpose".into() }, 1.0);
+        g.apply(ActivityInput::SubagentStarted { card: "c1".into(), id: "bg2".into(), kind: "general-purpose".into() }, 2.0);
+        g.apply(task("c1", "Review the branch", Some("bg2")), 2.0);
+        // In the foreground: its answer comes once it is over.
+        g.apply(ActivityInput::SubagentStarted { card: "c1".into(), id: "fg".into(), kind: "general-purpose".into() }, 3.0);
+        g.apply(
+            ActivityInput::Tool {
+                card: "c1".into(),
+                subagent: Some("fg".into()),
+                subagent_kind: Some("general-purpose".into()),
+                tool: "Bash".into(),
+                target: Target::Command("make".into()),
+                failed: false,
+                delegated: None,
+            },
+            3.5,
+        );
+        g.apply(ActivityInput::SubagentStopped { card: "c1".into(), id: "fg".into() }, 4.0);
+        g.apply(task("c1", "Resolve PR 111 merge conflicts", Some("fg")), 4.0);
+        // Seen first by a tool call, then named, then its start told late: still named.
+        g.apply(
+            ActivityInput::Tool { card: "c1".into(), subagent: Some("late".into()), subagent_kind: None, tool: "Read".into(), target: Target::File("a.rs".into()), failed: false, delegated: None },
+            5.0,
+        );
+        g.apply(task("c1", "Read the docs", Some("late")), 5.0);
+        g.apply(ActivityInput::SubagentStarted { card: "c1".into(), id: "late".into(), kind: "Explore".into() }, 5.1);
+        let gp = "general-purpose".to_string();
+        assert_eq!(named(&g, "bg1"), (Some("Resolve PR 111 merge conflicts".into()), gp.clone(), 1));
+        assert_eq!(named(&g, "bg2"), (Some("Review the branch".into()), gp.clone(), 1), "its rank is among the same task, not the same type");
+        assert_eq!(named(&g, "fg"), (Some("Resolve PR 111 merge conflicts".into()), gp, 2), "the same task twice: told apart by its rank");
+        assert_eq!(named(&g, "late").0.as_deref(), Some("Read the docs"));
+    }
+
+    #[test]
+    fn untrusted_tasks_name_subagents_safely_and_apart() {
+        let agents = [agent("c1", "api")];
+        let look = |g: &Graph, id: &str| match g.scene(&[hub("api")], &agents, 9.0).node(&NodeKey::Subagent("c1".into(), id.into())).map(|n| n.look.clone()) {
+            Some(NodeLook::Subagent { task, ordinal, .. }) => (task, ordinal),
+            other => panic!("{other:?}"),
+        };
+        let mut g = Graph::default();
+        let start = |g: &mut Graph, id: &str, at: f64| g.apply(ActivityInput::SubagentStarted { card: "c1".into(), id: id.into(), kind: "general-purpose".into() }, at);
+        // Two given the very same description.
+        for (n, id) in ["same1", "same2"].into_iter().enumerate() {
+            start(&mut g, id, n as f64);
+            g.apply(task("c1", "Review the branch", Some(id)), n as f64);
+        }
+        assert_eq!((look(&g, "same1").1, look(&g, "same2").1), (1, 2));
+        // Two that differ only past what the graph shows of them: told apart too.
+        let long = "Resolve the merge conflicts of the branch in crates/app";
+        start(&mut g, "long1", 2.0);
+        g.apply(task("c1", &format!("{long} first"), Some("long1")), 2.0);
+        start(&mut g, "long2", 3.0);
+        g.apply(task("c1", &format!("{long} second"), Some("long2")), 3.0);
+        assert_eq!((look(&g, "long1").1, look(&g, "long2").1), (1, 2));
+        // A huge description full of bidi controls: cut, and written out.
+        let huge = "\u{202E}evil\u{2066}".repeat(800);
+        start(&mut g, "huge", 4.0);
+        g.apply(task("c1", &huge, Some("huge")), 4.0);
+        let named = look(&g, "huge").0.unwrap();
+        assert!(named.chars().count() <= PROMPT_CHARS, "{}", named.chars().count());
+        assert!(named.starts_with("<U+202E>evil<U+2066>") && !named.chars().any(crate::shell::widgets::is_hidden), "{named}");
+        // A description without words names nothing: its type stays its name.
+        start(&mut g, "blank", 5.0);
+        g.apply(task("c1", " \u{200B}\n", Some("blank")), 5.0);
+        g.apply(task("c1", "", Some("blank")), 5.0);
+        assert_eq!(look(&g, "blank"), (Some("<U+200B>".into()), 1));
+        start(&mut g, "empty", 6.0);
+        g.apply(task("c1", "  \n\t", Some("empty")), 6.0);
+        assert_eq!(look(&g, "empty"), (None, 1));
     }
 
     #[test]

@@ -198,4 +198,23 @@ mod tests {
             assert!(matches!(input("c", &tool(NOW, "t", target)), Some(ActivityInput::Tool { target: t, failed: false, .. }) if t == expected));
         }
     }
+
+    #[test]
+    fn a_journal_line_of_claude_codes_agent_tool_names_its_subagent() {
+        // As Claude Code's `Agent` tool (the `Task` of older versions) leaves it in the journal.
+        let line = r#"{"at_ms":1797660447385,"kind":"tool","agent_session":"3b78","tool":"Agent","tool_use_id":"toolu_015o","target":{"kind":"Text","text":"Resolve PR 111 merge conflicts"},"delegated_to":"a635a14931b98a474"}"#;
+        let e: ActivityEvent = serde_json::from_str(line).unwrap();
+        assert_eq!(
+            input("c", &e),
+            Some(ActivityInput::Tool {
+                card: "c".into(),
+                subagent: None,
+                subagent_kind: None,
+                tool: "Agent".into(),
+                target: Target::Text("Resolve PR 111 merge conflicts".into()),
+                failed: false,
+                delegated: Some("a635a14931b98a474".into()),
+            })
+        );
+    }
 }

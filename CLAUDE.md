@@ -380,7 +380,10 @@ pull request with what was done about each (fixed, or why not).
   its hooks stays one only while the foreground command it was told under runs. A tool call of a
   subagent never seen starts that subagent under its agent; a task names its subagent by the id the
   agent reports (`delegated_to`), else only the one stopped and unnamed subagent it can be, never one
-  that runs. The status bar's last event is one of an agent shown, within `ACTIVE_GRACE`. Tokens and
+  that runs; a task told before its subagent's start is kept for it (`pending_tasks`), and a start
+  told late keeps it. A subagent's name is its task when told (cut to `view::TITLE_CHARS` on the
+  graph, to the column's width in the details, whole in its accessibility name and tooltip), its type
+  second; else its type; its rank among the same name (as far as the graph shows it) tells them apart. The status bar's last event is one of an agent shown, within `ACTIVE_GRACE`. Tokens and
   cost are the `usage` agent's numbers, priced by `activity::book` with the settings' table: "today" is
   the agent's (local midnight, `UsageToday::since_ms`; the app has no time zone), which is also the cut
   of the journal events the view takes (`intake::cut_ms`; 12 hours with an older agent). A session of
@@ -390,7 +393,9 @@ pull request with what was done about each (fixed, or why not).
   task's) leaves the view open; Ctrl+Shift+F, Z and the arrows wait; a drawer tab's shortcut closes
   the view and shows that tab. "Only active projects" (its header, `Settings::activity_only_active`)
   hides the projects where no agent works, waits for the user or did anything for 5 minutes
-  (`stats::active_projects`). Wires link **groups**, not terminals, from
+  (`stats::active_projects`); the hubs shown then share the whole room (`Layout::center_hubs`,
+  `layout::arrangement`: centered rows), laid out again whenever that set or the room's shape changes, gliding there
+  (or at once when still). Without it each hub keeps its own place. Wires link **groups**, not terminals, from
   inside the open one: in the header, the **+** after its linked projects adds a link, right-click
   on one removes it (two are shown, the others are in the menu of "+N"). A terminal always belongs to a group (`World::recover_cards`).
 - **Tiles, not a canvas**: the open project's terminals share all the room between the header, the
