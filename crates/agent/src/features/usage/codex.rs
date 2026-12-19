@@ -97,21 +97,32 @@ pub fn pane_file(state: &Path, pane: &str) -> Option<PathBuf> {
     (!id.is_empty() && id.len() <= 10 && id.bytes().all(|b| b.is_ascii_digit())).then(|| dir(state).join(format!("{id}.jsonl")))
 }
 
-/// Appends `line` to `path`, after dropping the older half of a file grown past `max` bytes.
+/// Appends `line` to `path`, after dropping the older half of a file grown past `max` bytes. The
+/// file is locked meanwhile (`flock`): hooks writing at the same moment never lose a line, and the
+/// cut is made in place (a reader sees a shorter file and reads it again).
 pub fn append(path: &Path, line: &str, max: u64) -> io::Result<()> {
+    use std::io::{Read, Seek, SeekFrom};
+    use std::os::fd::AsRawFd;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    if fs::metadata(path).is_ok_and(|m| m.len() > max) {
-        let text = fs::read(path)?;
+    let mut file = fs::OpenOptions::new().create(true).read(true).append(true).open(path)?;
+    // SAFETY: `flock` on a descriptor this function owns; released when the file closes.
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let len = file.metadata()?.len();
+    if len + line.len() as u64 + 1 > max && len > 0 {
+        let mut text = Vec::new();
+        file.seek(SeekFrom::Start(0))?;
+        file.read_to_end(&mut text)?;
         let half = text.len() / 2;
         let start = text[half..].iter().position(|&b| b == b'\n').map_or(text.len(), |i| half + i + 1);
-        let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
-        fs::write(&tmp, &text[start..])?;
-        fs::rename(&tmp, path)?;
+        file.set_len(0)?;
+        // Append mode: what follows goes at the (new) end.
+        file.write_all(&text[start..])?;
     }
-    let mut file = fs::OpenOptions::new().create(true).append(true).open(path)?;
-    // One write of the whole line: concurrent hooks never interleave theirs.
+    // One write of the whole line.
     file.write_all(format!("{line}\n").as_bytes())
 }
 
@@ -178,7 +189,7 @@ mod tests {
             append(&path, &format!("line {i:02}"), 100).unwrap();
         }
         let text = fs::read_to_string(&path).unwrap();
-        assert!(text.len() <= 100 + 8, "{}", text.len());
+        assert!(text.len() <= 100, "{}", text.len());
         assert!(text.ends_with("line 39\n") && text.lines().all(|l| l.starts_with("line ")), "whole lines, the newest kept: {text}");
         let _ = fs::remove_dir_all(&dir);
     }

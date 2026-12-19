@@ -25,6 +25,10 @@ const PAD: f32 = 8.0;
 
 #[derive(Default)]
 pub struct Usage {
+    /// Goes up with every event that changes what is shown.
+    revision: u64,
+    /// What `poll` last computed from: this revision, the world's, the language.
+    computed: Option<(u64, u64, crate::shell::i18n::Lang)>,
     /// The last `Usage` of each session, without its recent requests.
     sessions: HashMap<String, SessionUsage>,
     /// The day's totals of every session (closed ones included): the day, and them.
@@ -33,6 +37,9 @@ pub struct Usage {
 
 impl Usage {
     pub fn handle(&mut self, ev: &Event) {
+        if matches!(ev, Event::Agent(AgentEvent::Usage(_) | AgentEvent::UsageToday { .. } | AgentEvent::Gone { .. } | AgentEvent::Hello { .. })) {
+            self.revision += 1;
+        }
         match ev {
             Event::Agent(AgentEvent::Usage(u)) => {
                 let u = SessionUsage { recent: Vec::new(), ..u.as_ref().clone() };
@@ -52,7 +59,14 @@ impl Usage {
     }
 
     /// Prices what the cards' agents used and writes it in the world, with what is shown of it.
-    pub fn poll(&self, world: &mut World) {
+    /// Only when something it reads changed: its events, the world (cards, projects, the prices
+    /// of the settings), or the language.
+    pub fn poll(&mut self, world: &mut World) {
+        let key = (self.revision, world.revision, crate::shell::i18n::lang());
+        if self.computed == Some(key) {
+            return;
+        }
+        self.computed = Some(key);
         let prices = &world.settings.prices;
         let mut cards = BTreeMap::new();
         let mut projects: BTreeMap<String, UsageFigures> = BTreeMap::new();
@@ -153,7 +167,7 @@ pub fn card_usage(u: &SessionUsage, today: Option<&[ModelTokens]>, prices: &Pric
 fn project_usage(figures: UsageFigures) -> ProjectUsage {
     let tokens = (t().usage_tokens)(figures.tokens.total());
     let cost = cost_text(figures.cost);
-    let mut hint = format!("{}\n\n{}", hint_lines(t().usage_conversation, &figures), t().usage_project_hint);
+    let mut hint = format!("{}\n\n{}", hint_lines(t().usage_project_terminals, &figures), t().usage_project_hint);
     if !figures.cost.priced {
         hint.push_str(&format!("\n{}", t().usage_unpriced_note));
     }

@@ -10848,6 +10848,9 @@ fn a_card_shows_its_model_and_cost_and_the_header_its_projects_total() {
     // The project: both cards ($6.80 + 2M at $2, 200k at $10, 8M at $0.10 = $6.80 + $6.80).
     let total = h.get_by_label("Utilisation du projet : 15 M jetons, ~13,60 $ (estimation au prix de l'API)").rect();
     assert!(total.max.y <= 52.0 + 1.0, "in the header: {total:?}");
+    h.hover_at(total.center());
+    steps(&mut h, 60);
+    assert!(h.query_by_label_contains("Les terminaux de ce projet").is_some(), "the project's hover says what it adds up");
 
     // Changed prices apply at once.
     let mut settings = h.state().world.settings.clone();
@@ -10907,6 +10910,7 @@ fn the_price_table_is_edited_in_the_settings() {
     h.get_by_label("Ajouter un modèle").click();
     // Scrolled to, smoothly.
     steps(&mut h, 40);
+    assert!(h.query_by_label(&format!("Retirer la rangée {}", rows + 1)).is_some(), "a row without a pattern is named by its place");
     // A row without its pattern stays in the window, not in the settings.
     assert_eq!(h.state().world.settings.prices.0.len(), rows);
     // The new row's pattern field has the keyboard.

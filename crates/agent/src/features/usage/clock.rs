@@ -35,6 +35,10 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 /// anything else.
 pub fn parse_iso_ms(s: &str) -> Option<u64> {
     let s = s.trim();
+    // Byte offsets below: anything but ASCII is no timestamp (and never sliced inside a character).
+    if !s.is_ascii() {
+        return None;
+    }
     let num = |a: usize, b: usize| -> Option<i64> { s.get(a..b).filter(|p| p.bytes().all(|c| c.is_ascii_digit())).and_then(|p| p.parse().ok()) };
     if s.len() < 19 || s.as_bytes()[4] != b'-' || s.as_bytes()[7] != b'-' || !matches!(s.as_bytes()[10], b'T' | b' ') {
         return None;
@@ -78,7 +82,18 @@ fn local_offset_secs(ms: u64) -> i64 {
 
 /// The local day of `ms`: its date (`YYYY-MM-DD`) and when it started (Unix ms).
 pub fn local_day(ms: u64) -> (String, u64) {
-    day_with_offset(ms, local_offset_secs(ms))
+    day_in_zone(ms, local_offset_secs)
+}
+
+/// The day of `ms` in a zone whose offset at a time is `offset_at`: midnight takes the offset it had
+/// then (a day that changes the clock starts at its real midnight).
+pub fn day_in_zone(ms: u64, offset_at: impl Fn(u64) -> i64) -> (String, u64) {
+    let (date, start) = day_with_offset(ms, offset_at(ms));
+    let (now, then) = (offset_at(ms), offset_at(start));
+    if now == then {
+        return (date, start);
+    }
+    (date, (start as i64 + (now - then) * 1000).max(0) as u64)
 }
 
 /// The day of `ms` in a zone `offset` seconds east of UTC.
@@ -101,7 +116,7 @@ mod tests {
         assert_eq!(parse_iso_ms("2026-12-18T23:35:29.4Z"), Some(1_797_636_929_400));
         assert_eq!(parse_iso_ms("2026-12-19T00:35:29.418+01:00"), Some(1_797_636_929_418));
         assert_eq!(parse_iso_ms("2024-02-29T12:00:00Z"), Some(1_709_208_000_000), "a leap day");
-        for bad in ["", "yesterday", "2026-13-01T00:00:00Z", "2026-12-18", "2026-12-18T23:35:29+0100", "2026-12-18T2x:35:29Z"] {
+        for bad in ["", "yesterday", "2026-13-01T00:00:00Z", "2026-12-18", "2026-12-18T23:35:29+0100", "2026-12-18T2x:35:29Z", "2026-12-18T23:35:29+1\u{e9}00", "\u{e9}026-12-18T23:35:29Z"] {
             assert_eq!(parse_iso_ms(bad), None, "{bad}");
         }
     }
@@ -114,6 +129,13 @@ mod tests {
         assert_eq!(day_with_offset(ms, -5 * 3600), ("2026-12-18".to_string(), parse_iso_ms("2026-12-18T05:00:00Z").unwrap()));
         // One hour east: already the 19th.
         assert_eq!(day_with_offset(ms, 3600), ("2026-12-19".to_string(), parse_iso_ms("2026-12-18T23:00:00Z").unwrap()));
+        // The clock moved back an hour at 2:00 (UTC-4, then UTC-5): the day started at UTC-4's
+        // midnight, 04:00 UTC.
+        let change = parse_iso_ms("2026-11-01T06:00:00Z").unwrap();
+        let zone = |t: u64| if t < change { -4 * 3600 } else { -5 * 3600 };
+        let ms = parse_iso_ms("2026-11-01T15:00:00Z").unwrap();
+        assert_eq!(day_in_zone(ms, zone), ("2026-11-01".to_string(), parse_iso_ms("2026-11-01T04:00:00Z").unwrap()));
+        assert_eq!(day_in_zone(ms, |_| 0), day_with_offset(ms, 0));
         let (date, start) = local_day(now_ms());
         assert_eq!(date.len(), 10);
         assert!(start <= now_ms() && now_ms() - start <= 25 * 3600 * 1000);

@@ -415,11 +415,15 @@ fn costs_section(ui: &mut Ui, rows: &mut Vec<PriceRow>, focus_new_row: &mut bool
                 }
                 changed |= field.changed();
                 for price in [&mut row.input, &mut row.output, &mut row.cache_read, &mut row.cache_write] {
-                    let drag = DragValue::new(price).range(0.0..=prices::MAX_PRICE).speed(0.01).max_decimals(3).min_decimals(2).prefix("$");
+                    let drag = DragValue::new(price).range(0.0..=prices::MAX_PRICE).speed(0.01).max_decimals(3).min_decimals(2);
                     changed |= ui.add_sized(egui::vec2(58.0, 20.0), drag).changed();
                 }
-                let shown = if row.pattern.trim().is_empty() { "?" } else { row.pattern.trim() };
-                if widgets::icon_button(ui, Icon::Close, &(t().settings_price_remove)(shown), false).clicked() {
+                // Named by its pattern, or by its place while it has none: every name stays unique.
+                let name = match row.pattern.trim() {
+                    "" => (t().settings_price_remove_row)(i + 1),
+                    pattern => (t().settings_price_remove)(pattern),
+                };
+                if widgets::icon_button(ui, Icon::Close, &name, false).clicked() {
                     remove = Some(i);
                 }
                 ui.end_row();

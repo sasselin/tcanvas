@@ -20,7 +20,7 @@ pub mod tail;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
 use std::thread;
 use std::time::Duration;
 
@@ -97,10 +97,10 @@ pub fn prompt_at_ms(mark: Option<&str>) -> Option<u64> {
     u64::try_from(nanos / 1_000_000).ok().filter(|ms| *ms > 0)
 }
 
-/// Runs the ledger on its own thread: give it the sessions at each observation; `emit` gets its
-/// events.
-pub fn spawn(emit: impl Fn(&AgentEvent) + Send + 'static) -> Sender<Vec<Live>> {
-    let (tx, rx) = mpsc::channel::<Vec<Live>>();
+/// Runs the ledger on its own thread: give it the sessions at each observation (`try_send`: while
+/// it is busy, the newer observations are dropped, never queued); `emit` gets its events.
+pub fn spawn(emit: impl Fn(&AgentEvent) + Send + 'static) -> SyncSender<Vec<Live>> {
+    let (tx, rx) = mpsc::sync_channel::<Vec<Live>>(1);
     thread::spawn(move || {
         let mut ledger = Ledger::new(state_dir(), clock::now_ms());
         let mut live = Vec::new();
@@ -217,7 +217,12 @@ impl Conversation {
         let model = self.model_index(model);
         if let Some(&i) = self.by_id.get(&id) {
             let r = &mut self.records[i];
+            let changed = r.tokens != tokens;
             (r.tokens, r.model, r.at_ms) = (tokens, model, r.at_ms.max(at_ms));
+            // Its final count is sent again (`events` sends each request once per call).
+            if changed && !self.fresh.contains(&i) {
+                self.fresh.push(i);
+            }
             return;
         }
         self.records.push(Record { at_ms, model, tokens, subagent, file });
@@ -332,6 +337,8 @@ impl Conversation {
 struct Track {
     key: Option<Key>,
     task_since: Option<u64>,
+    /// The pane's prompt mark when its conversation changed: not the new conversation's.
+    stale_prompt: Option<u64>,
     /// The last `Usage` sent, without its `recent`.
     sent: Option<SessionUsage>,
 }
@@ -382,7 +389,8 @@ impl Ledger {
 
     fn load_seen(&mut self, day: &str) {
         let path = self.seen_file(day);
-        if !fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= MAX_SEEN_BYTES) {
+        // `append` may leave a list a line over its cap.
+        if !fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= 2 * MAX_SEEN_BYTES) {
             return;
         }
         let Ok(text) = fs::read_to_string(&path) else { return };
@@ -433,7 +441,15 @@ impl Ledger {
             let transcript = l.transcript.as_deref().and_then(transcript_path);
             let key = key.filter(|k| k.0 == UsageSource::Codex || transcript.is_some());
             let track = self.sessions.entry(l.session.clone()).or_default();
-            if l.prompt_at_ms.is_some() {
+            // Another conversation in the pane: the prompt mark left there was the previous one's,
+            // until the new conversation submits its own.
+            if let (Some(old), Some(new)) = (&track.key, &key)
+                && old != new
+            {
+                track.stale_prompt = l.prompt_at_ms;
+                track.task_since = None;
+            }
+            if l.prompt_at_ms.is_some() && l.prompt_at_ms != track.stale_prompt {
                 track.task_since = l.prompt_at_ms;
             }
             let Some(key) = key else {
@@ -509,7 +525,9 @@ impl Ledger {
     /// requests, and `UsageToday` when the day's totals changed.
     pub fn events(&mut self, now_ms: u64) -> Vec<AgentEvent> {
         let mut out = Vec::new();
-        let recent_from = self.started_ms.saturating_sub(60_000);
+        // Only the last minute's requests are recent: never a transcript read again, nor one read
+        // for the first time.
+        let recent_from = now_ms.max(self.started_ms).saturating_sub(60_000);
         let mut names: Vec<&String> = self.sessions.keys().collect();
         names.sort();
         let names: Vec<String> = names.into_iter().cloned().collect();
@@ -519,7 +537,9 @@ impl Ledger {
             let Some(key) = track.key.clone() else { continue };
             let Some(conversation) = self.conversations.get_mut(&key) else { continue };
             let usage = conversation.usage(&name, &key, track.task_since);
-            let fresh = if drained.insert(key.clone()) { std::mem::take(&mut conversation.fresh) } else { Vec::new() };
+            let mut fresh = if drained.insert(key.clone()) { std::mem::take(&mut conversation.fresh) } else { Vec::new() };
+            fresh.sort_unstable();
+            fresh.dedup();
             let mut recent: Vec<ModelRequest> = fresh
                 .iter()
                 .filter_map(|i| conversation.records.get(*i))
@@ -542,8 +562,22 @@ impl Ledger {
         let followed: HashSet<Key> = self.sessions.values().filter_map(|t| t.key.clone()).collect();
         self.conversations.retain(|k, c| followed.contains(k) || c.pending || c.last_at() >= start);
         let mut today: Vec<DayUsage> = Vec::new();
-        for (key, c) in &self.conversations {
-            let tokens = c.totals(|r| r.at_ms >= start);
+        // A request is counted once even when another transcript copied it (a resumed or forked
+        // conversation).
+        let mut counted: HashSet<&str> = HashSet::new();
+        let mut keys: Vec<&Key> = self.conversations.keys().collect();
+        keys.sort_by(|a, b| (a.0 as u8, &a.1).cmp(&(b.0 as u8, &b.1)));
+        for key in keys {
+            let c = &self.conversations[key];
+            let mut ids: Vec<(&String, &usize)> = c.by_id.iter().collect();
+            ids.sort_by_key(|(_, i)| **i);
+            let mut tokens = Vec::new();
+            for (id, &i) in ids {
+                let r = &c.records[i];
+                if r.at_ms >= start && counted.insert(id.as_str()) {
+                    add_model_tokens(&mut tokens, &c.models[r.model], &r.tokens);
+                }
+            }
             if tokens.is_empty() {
                 continue;
             }

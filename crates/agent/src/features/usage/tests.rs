@@ -207,3 +207,102 @@ fn only_absolute_jsonl_paths_are_transcripts() {
         assert!(transcript_path(bad).is_none(), "{bad}");
     }
 }
+
+#[test]
+fn recent_is_the_last_minute_and_a_later_line_of_a_request_is_sent_again() {
+    let root = temp("recent");
+    let now = clock::now_ms();
+    let transcript = root.join("s3.jsonl");
+    // An answer of ten minutes ago, and the first line of one now.
+    append(&transcript, &[answer("old", "claude-opus-5-5", now - 600_000, 1, 1), answer("m1", "claude-opus-5-5", now, 1, 3)]);
+    let mut ledger = Ledger::new(root.join("state"), now - 3_600_000);
+    let live = [claude("tc_r", "c3", &transcript, None)];
+    let events = tick(&mut ledger, &live, now);
+    let recent: Vec<u64> = usages(&events)[0].recent.iter().map(|r| r.tokens.output).collect();
+    assert_eq!(recent, [3], "only the last minute's, though the ledger started an hour ago");
+    // The answer's last line: its final count is sent.
+    append(&transcript, &[answer("m1", "claude-opus-5-5", now, 1, 30)]);
+    let events = tick(&mut ledger, &live, now + 10);
+    let recent: Vec<u64> = usages(&events)[0].recent.iter().map(|r| r.tokens.output).collect();
+    assert_eq!(recent, [30]);
+    // The transcript rewritten: read again, nothing old sent as recent, nothing counted twice.
+    let text = fs::read_to_string(&transcript).unwrap();
+    fs::write(&transcript, "").unwrap();
+    tick(&mut ledger, &live, now + 20);
+    fs::write(&transcript, &text).unwrap();
+    let events = tick(&mut ledger, &live, now + 120_000);
+    let u = usages(&events)[0];
+    assert!(u.recent.is_empty(), "{:?}", u.recent);
+    assert_eq!(protocol::usage::sum_tokens(&u.conversation).output, 31);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn many_requests_at_once_send_the_latest_only() {
+    let root = temp("cap");
+    let now = clock::now_ms();
+    let transcript = root.join("s4.jsonl");
+    let lines: Vec<String> = (0..protocol::usage::MAX_RECENT as u64 + 50).map(|i| answer(&format!("m{i}"), "claude-opus-5-5", now - 30_000 + i, 1, i)).collect();
+    append(&transcript, &lines);
+    let mut ledger = Ledger::new(root.join("state"), now);
+    let events = tick(&mut ledger, &[claude("tc_m", "c4", &transcript, None)], now);
+    let recent = &usages(&events)[0].recent;
+    assert_eq!(recent.len(), protocol::usage::MAX_RECENT);
+    assert_eq!(recent.last().unwrap().tokens.output, protocol::usage::MAX_RECENT as u64 + 49, "the latest kept");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_new_conversation_in_the_pane_has_no_task_until_its_own_prompt() {
+    let root = temp("task");
+    let now = clock::now_ms();
+    let (a, b) = (root.join("a.jsonl"), root.join("b.jsonl"));
+    append(&a, &[answer("a1", "claude-opus-5-5", now - 5000, 1, 1)]);
+    append(&b, &[answer("b1", "claude-opus-5-5", now - 1000, 1, 1)]);
+    let mut ledger = Ledger::new(root.join("state"), now);
+    let events = tick(&mut ledger, &[claude("tc_t", "ca", &a, Some(now - 6000))], now);
+    assert!(usages(&events)[0].task.is_some());
+    // `/clear`: another conversation, the pane's mark still the old prompt's.
+    let events = tick(&mut ledger, &[claude("tc_t", "cb", &b, Some(now - 6000))], now);
+    assert_eq!(usages(&events)[0].task, None);
+    let events = tick(&mut ledger, &[claude("tc_t", "cb", &b, Some(now - 500))], now);
+    assert_eq!(usages(&events)[0].task_since_ms, Some(now - 500), "its own prompt");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_request_copied_into_another_transcript_counts_once_today() {
+    let root = temp("copied");
+    let now = clock::now_ms();
+    let (a, b) = (root.join("a.jsonl"), root.join("b.jsonl"));
+    append(&a, &[answer("m1", "claude-opus-5-5", now - 5000, 10, 1)]);
+    // A resumed conversation starts with the history of the first one.
+    append(&b, &[answer("m1", "claude-opus-5-5", now - 5000, 10, 1), answer("m2", "claude-opus-5-5", now - 1000, 5, 1)]);
+    let mut ledger = Ledger::new(root.join("state"), now);
+    tick(&mut ledger, &[claude("tc_x", "ca", &a, None)], now);
+    let events = tick(&mut ledger, &[claude("tc_x", "cb", &b, None)], now);
+    let day = today(&events).unwrap();
+    let input: u64 = day.iter().map(|d| protocol::usage::sum_tokens(&d.tokens).input).sum();
+    assert_eq!(input, 15);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn past_midnight_yesterdays_requests_leave_today() {
+    let root = temp("midnight");
+    let now = clock::now_ms();
+    let (_, midnight) = clock::local_day(now);
+    let transcript = root.join("s5.jsonl");
+    append(&transcript, &[answer("m1", "claude-opus-5-5", now - 1000, 7, 1)]);
+    let mut ledger = Ledger::new(root.join("state"), now);
+    let events = tick(&mut ledger, &[], now);
+    assert!(today(&events).unwrap().is_empty());
+    tick(&mut ledger, &[claude("tc_n", "cn", &transcript, None)], now);
+    // A day later, the terminal closed: the conversation is done with, today is empty again.
+    let later = midnight + 25 * 3_600_000;
+    let events = tick(&mut ledger, &[], later);
+    let (day, sessions) = events.iter().find_map(|e| if let AgentEvent::UsageToday { day, sessions } = e { Some((day.clone(), sessions.clone())) } else { None }).unwrap();
+    assert_eq!((day, sessions.len()), (clock::local_day(later).0, 0));
+    assert!(ledger.conversations.is_empty());
+    let _ = fs::remove_dir_all(&root);
+}

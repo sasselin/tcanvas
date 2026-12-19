@@ -77,10 +77,15 @@ pub fn subagent_files(dir: &Path) -> Vec<(String, PathBuf)> {
 /// The type of the subagent `id` (`agentType` of its meta file), when it says.
 pub fn subagent_type(dir: &Path, id: &str) -> Option<String> {
     let path = dir.join(format!("agent-{id}.meta.json"));
-    if !fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() < 64 * 1024) {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(&path).ok()?;
+    if !file.metadata().is_ok_and(|m| m.is_file() && m.len() < 64 * 1024) {
         return None;
     }
-    let v: Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+    let mut bytes = Vec::new();
+    file.take(64 * 1024).read_to_end(&mut bytes).ok()?;
+    let v: Value = serde_json::from_slice(&bytes).ok()?;
     v.get("agentType").and_then(Value::as_str).map(|t| bounded(t, 100)).filter(|t| !t.is_empty())
 }
 

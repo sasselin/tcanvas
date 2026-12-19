@@ -1513,8 +1513,9 @@ pub struct Texts {
     pub settings_price_cache_read: &'static str,
     pub settings_price_cache_write: &'static str,
     pub settings_price_pattern_hint: &'static str,
-    /// The button removing the row of that pattern.
+    /// The button removing the row of that pattern; of the row `n` (from 1) without one yet.
     pub settings_price_remove: fn(&str) -> String,
+    pub settings_price_remove_row: fn(usize) -> String,
     pub settings_price_add: &'static str,
     pub settings_price_reset: &'static str,
     /// A number of tokens, short ("1.2M"), then with its unit ("1.2M tokens").
@@ -1525,6 +1526,7 @@ pub struct Texts {
     /// The tokens by kind: input, output, cache read, cache write (each already a count).
     pub usage_breakdown: fn(&str, &str, &str, &str) -> String,
     pub usage_conversation: &'static str,
+    pub usage_project_terminals: &'static str,
     pub usage_task: &'static str,
     pub usage_today_terminal: &'static str,
     /// How many subagents the conversation counts.
@@ -2580,6 +2582,7 @@ pub const EN: Texts = Texts {
     settings_price_cache_write: "Cache write",
     settings_price_pattern_hint: "e.g. opus-5-5",
     settings_price_remove: |p| format!("Remove the prices of {p}"),
+    settings_price_remove_row: |n| format!("Remove row {n}"),
     settings_price_add: "Add a model",
     settings_price_reset: "Reset to the defaults",
     usage_count: |n| compact_count(n, '.', ""),
@@ -2587,6 +2590,7 @@ pub const EN: Texts = Texts {
     usage_cost: |d, priced| dollars(d, priced, Lang::En),
     usage_breakdown: |i, o, r, w| format!("input {i} · output {o} · cache read {r} · cache write {w}"),
     usage_conversation: "This conversation",
+    usage_project_terminals: "This project's terminals",
     usage_task: "This task",
     usage_today_terminal: "Today in this terminal",
     usage_subagents: |n| if n == 1 { "including 1 subagent".to_string() } else { format!("including {n} subagents") },
@@ -3655,6 +3659,7 @@ pub const FR: Texts = Texts {
     settings_price_cache_write: "Écriture cache",
     settings_price_pattern_hint: "ex. opus-5-5",
     settings_price_remove: |p| format!("Retirer les prix de {p}"),
+    settings_price_remove_row: |n| format!("Retirer la rangée {n}"),
     settings_price_add: "Ajouter un modèle",
     settings_price_reset: "Revenir aux prix par défaut",
     usage_count: |n| compact_count(n, ',', " "),
@@ -3662,6 +3667,7 @@ pub const FR: Texts = Texts {
     usage_cost: |d, priced| dollars(d, priced, Lang::Fr),
     usage_breakdown: |i, o, r, w| format!("entrée {i} · sortie {o} · lecture cache {r} · écriture cache {w}"),
     usage_conversation: "Cette conversation",
+    usage_project_terminals: "Les terminaux de ce projet",
     usage_task: "Cette tâche",
     usage_today_terminal: "Aujourd'hui dans ce terminal",
     usage_subagents: |n| if n == 1 { "dont 1 sous-agent".to_string() } else { format!("dont {n} sous-agents") },
@@ -3689,6 +3695,10 @@ fn compact_count(n: u64, sep: char, space: &str) -> String {
 /// An estimated cost in US dollars, said as an estimate (`~`); `priced` false: a part had no price.
 fn dollars(d: f64, priced: bool, lang: Lang) -> String {
     let d = if d.is_finite() { d.max(0.0) } else { 0.0 };
+    // Nothing had a price: no amount to say, not even zero.
+    if !priced && d == 0.0 {
+        return if lang == Lang::Fr { "sans prix".to_string() } else { "no price".to_string() };
+    }
     let more = if priced { "" } else { "+" };
     let amount = if d > 0.0 && d < 0.01 {
         None
@@ -3729,7 +3739,9 @@ mod tests {
         assert_eq!((EN.usage_cost)(3.4, true), "~$3.40");
         assert_eq!((FR.usage_cost)(3.4, true), "~3,40 $");
         assert_eq!((EN.usage_cost)(0.004, true), "<$0.01");
-        assert_eq!((EN.usage_cost)(0.0, false), "~$0.00+");
+        assert_eq!((EN.usage_cost)(0.0, false), "no price");
+        assert_eq!((FR.usage_cost)(0.0, false), "sans prix");
+        assert_eq!((EN.usage_cost)(1.0, false), "~$1.00+");
         assert_eq!((EN.usage_cost)(12_345.6, true), "~$12,346");
         assert_eq!((FR.usage_cost)(12_345.6, true), "~12 346 $");
         assert_eq!((EN.usage_cost)(f64::NAN, true), "~$0.00");

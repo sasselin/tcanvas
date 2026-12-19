@@ -27,6 +27,8 @@ impl Agent {
         let mut child = Command::new(AGENT)
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")
+            // A scratch home: the agent's usage thread reads and writes under it.
+            .env("TCANVAS_TEST_HOME", std::env::temp_dir().join(format!("tcanvas-test-home-{}", std::process::id())))
             .env("TCANVAS_TMUX_SOCKET", format!("tcanvas-changes-test-{}", std::process::id()))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

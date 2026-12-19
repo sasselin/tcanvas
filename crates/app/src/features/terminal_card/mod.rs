@@ -938,7 +938,10 @@ impl TerminalCards {
         // too, but only while they keep room for a name (`usage_chip`).
         let usage_right = chip.as_ref().map_or(right, |(_, _, x)| x - 6.0);
         // The branch badge comes first: the chip leaves it its room (its label, icon, padding, gap).
-        let badge_room = world.card_worktrees.get(&id).map_or(0.0, |w| title_painter.layout_no_wrap(badge_label(w), FontId::proportional(11.0), theme::TEXT).size().x + 14.0 + 12.0 + 14.0);
+        let badge_room = world
+            .card_worktrees
+            .get(&id)
+            .map_or(0.0, |w| title_painter.layout_no_wrap(badge_label(w), FontId::proportional(11.0), theme::TEXT).size().x + BADGE_ICON + 2.0 * BADGE_PAD + SIZE_CHIP_GAP);
         let usage = world.card_usage.get(&id).and_then(|u| {
             let font = FontId::proportional(11.0);
             let full = title_painter.layout_no_wrap(u.chip.clone(), font.clone(), theme::TEXT_DIM);
@@ -996,9 +999,9 @@ impl TerminalCards {
         let cwd = card.current_cwd().map(|cwd| title_painter.layout_no_wrap(cwd.to_string(), FontId::proportional(11.0), theme::TEXT_DIM));
         // Branch badge: the git worktree the card's folder is in.
         let worktree = world.card_worktrees.get(&id);
-        let badge_pad = 6.0;
+        let badge_pad = BADGE_PAD;
         // Its branch icon, with the gap after it.
-        let badge_icon = 14.0;
+        let badge_icon = BADGE_ICON;
         let badge = worktree.map(|w| (badge_label(w), w)).map(|(label, w)| (title_painter.layout_no_wrap(label.clone(), FontId::proportional(11.0), theme::TEXT), label, w));
         // The task the card was started for: `#ref title`, its title elided first.
         let task = world.card_tasks.get(&id).cloned();
@@ -1803,6 +1806,10 @@ fn size_chip(tabs_start: f32, right: f32, width: f32) -> Option<f32> {
     let x = right - width;
     (x - SIZE_CHIP_GAP - SIZE_CHIP_TABS_MIN >= tabs_start).then_some(x)
 }
+
+/// The branch badge: its icon with the gap after it, and the room around its label.
+const BADGE_ICON: f32 = 14.0;
+const BADGE_PAD: f32 = 6.0;
 
 /// What the tabs keep at least next to the usage chip with its model and tokens, then next to its
 /// cost alone (beside the room of a branch badge, which comes first): below, it goes, before the

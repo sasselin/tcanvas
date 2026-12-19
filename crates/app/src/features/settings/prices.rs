@@ -32,11 +32,6 @@ impl PriceRow {
     pub fn cost(&self, tokens: &Tokens) -> f64 {
         (tokens.input as f64 * self.input + tokens.output as f64 * self.output + tokens.cache_read as f64 * self.cache_read + tokens.cache_write as f64 * self.cache_write) / 1_000_000.0
     }
-
-    fn valid(&self) -> bool {
-        let price = |p: f64| p.is_finite() && (0.0..=MAX_PRICE).contains(&p);
-        !self.pattern.trim().is_empty() && self.pattern.chars().count() <= MAX_PATTERN && [self.input, self.output, self.cache_read, self.cache_write].into_iter().all(price)
-    }
 }
 
 /// The table, in its order (the first row a model matches prices it).
@@ -67,9 +62,12 @@ impl Default for PriceTable {
             r("sonnet", 3.0, 15.0, 0.30, 3.75),
             r("haiku-5-5", 0.10, 0.50, 0.01, 0.125),
             r("haiku-4-5", 1.0, 5.0, 0.10, 1.25),
+            r("3-haiku", 0.25, 1.25, 0.03, 0.30),
+            r("3-opus", 15.0, 75.0, 1.50, 18.75),
             r("haiku", 0.80, 4.0, 0.08, 1.0),
             r("gpt-5-nano", 0.05, 0.40, 0.005, 0.0),
             r("gpt-5-mini", 0.25, 2.0, 0.025, 0.0),
+            r("codex-mini", 0.25, 2.0, 0.025, 0.0),
             r("gpt-5", 1.25, 10.0, 0.125, 0.0),
         ])
     }
@@ -99,12 +97,13 @@ impl PriceTable {
         cost
     }
 
-    /// The table a settings file holds: anything that does not read, or a row out of bounds, gives
-    /// the defaults.
+    /// The table a settings file holds: a row that does not read is dropped, one out of bounds is
+    /// brought within them (the user's other rows are never lost); anything but a list gives the
+    /// defaults.
     pub fn from_value(value: &serde_json::Value) -> PriceTable {
-        match serde_json::from_value::<Vec<PriceRow>>(value.clone()) {
-            Ok(rows) if rows.len() <= MAX_ROWS && rows.iter().all(PriceRow::valid) => PriceTable(rows),
-            _ => PriceTable::default(),
+        match value.as_array() {
+            Some(rows) => PriceTable(rows.iter().filter_map(|r| serde_json::from_value::<PriceRow>(r.clone()).ok()).collect()).cleaned(),
+            None => PriceTable::default(),
         }
     }
 
@@ -165,6 +164,9 @@ mod tests {
         assert_eq!(pattern("claude-fable-5-2"), Some("fable-5-2"));
         assert_eq!(pattern("gpt-5-codex"), Some("gpt-5"));
         assert_eq!(pattern("gpt-5-mini"), Some("gpt-5-mini"));
+        assert_eq!(pattern("gpt-5.1-codex-mini"), Some("codex-mini"));
+        assert_eq!(pattern("claude-3-opus-20240229"), Some("3-opus"));
+        assert_eq!(pattern("claude-3-haiku-20240307"), Some("3-haiku"));
         assert_eq!(pattern("llama-4"), None);
         // Every default row is reachable: none hidden by an earlier, wider one.
         for (i, row) in t.0.iter().enumerate() {
@@ -184,18 +186,17 @@ mod tests {
     }
 
     #[test]
-    fn a_table_that_does_not_read_gives_the_defaults() {
+    fn a_table_that_does_not_read_gives_the_defaults_and_bad_rows_are_dropped() {
         let read = |s: &str| PriceTable::from_value(&serde_json::from_str(s).unwrap());
         assert_eq!(read(r#"[{"pattern":"opus","input":1,"output":2,"cache_read":0.1,"cache_write":1.25}]"#).0.len(), 1);
-        for bad in [
-            r#""odd""#,
-            r#"[{"pattern":"","input":1,"output":2,"cache_read":0,"cache_write":0}]"#,
-            r#"[{"pattern":"x","input":-1,"output":2,"cache_read":0,"cache_write":0}]"#,
-            r#"[{"pattern":"x"}]"#,
-            "null",
-        ] {
+        for bad in [r#""odd""#, "null", "{}"] {
             assert!(read(bad).is_default(), "{bad}");
         }
+        // The rows that read are kept, within bounds: the user's table is never lost for one row.
+        let rows = read(
+            r#"[{"pattern":"","input":1,"output":2,"cache_read":0,"cache_write":0},{"pattern":"x","input":-1,"output":2e9,"cache_read":0,"cache_write":0},{"pattern":"y"},{"pattern":"z","input":1,"output":1,"cache_read":1,"cache_write":1}]"#,
+        );
+        assert_eq!(rows, PriceTable(vec![PriceRow::new("x", 0.0, MAX_PRICE, 0.0, 0.0), PriceRow::new("z", 1.0, 1.0, 1.0, 1.0)]));
         let table = PriceTable(vec![PriceRow::new(" opus ", f64::NAN, -2.0, 1e9, 1.0), PriceRow::new("  ", 1.0, 1.0, 1.0, 1.0)]);
         assert_eq!(table.cleaned(), PriceTable(vec![PriceRow::new("opus", 0.0, 0.0, MAX_PRICE, 1.0)]));
         let json = serde_json::to_value(PriceTable::default()).unwrap();

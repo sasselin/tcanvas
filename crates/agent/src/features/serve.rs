@@ -157,7 +157,7 @@ fn serve() -> io::Result<()> {
             send(&AgentEvent::Gone { session })?;
         }
         // The usage thread follows the sessions' coding agents (it reads their transcripts).
-        let _ = usage_tx.send(tracked.values().filter_map(|t| t.last_sent.as_ref()).map(usage::Live::of).collect());
+        let _ = usage_tx.try_send(tracked.values().filter_map(|t| t.last_sent.as_ref()).map(usage::Live::of).collect());
         if let Ok(mut shared) = sessions.lock() {
             *shared = Some(tracked.values().filter_map(|t| t.last_sent.clone()).collect());
         }

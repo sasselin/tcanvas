@@ -4,7 +4,7 @@
 
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom};
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug)]
@@ -41,7 +41,9 @@ impl Tail {
     /// most `budget` bytes of the file this time. Only regular files are read (never a pipe or a
     /// device that would block or never end).
     pub fn read(&mut self, budget: usize, mut line: impl FnMut(&[u8])) -> io::Result<Progress> {
-        let meta = fs::metadata(&self.path)?;
+        // Opened without waiting (a pipe put there meanwhile never blocks), then checked on the handle.
+        let mut file = fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(&self.path)?;
+        let meta = file.metadata()?;
         if !meta.is_file() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a regular file"));
         }
@@ -55,7 +57,6 @@ impl Tail {
         if meta.len() == self.offset {
             return Ok(progress);
         }
-        let mut file = fs::File::open(&self.path)?;
         file.seek(SeekFrom::Start(self.offset))?;
         let want = (meta.len() - self.offset).min(budget as u64) as usize;
         let mut buf = Vec::with_capacity(want);
