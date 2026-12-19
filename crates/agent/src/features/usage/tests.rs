@@ -307,3 +307,126 @@ fn past_midnight_yesterdays_requests_leave_today() {
     assert!(ledger.conversations.is_empty());
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn a_line_split_across_reads_and_crlf_endings_count_once() {
+    let root = temp("split");
+    let now = clock::now_ms();
+    let transcript = root.join("s6.jsonl");
+    let first = answer("m1", "claude-opus-5-5", now - 2000, 3, 4);
+    let (head, rest) = first.split_at(first.len() / 2);
+    // Half a line, as a writer caught in the middle of it leaves it.
+    fs::write(&transcript, head).unwrap();
+    let mut ledger = Ledger::new(root.join("state"), now);
+    let live = [claude("tc_s", "cs", &transcript, None)];
+    let events = tick(&mut ledger, &live, now);
+    assert!(usages(&events).iter().all(|u| u.conversation.is_empty()), "nothing read of half a line: {events:?}");
+    // Its end, with Windows line endings, then another answer written the same way.
+    {
+        use std::io::Write;
+        let mut f = fs::OpenOptions::new().append(true).open(&transcript).unwrap();
+        write!(f, "{rest}\r\n{}\r\n", answer("m2", "claude-opus-5-5", now - 1000, 5, 6)).unwrap();
+    }
+    let events = tick(&mut ledger, &live, now + 10);
+    let u = usages(&events)[0];
+    let sum = protocol::usage::sum_tokens(&u.conversation);
+    assert_eq!((sum.input, sum.output), (8, 10), "both answers, each once");
+    assert_eq!(u.recent.len(), 2);
+    let events = tick(&mut ledger, &live, now + 20);
+    assert!(usages(&events).is_empty(), "nothing read twice: {events:?}");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_claude_line_without_a_message_id_falls_back_to_its_request_id() {
+    let line = r#"{"type":"assistant","requestId":"req_9","uuid":"u1","message":{"model":"claude-opus-5-5","usage":{"input_tokens":1,"output_tokens":2}},"timestamp":"2026-12-18T10:00:00Z"}"#;
+    assert_eq!(claude::request_of(line.as_bytes()).unwrap().id, "req_9");
+    let line = r#"{"type":"assistant","uuid":"u1","message":{"model":"claude-opus-5-5","usage":{"input_tokens":1,"output_tokens":2}},"timestamp":"2026-12-18T10:00:00Z"}"#;
+    assert_eq!(claude::request_of(line.as_bytes()).unwrap().id, "u1");
+    // No id at all, or no time: not counted (it could never be told apart from another line).
+    let line = r#"{"type":"assistant","message":{"model":"claude-opus-5-5","usage":{"input_tokens":1}},"timestamp":"2026-12-18T10:00:00Z"}"#;
+    assert_eq!(claude::request_of(line.as_bytes()), None);
+    let line = r#"{"type":"assistant","message":{"model":"claude-opus-5-5","id":"m","usage":{"input_tokens":1}},"timestamp":"yesterday"}"#;
+    assert_eq!(claude::request_of(line.as_bytes()), None);
+    // Counts that are not whole numbers are read as none.
+    let line = r#"{"type":"assistant","message":{"model":"claude-opus-5-5","id":"m","usage":{"input_tokens":-4,"output_tokens":"9","cache_read_input_tokens":1.5,"cache_creation_input_tokens":3}},"timestamp":"2026-12-18T10:00:00Z"}"#;
+    assert_eq!(claude::request_of(line.as_bytes()).unwrap().tokens, Tokens { cache_write: 3, ..Tokens::default() });
+}
+
+#[test]
+fn codex_payload_variants_are_read_or_refused_whole() {
+    // No model: counted all the same, under "unknown".
+    let line = codex::line_of(&json!({"session_id": "s", "token_usage": {"input_tokens": 4, "output_tokens": 1}}), 5, 6).unwrap();
+    let r = codex::request_of(line.as_bytes()).unwrap();
+    assert_eq!((r.model.as_str(), r.tokens), ("unknown", Tokens { input: 4, output: 1, ..Tokens::default() }));
+    // The request's usage nested next to the session's.
+    let nested = json!({"session_id": "s", "model": "gpt-5", "token_usage": {"total_token_usage": {"input_tokens": 900}, "last_token_usage": {"input_tokens": 10, "cached_input_tokens": 4, "output_tokens": 2}}});
+    let r = codex::request_of(codex::line_of(&nested, 1, 1).unwrap().as_bytes()).unwrap();
+    assert_eq!(r.tokens, Tokens { input: 6, output: 2, cache_read: 4, cache_write: 0 });
+    // Only the session's total: not a request's, nothing counted.
+    assert_eq!(codex::line_of(&json!({"session_id": "s", "token_usage": {"total_token_usage": {"input_tokens": 900}}}), 1, 1), None);
+    // More cached than input (a rounding of the agent): no input underflows.
+    let r = codex::tokens_of(&json!({"input_tokens": 3, "cached_input_tokens": 5})).unwrap();
+    assert_eq!(r, Tokens { input: 0, cache_read: 5, ..Tokens::default() });
+    // A session id with a control character, or far too long, names no conversation.
+    assert_eq!(codex::line_of(&json!({"session_id": "a\nb", "token_usage": {"input_tokens": 1}}), 1, 1), None);
+    assert_eq!(codex::line_of(&json!({"session_id": "x".repeat(600), "token_usage": {"input_tokens": 1}}), 1, 1), None);
+    // A model name with a control character is replaced, never written.
+    let line = codex::line_of(&json!({"session_id": "s", "model": "gpt\u{1b}[31m", "token_usage": {"input_tokens": 1}}), 1, 1).unwrap();
+    assert_eq!(codex::request_of(line.as_bytes()).unwrap().model, "unknown");
+    // A line of the file whose tokens do not read is skipped.
+    assert_eq!(codex::request_of(br#"{"id":"1","at_ms":1,"session":"s","model":"m","tokens":"many"}"#), None);
+}
+
+#[test]
+fn a_codex_subagent_gets_its_type_from_a_later_request() {
+    let root = temp("codex-type");
+    let state = root.join("state");
+    let now = clock::now_ms();
+    let file = codex::pane_file(&state, "%4").unwrap();
+    let request = |agent_type: Option<&str>, pid: u32| {
+        let mut p = json!({"session_id": "x2", "model": "gpt-5-codex", "agent_id": "w1", "token_usage": {"input_tokens": 10}});
+        if let Some(t) = agent_type {
+            p["agent_type"] = json!(t);
+        }
+        codex::line_of(&p, now - 1000, pid).unwrap()
+    };
+    codex::append(&file, &request(None, 1), codex::MAX_FILE_BYTES).unwrap();
+    let mut ledger = Ledger::new(state.clone(), now);
+    let live = [Live { session: "tc_w".into(), source: Some(UsageSource::Codex), agent_session: Some("x2".into()), ..Live::default() }];
+    let events = tick(&mut ledger, &live, now);
+    assert_eq!(usages(&events)[0].subagents[0].agent_type, None);
+    codex::append(&file, &request(Some("worker"), 2), codex::MAX_FILE_BYTES).unwrap();
+    let events = tick(&mut ledger, &live, now + 10);
+    let u = usages(&events)[0];
+    assert_eq!((u.subagents.len(), u.subagents[0].agent_type.as_deref()), (1, Some("worker")));
+    assert_eq!(protocol::usage::sum_tokens(&u.subagents[0].total).input, 20);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_seen_list_that_does_not_read_is_skipped_line_by_line() {
+    let root = temp("seen");
+    let state = root.join("state");
+    fs::create_dir_all(&state).unwrap();
+    let now = clock::now_ms();
+    let transcript = root.join("s7.jsonl");
+    append(&transcript, &[answer("m1", "claude-opus-5-5", now - 1000, 9, 1)]);
+    let (day, _) = clock::local_day(now);
+    let good = json!({"source": "claude_code", "agent_session": "c7", "session": "tc_l", "transcript": transcript.to_string_lossy()});
+    let lines = [
+        "not json".to_string(),
+        json!({"source": "gemini", "agent_session": "g", "session": "tc_g"}).to_string(),
+        json!({"source": "claude_code", "agent_session": "", "session": "tc_e", "transcript": transcript.to_string_lossy()}).to_string(),
+        json!({"source": "claude_code", "agent_session": "c8", "session": "tc_d", "transcript": "/dev/zero"}).to_string(),
+        json!({"source": "claude_code", "agent_session": "c9", "session": "tc_r", "transcript": "relative.jsonl"}).to_string(),
+        good.to_string(),
+    ];
+    fs::write(state.join(format!("seen-{day}.jsonl")), lines.join("\n")).unwrap();
+    let mut ledger = Ledger::new(state, now);
+    let events = tick(&mut ledger, &[], now);
+    let day = today(&events).unwrap();
+    assert_eq!(day.len(), 1, "{day:?}");
+    assert_eq!((day[0].session.as_str(), protocol::usage::sum_tokens(&day[0].tokens).input), ("tc_l", 9));
+    let _ = fs::remove_dir_all(&root);
+}

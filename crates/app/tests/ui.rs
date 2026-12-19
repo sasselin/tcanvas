@@ -11278,3 +11278,104 @@ fn the_price_table_is_edited_in_the_settings() {
     assert!(h.state().world.settings.prices.is_default());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn the_projects_usage_gives_way_in_a_crowded_header_and_never_overlaps() {
+    for lang in [Lang::Fr, Lang::En] {
+        let dir = temp_dir(&format!("usage-header-{lang:?}"));
+        let mut h = harness_in(&dir, lang);
+        let (name, main) = crowded_header(&mut h);
+        let session = h.state().world.card(&main).unwrap().session();
+        let model = "claude-opus-5-5".to_string();
+        let tokens = protocol::Tokens { input: 123_456_789, output: 9_876_543, cache_read: 987_654_321, cache_write: 12_345_678 };
+        let usage = protocol::SessionUsage {
+            session,
+            source: protocol::UsageSource::ClaudeCode,
+            agent_session: "s-crowded".into(),
+            model: Some(model.clone()),
+            conversation: vec![protocol::ModelTokens { model, tokens }],
+            task: None,
+            task_since_ms: None,
+            subagents: vec![],
+            recent: vec![],
+        };
+        h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Usage(Box::new(usage)))]);
+        let prefix = if lang == Lang::Fr { "Utilisation du projet" } else { "Project usage" };
+        let mut widths = Vec::new();
+        for (width, expanded) in [(2400.0, false), (1480.0, false), (1200.0, false), (1000.0, false), (900.0, false), (900.0, true), (640.0, false), (640.0, true)] {
+            h.set_size(Vec2::new(width, 700.0));
+            steps(&mut h, 3);
+            if expanded {
+                h.get_by_label(i18n::t().expand_rail).click();
+                steps(&mut h, 3);
+            }
+            let buttons = header_buttons(&h);
+            let total = h.query_by_label_contains(prefix).map(|n| n.rect());
+            let what = format!("{lang:?} {width} {expanded}: {total:?} {buttons:?}");
+            if let Some(total) = total {
+                assert!(header_rect(&h).expand(0.5).contains_rect(total), "inside the header: {what}");
+                assert!(buttons.iter().all(|(_, r)| !r.shrink(0.5).intersects(total)), "over no button: {what}");
+            }
+            // What never goes from the header is still there.
+            let has = |part: &str| buttons.iter().any(|(n, _)| n.starts_with(part));
+            let t = i18n::t();
+            for part in [&project_title(&name), &project_menu(&name), t.new_terminal_button] {
+                assert!(has(part), "{part}: {what}");
+            }
+            widths.push(total.map_or(0.0, |r| r.width()));
+            if expanded {
+                h.get_by_label(i18n::t().collapse_rail).click();
+                steps(&mut h, 3);
+            }
+        }
+        assert!(widths[0] > 0.0, "shown in a wide window: {widths:?}");
+        let collapsed: Vec<f32> = [0, 1, 2, 3, 4, 6].iter().map(|i| widths[*i]).collect();
+        assert!(collapsed.windows(2).all(|w| w[0] >= w[1]), "it only gives way as the window narrows: {widths:?}");
+        // Between whole and gone, a width shows the cost alone.
+        let mut sizes = Vec::new();
+        for width in (1480..=2400).rev().step_by(20) {
+            h.set_size(Vec2::new(width as f32, 700.0));
+            steps(&mut h, 3);
+            let size = h.query_by_label_contains(prefix).map_or(0.0, |n| n.rect().width());
+            if sizes.last() != Some(&size) {
+                sizes.push(size);
+            }
+        }
+        assert!(sizes.len() == 3 && sizes[0] > sizes[1] && sizes[1] > 0.0 && sizes[2] == 0.0, "whole, the cost alone, gone: {sizes:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn a_narrow_title_bar_in_english_shows_the_cost_alone_then_nothing() {
+    let dir = temp_dir("usage-narrow-en");
+    let mut h = harness_in(&dir, Lang::En);
+    let id = card_with_usage(&mut h, "api", "claude-opus-5-5", 1_000_000);
+    add_card(&mut h, "web", Pos2::ZERO);
+    let project = h.state().world.card(&id).unwrap().project.clone().unwrap();
+    let mut seen = Vec::new();
+    for ratio in [0.5, 0.3, 0.15] {
+        h.state_mut().world.tiles_mut(&project).unwrap().set_ratio(&[], ratio);
+        steps(&mut h, 2);
+        let node = h.query_by_label("Coding agent usage: Opus 5.5, 5.1M tokens, ~$6.80 (API-equivalent estimate)").map(|n| n.rect());
+        if let Some(chip) = node {
+            let card = screen_of(&h, &id);
+            assert!(card.contains_rect(chip), "inside its card at {ratio}");
+            let full = widget_rect(&h, "Full screen api");
+            assert!(chip.max.x <= full.min.x, "left of the buttons at {ratio}");
+        }
+        seen.push(node.map(|r| r.width()));
+    }
+    assert!(seen[0].is_some() && seen[2].is_none(), "{seen:?}");
+    if let (Some(wide), Some(narrow)) = (seen[0], seen[1]) {
+        assert!(narrow < wide, "the cost alone is narrower: {seen:?}");
+    }
+    // In a narrow window too, the a11y name says everything, whatever the chip shows.
+    h.set_size(Vec2::new(640.0, 700.0));
+    h.state_mut().world.tiles_mut(&project).unwrap().set_ratio(&[], 0.5);
+    steps(&mut h, 3);
+    if let Some(chip) = h.query_by_label_contains("Coding agent usage").map(|n| n.rect()) {
+        assert!(screen_of(&h, &id).contains_rect(chip));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
