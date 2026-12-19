@@ -104,7 +104,8 @@ impl Feed {
             let entry = book.agents.entry(card.id.clone()).or_default();
             entry.project = card.project.clone();
             entry.kind = Some(kind_of(u.source));
-            entry.model = u.model.as_deref().map(crate::features::usage::model_label);
+            // Untrusted text: cut and its invisible characters written out, as the journals'.
+            entry.model = u.model.as_deref().map(|m| super::graph::shown(&crate::features::usage::model_label(m), 40));
             if let Some(task) = &u.task {
                 // The agent's own part: its subagents are listed apart.
                 let subagents: Vec<ModelTokens> = u.subagents.iter().flat_map(|s| s.task.iter().cloned()).collect();
@@ -246,6 +247,11 @@ mod tests {
         let mut w = w;
         w.settings.prices = PriceTable(vec![]);
         assert_eq!(feed.book(&w, 0.0).agents[&a.id].task.cost, None);
+        // A model named by the agent is untrusted text: cut, its invisible characters written out.
+        let odd = SessionUsage { model: Some(format!("gpt\u{202e}{}", "x".repeat(200))), ..session(&a.session(), "s1") };
+        feed.take(&AgentEvent::Usage(Box::new(odd)), 0.0, NOW_MS);
+        let model = feed.book(&w, 0.0).agents[&a.id].model.clone().unwrap();
+        assert!(model.chars().count() <= 41 && !model.contains('\u{202e}'), "{model}");
     }
 
     #[test]

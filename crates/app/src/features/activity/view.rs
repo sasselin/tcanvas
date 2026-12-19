@@ -538,7 +538,7 @@ fn labels_ui(ui: &Ui, p: &Painter, scene: &Scene, input: &Input<'_>, at: &dyn Fn
         };
         let cost = (!input.usage.is_empty()).then(|| input.usage.project_today(project)).filter(|u| u.tokens() > 0).and_then(|u| u.cost);
         if let Some(cost) = cost {
-            let r = p.text(pos2(c.x, rect.max.y + 2.0), Align2::CENTER_TOP, (t().activity_cost)(cost), mono(12.0), theme::TEXT_DIM.gamma_multiply(k));
+            let r = p.text(pos2(c.x, rect.max.y + 2.0), Align2::CENTER_TOP, (t().activity_hub_today)(&(t().activity_cost)(cost)), mono(12.0), theme::TEXT_DIM.gamma_multiply(k));
             labels.taken.push(r);
         }
     }
@@ -930,22 +930,28 @@ fn selected_ui(ui: &mut Ui, world: &World, a: &AgentSeen, input: &Input<'_>, out
         ui.add_space(4.0);
         ui.label(RichText::new(t().activity_subagents).small().color(theme::TEXT_DIM));
         for s in subagents {
-            ui.horizontal(|ui| {
-                let (dot, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
-                ui.painter().circle_filled(dot.center(), 3.0, theme::RUNNING);
-                let name = ui.label(widgets::strong(subagent_title(&s.kind, input.graph.ordinal(s)), 12.0).color(theme::TEXT));
-                if let Some(task) = &s.task {
-                    name.on_hover_text(task);
-                }
-                if let Some(action) = &s.action {
-                    let color = if action.failed { theme::FAILED } else { theme::TEXT_DIM };
-                    ui.label(RichText::new(action_words(action)).monospace().small().color(color));
-                }
-                let cost = usage.and_then(|u| u.subagents.get(&s.id)).and_then(|u| u.cost);
-                if let Some(cost) = cost {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(RichText::new((t().activity_cost)(cost)).small().color(theme::TEXT)));
-                }
-            });
+            // Its cost keeps its room on the right; what it does is cut short first.
+            let cost = usage.and_then(|u| u.subagents.get(&s.id)).and_then(|u| u.cost);
+            egui::Sides::new().shrink_left().truncate().show(
+                ui,
+                |ui| {
+                    let (dot, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                    ui.painter().circle_filled(dot.center(), 3.0, theme::RUNNING);
+                    let name = ui.label(widgets::strong(subagent_title(&s.kind, input.graph.ordinal(s)), 12.0).color(theme::TEXT));
+                    if let Some(task) = &s.task {
+                        name.on_hover_text(task);
+                    }
+                    if let Some(action) = &s.action {
+                        let color = if action.failed { theme::FAILED } else { theme::TEXT_DIM };
+                        ui.label(RichText::new(action_words(action)).monospace().small().color(color));
+                    }
+                },
+                |ui| {
+                    if let Some(cost) = cost {
+                        ui.label(RichText::new((t().activity_cost)(cost)).small().color(theme::TEXT));
+                    }
+                },
+            );
         }
     }
     ui.add_space(8.0);

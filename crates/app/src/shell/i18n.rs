@@ -1593,6 +1593,8 @@ pub struct Texts {
     pub activity_compact: fn(u64) -> String,
     /// An API-equivalent cost, in dollars.
     pub activity_cost: fn(f64) -> String,
+    /// A project's cost today, under its hub.
+    pub activity_hub_today: fn(&str) -> String,
     pub activity_by_project: &'static str,
     /// Agents at work, waiting.
     pub activity_project_agents: fn(usize, usize) -> String,
@@ -2741,6 +2743,7 @@ pub const EN: Texts = Texts {
     activity_cost_rate: |c| format!("{c} / h"),
     activity_compact: |n| compact(n, '.'),
     activity_cost: |c| format!("${c:.2}"),
+    activity_hub_today: |c| format!("{c} today"),
     activity_by_project: "By project",
     activity_project_agents: |running, waiting| if waiting == 0 { format!("{running} running") } else { format!("{running} running · {waiting} waiting") },
     activity_calls_rate: |n| if n == 1 { "1 tool call / min".into() } else { format!("{n} tool calls / min") },
@@ -3888,6 +3891,7 @@ pub const FR: Texts = Texts {
     activity_cost_rate: |c| format!("{c} / h"),
     activity_compact: |n| compact(n, ','),
     activity_cost: |c| format!("{} $", format!("{c:.2}").replace('.', ",")),
+    activity_hub_today: |c| format!("{c} aujourd'hui"),
     activity_by_project: "Par projet",
     activity_project_agents: |running, waiting| if waiting == 0 { format!("{running} au travail") } else { format!("{running} au travail · {waiting} en attente") },
     activity_calls_rate: |n| if n <= 1 { format!("{n} appel d'outil / min") } else { format!("{n} appels d'outils / min") },

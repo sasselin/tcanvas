@@ -355,7 +355,9 @@ terminal waits for an answer (`[y/N]`,
 or stops. Nothing if you are already looking at that terminal. In-app notices also confirm a
 copy, or that a terminal moved to another project (click: go there), without any alert.
 
-![The activity view: each project a hub, its Claude Code agents on it with their subagents and the files they touch; one agent waits for an answer, another's command failed, and its details show on the right](docs/screenshots/activity.png)
+![The activity view, live: tool calls spark to the files they touch, model requests run up the lines as grains, and the column on the right counts today's tokens and cost](docs/screenshots/activity.webp)
+
+![The activity view: each project a hub with its cost today, its Claude Code agents on it with their subagents and the files they touch; one agent waits for an answer, another's command failed, and its details show on the right with this task's tokens and cost](docs/screenshots/activity.png)
 
 **Activity view** (`Ctrl+Shift+A`, or **Activity** in the rail): the room of the tiles shows every
 coding agent of every project at once, from what their hooks report. Each project is a hub; its
@@ -367,8 +369,15 @@ prompt, what it does and its subagents, with the way to its terminal. The status
 agents at work, the subagents, the waits and the tool calls per minute, and shows the latest event
 of a project shown, within the last five minutes. **Only active projects** keeps the projects where
 an agent works, waits or did something in the last five minutes. What happened before the view
-opened (the last events of each journal, up to twelve hours old) builds the graph without moving;
-only what happens next moves. Nothing is drawn faster than needed: at full rate only while
+opened (the last events of each journal, since midnight) builds the graph without moving;
+only what happens next moves.
+With Claude Code and Codex, the view also shows their **tokens and estimated cost** (the
+API-equivalent estimate of Settings > Costs, never a bill): the thicker a line, the more tokens went
+through it in the last minute, and each model request runs up it as a grain; each hub says its
+project's cost today. The column on the right gives today (since local midnight, closed terminals
+included), with a line of the last minute's tokens, the cost per hour at that pace and the split by
+coding agent; then each project's tokens and cost, largest first. A selected agent shows this task's
+tokens (input, output, cache) and cost, its subagents included, and each live subagent's cost. Nothing is drawn faster than needed: at full rate only while
 something travels, about 30 frames a second while glows only breathe, once a second in a window
 without the focus. **Animate the activity view** in Settings turns the motion off.
 

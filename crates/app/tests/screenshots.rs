@@ -1654,7 +1654,7 @@ fn unix_ms() -> u64 {
 
 /// Tokens of one model, mostly read from the cache as a coding agent's are.
 fn spent(model: &str, k: u64) -> Vec<protocol::ModelTokens> {
-    let tokens = protocol::Tokens { input: 2 * k, output: 9 * k, cache_read: 560 * k, cache_write: 36 * k };
+    let tokens = protocol::Tokens { input: 8 * k, output: 36 * k, cache_read: 2_240 * k, cache_write: 144 * k };
     vec![protocol::ModelTokens { model: model.into(), tokens }]
 }
 
@@ -1663,9 +1663,9 @@ fn subagent(id: &str, kind: &str, k: u64) -> protocol::SubagentUsage {
     protocol::SubagentUsage {
         id: id.into(),
         agent_type: Some(kind.into()),
-        model: Some("claude-haiku-5-5".into()),
-        total: spent("claude-haiku-5-5", k),
-        task: spent("claude-haiku-5-5", k),
+        model: Some("claude-sonnet-5-5".into()),
+        total: spent("claude-sonnet-5-5", k),
+        task: spent("claude-sonnet-5-5", k),
         last_at_ms: unix_ms(),
     }
 }
@@ -1704,9 +1704,9 @@ fn activity_usage(h: &mut Harness<'_, App>) {
     let claude = protocol::UsageSource::ClaudeCode;
     let sessions = vec![
         day("tc_t0", claude, None, spent("claude-opus-5-5", 9_800)),
-        day("tc_t3", claude, None, [spent("claude-sonnet-5-5", 7_200), spent("claude-haiku-5-5", 1_160)].concat()),
+        day("tc_t3", claude, None, spent("claude-sonnet-5-5", 8_360)),
         day("tc_t6", claude, None, spent("claude-haiku-5-5", 1_900)),
-        day("tc_t10", claude, None, [spent("claude-opus-5-5", 3_400), spent("claude-haiku-5-5", 310)].concat()),
+        day("tc_t10", claude, None, [spent("claude-opus-5-5", 3_400), spent("claude-sonnet-5-5", 310)].concat()),
         day("", protocol::UsageSource::Codex, Some("/home/me/shop-api"), spent("gpt-5-codex", 2_600)),
     ];
     let midnight = unix_ms() - 10 * 3_600_000;
@@ -1733,7 +1733,7 @@ fn requests(h: &mut Harness<'_, App>, card: &str, list: &[(Option<&str>, u64, u6
 /// The last minute of requests, so that the column's line has a shape.
 fn activity_minute(h: &mut Harness<'_, App>) {
     for (card, sub, phase) in [("t3", None, 0u64), ("t3", Some("w1"), 1), ("t3", Some("w2"), 2), ("t10", None, 3), ("t10", Some("i1"), 4), ("t0", None, 5)] {
-        let list: Vec<(Option<&str>, u64, u64)> = (0..12u64).map(|i| (sub, 30 + (i * 37 + phase * 11) % 70, 2_000 + i * 4_700 + phase * 600)).collect();
+        let list: Vec<(Option<&str>, u64, u64)> = (0..24u64).map(|i| (sub, 15 + (i * 37 + phase * 11) % 35, 1_000 + i * 2_400 + phase * 400 + (i * i * 97) % 900)).collect();
         requests(h, card, &list);
     }
 }
@@ -1832,23 +1832,27 @@ fn activity() {
     render(&mut h, "activity");
 }
 
-/// Frames of the animated activity view, assembled into `activity.gif` by `./scripts/screenshots.sh`.
+/// Frames of the animated activity view, assembled into `activity.webp` by `./scripts/screenshots.sh`.
 fn activity_frames_dir() -> PathBuf {
     std::env::var_os("TCANVAS_ACTIVITY_FRAMES").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/activity-frames"))
 }
 
-/// Frames per second of `activity.gif`.
+/// Frames per second of `activity.webp`.
 const ACTIVITY_FPS: usize = 12;
 /// Its length, in seconds.
-const ACTIVITY_SECS: usize = 6;
+const ACTIVITY_SECS: usize = 5;
+/// Its scale: the demo's room, drawn smaller.
+const ACTIVITY_PIXELS_PER_POINT: f32 = 0.75;
 
 #[test]
 #[ignore = "renders README screenshots; run ./scripts/screenshots.sh"]
 fn activity_live() {
-    let mut h = harness_sized("activity_live", DEMO_SIZE, DEMO_PIXELS_PER_POINT);
+    // Smaller than the stills: the image must stay light.
+    let mut h = harness_sized("activity_live", DEMO_SIZE, ACTIVITY_PIXELS_PER_POINT);
     activity_scene(&mut h);
     h.event(egui::Event::PointerGone);
-    steps(&mut h, 2);
+    // Settled for good.
+    steps(&mut h, 240);
     let dir = activity_frames_dir();
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -1857,13 +1861,15 @@ fn activity_live() {
     let start = h.state().activity.now();
     // What the agents do, frame by frame: tool calls (sparks to files, rings) and model requests
     // (grains up the lines). The same few seconds, to loop.
+    // Files already in the graph: the layout stays still, only what travels moves (and the image
+    // stays light).
     let files = [
-        ("t3", Some("w1"), "Read", "src/pages/checkout.tsx"),
-        ("t10", None, "Edit", "modules/vpc/routes.tf"),
+        ("t3", Some("w1"), "Read", "src/hooks/useCart.ts"),
+        ("t10", None, "Edit", "modules/vpc/subnets.tf"),
         ("t3", Some("w2"), "Read", "src/lib/tax/regions.ts"),
-        ("t3", None, "Edit", "src/components/CartSummary.tsx"),
-        ("t10", Some("i1"), "Read", "modules/ecs/service.tf"),
-        ("t3", Some("w3"), "Read", "src/lib/money.ts"),
+        ("t3", None, "Read", "src/components/CartSummary.tsx"),
+        ("t10", Some("i1"), "Read", "modules/rds/main.tf"),
+        ("t3", Some("w2"), "Read", "src/lib/tax/rates.ts"),
     ];
     let asks = [("t3", None), ("t10", Some("i1")), ("t3", Some("w1")), ("t10", None), ("t3", Some("w2")), ("t3", Some("w3"))];
     for frame in 0..ACTIVITY_FPS * ACTIVITY_SECS {
@@ -1874,7 +1880,7 @@ fn activity_live() {
         }
         if frame % 5 == 0 {
             let (card, sub) = asks[(frame / 5) % asks.len()];
-            requests(&mut h, card, &[(sub, 40 + (frame as u64 * 13) % 50, 0)]);
+            requests(&mut h, card, &[(sub, 20 + (frame as u64 * 13) % 30, 0)]);
         }
         if frame == ACTIVITY_FPS * 3 {
             feed(&mut h, vec![call("t10", None, "Bash", Target::Command("terraform plan".into()))]);
