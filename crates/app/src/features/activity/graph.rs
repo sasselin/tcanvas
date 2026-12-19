@@ -744,6 +744,76 @@ mod tests {
     }
 
     #[test]
+    fn an_unknown_tool_with_an_empty_target_draws_and_counts_like_any_other() {
+        let mut g = Graph::default();
+        let (hubs, agents) = ([hub("api")], [agent("c1", "api")]);
+        // An empty path is no file: a ring around the agent, no file node.
+        g.apply(ActivityInput::Tool { card: "c1".into(), subagent: None, tool: String::new(), target: Target::File(String::new()) }, 0.0);
+        g.apply(ActivityInput::Tool { card: "c1".into(), subagent: None, tool: "Edit".into(), target: Target::File("dir/".into()) }, 0.1);
+        assert_eq!(g.tool_calls("c1"), 2);
+        let s = g.scene(&hubs, &agents, 0.2);
+        assert_eq!(s.nodes.iter().filter(|n| matches!(n.key, NodeKey::File(..))).count(), 1, "only the non-empty path");
+        assert!(s.motions.iter().any(|(m, _)| matches!(m, Motion::Ring { .. })));
+        assert_eq!(g.action("c1").map(Action::words).as_deref(), Some("Edit dir"), "a folder by its name");
+        // A stop for a subagent never started, then a start again of the same id: one node.
+        g.apply(ActivityInput::SubagentStopped { card: "c1".into(), id: "x".into() }, 0.3);
+        g.apply(started("c1", "a"), 0.3);
+        g.apply(started("c1", "a"), 0.4);
+        assert_eq!(g.running_subagents(), 1);
+        assert_eq!(g.scene(&hubs, &agents, 0.5).nodes.iter().filter(|n| matches!(n.key, NodeKey::Subagent(..))).count(), 1);
+    }
+
+    #[test]
+    fn the_files_of_every_agent_share_the_forty_kept() {
+        let mut g = Graph::default();
+        let hubs: Vec<HubSeen> = (0..6).map(|p| hub(&format!("p{p}"))).collect();
+        let agents: Vec<AgentSeen> = (0..30).map(|c| agent(&format!("c{c}"), &format!("p{}", c % 6))).collect();
+        for n in 0..300 {
+            g.apply(tool(&format!("c{}", n % 30), None, &format!("f{n}.rs")), n as f64 * 0.01);
+        }
+        assert_eq!(g.files(), MAX_FILES);
+        let s = g.scene(&hubs, &agents, 3.0);
+        assert_eq!(s.nodes.len(), 6 + 30 + MAX_FILES);
+        assert!(s.nodes.iter().all(|n| n.alpha.is_finite() && n.glow.is_finite()));
+    }
+
+    /// Text from the agents' journal is untrusted: every word of it drawn next to a node, in the
+    /// status bar and in accessibility names goes through `Action::words`.
+    #[test]
+    #[ignore = "bug: the tool's name is neither cut nor cleaned, and bidi controls (not `is_control`) pass"]
+    fn untrusted_tool_names_and_targets_are_cut_and_shown_safely() {
+        let a = Action { tool: "T".repeat(10_000), target: Target::Command("rm \u{202E}fdp.exe".into()) };
+        let words = a.words();
+        assert!(words.chars().count() <= 2 * TARGET_CHARS, "cut: {} chars", words.chars().count());
+        assert!(!words.contains('\u{202E}'), "an override would flip what is drawn after it: {words:?}");
+        let a = Action { tool: "Ed\u{1b}[2Jit\u{200B}".into(), target: Target::None };
+        assert!(!a.words().chars().any(|c| c.is_control() || c == '\u{200B}'), "{:?}", a.words());
+    }
+
+    #[test]
+    #[ignore = "bug: subagents that never stop are kept (and drawn) without limit while their card lives"]
+    fn subagents_that_never_stop_are_kept_within_bounds() {
+        let mut g = Graph::default();
+        for n in 0..5_000 {
+            g.apply(started("c1", &format!("s{n}")), 0.0);
+        }
+        g.prune(10_000.0, |_| true);
+        let s = g.scene(&[hub("api")], &[agent("c1", "api")], 10_000.0);
+        assert!(s.nodes.len() < 200, "{} nodes", s.nodes.len());
+    }
+
+    #[test]
+    #[ignore = "bug: motions and tool times are only forgotten by `prune`, run by the open view: closed, they grow"]
+    fn what_moves_is_forgotten_even_while_the_view_is_closed() {
+        let mut g = Graph::default();
+        // An hour of a busy agent, the view closed (nothing calls `prune`).
+        for n in 0..36_000 {
+            g.apply(ActivityInput::Tool { card: "c1".into(), subagent: None, tool: "Bash".into(), target: Target::Command("ls".into()) }, n as f64 * 0.1);
+        }
+        assert!(g.motions.len() < 1_000 && g.tool_times.len() < 1_000, "{} motions, {} times", g.motions.len(), g.tool_times.len());
+    }
+
+    #[test]
     fn states_come_from_the_card_as_everywhere_else() {
         use crate::shell::world::SeenWait;
         use protocol::SessionInfo;

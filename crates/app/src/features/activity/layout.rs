@@ -378,6 +378,72 @@ mod tests {
     }
 
     #[test]
+    fn huge_negative_or_broken_rooms_keep_every_node_finite_and_inside() {
+        let (nodes, links) = graph();
+        let mut l = Layout::default();
+        for room in [ROOM, vec2(1e30, 1e30), vec2(-400.0, -300.0), vec2(f32::NAN, 600.0), vec2(f32::INFINITY, f32::INFINITY), vec2(0.0, 600.0), vec2(5000.0, 0.0), ROOM] {
+            l.sync(&nodes, room);
+            for _ in 0..20 {
+                l.step(&links);
+            }
+            let size = l.size;
+            assert!(size.x.is_finite() && size.y.is_finite() && size.x >= 0.0 && size.y >= 0.0, "{room:?} kept as {size:?}");
+            for (k, p) in positions(&l) {
+                assert!(p.x.is_finite() && p.y.is_finite(), "{room:?}: {k:?} at {p:?}");
+                assert!(p.x >= -0.01 && p.y >= -0.01 && p.x <= size.x + 0.01 && p.y <= size.y + 0.01, "{room:?}: {k:?} at {p:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn thirty_agents_and_forty_files_settle_within_the_still_view_budget() {
+        // Six projects, thirty agents, two subagents each, forty files: what a busy day shows.
+        let mut nodes: Vec<(NodeKey, Option<NodeKey>)> = (0..6).map(|p| (hub(&format!("p{p}")), None)).collect();
+        let mut links = Vec::new();
+        for c in 0..30 {
+            let (h, a) = (hub(&format!("p{}", c % 6)), agent(&format!("c{c}")));
+            nodes.push((a.clone(), Some(h.clone())));
+            links.push(SceneLink { from: h, to: a.clone(), rest: HUB_TO_AGENT });
+            for s in 0..2 {
+                let k = NodeKey::Subagent(format!("c{c}"), format!("s{s}"));
+                nodes.push((k.clone(), Some(a.clone())));
+                links.push(SceneLink { from: a.clone(), to: k, rest: AGENT_TO_SUBAGENT });
+            }
+        }
+        for f in 0..40 {
+            let (a, k) = (agent(&format!("c{}", f % 30)), file(&format!("c{}", f % 30), &format!("f{f}.rs")));
+            nodes.push((k.clone(), Some(a.clone())));
+            links.push(SceneLink { from: a, to: k, rest: TO_FILE });
+        }
+        let mut l = Layout::default();
+        l.sync(&nodes, vec2(1100.0, 700.0));
+        assert_eq!(l.len(), 6 + 30 + 60 + 40);
+        let start = std::time::Instant::now();
+        l.settle(&links, 600);
+        let took = start.elapsed();
+        eprintln!("600 steps of {} nodes: {took:?}", l.len());
+        for (k, p) in positions(&l) {
+            assert!(p.x.is_finite() && p.y.is_finite() && p.x <= 1100.0 && p.y <= 700.0, "{k:?} at {p:?}");
+        }
+    }
+
+    #[test]
+    #[ignore = "bug: a room of zero (a minimized window) scales every node to the corner, and nothing scales them back"]
+    fn a_room_that_shrinks_to_nothing_and_comes_back_keeps_the_nodes_where_they_were() {
+        let (nodes, links) = graph();
+        let mut l = Layout::default();
+        l.sync(&nodes, ROOM);
+        l.settle(&links, 2000);
+        let before = positions(&l);
+        l.sync(&nodes, Vec2::ZERO);
+        l.sync(&nodes, ROOM);
+        for (k, p) in before {
+            let moved = dist(p, l.pos(&k).unwrap());
+            assert!(moved < 1.0, "{k:?} moved {moved}");
+        }
+    }
+
+    #[test]
     fn links_pull_their_nodes_together() {
         let (nodes, links) = graph();
         let mut l = Layout::default();

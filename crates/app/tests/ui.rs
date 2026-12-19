@@ -11269,3 +11269,419 @@ fn the_activity_view_in_english() {
     steps(&mut h, 3);
     assert!(h.query_by_label("Go to its terminal").is_some() && h.query_by_label("Open project").is_some());
 }
+
+// --- The activity view: edges, other states of the app, many agents ---
+
+/// A terminal of `project` that runs Claude Code, with this status.
+fn agent_in(h: &mut Harness<'_, App>, project: &str, name: &str, status: TermStatus) -> String {
+    let mut card = Card::new(Some(format!("/home/me/{name}")));
+    card.name = Some(name.into());
+    card.project = Some(project.into());
+    let id = card.id.clone();
+    h.state_mut().world.add_card(card);
+    let session = h.state().world.card(&id).unwrap().session();
+    let info = SessionInfo {
+        session,
+        status,
+        command: Some("claude".into()),
+        cwd: Some(format!("/home/me/{name}")),
+        last_exit: None,
+        last_duration_secs: None,
+        tail: vec![],
+        agent_session_id: None,
+        agent_transcript: None,
+        last_prompt: Some(format!("Work on {name}")),
+        agent_prompt_mark: None,
+        agent_turn_mark: None,
+        agent_prompt_head: None,
+        agent_turn_head: None,
+        waiting_for: None,
+        background: false,
+        message_to: None,
+    };
+    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Session(info))]);
+    id
+}
+
+/// Six projects, thirty agents at work, two subagents each, forty files touched: a busy day.
+fn busy_day(h: &mut Harness<'_, App>) -> Vec<String> {
+    use tcanvas::features::activity::graph::{ActivityInput, Target};
+    for p in 0..6 {
+        add_project(h, &format!("project-{p}"), Rect::from_min_size(pos2(0.0, p as f32 * 4000.0), Vec2::new(1400.0, 500.0)));
+    }
+    let ids: Vec<String> = (0..30).map(|c| agent_in(h, &format!("p-project-{}", c % 6), &format!("agent-{c}"), TermStatus::Running)).collect();
+    for (c, id) in ids.iter().enumerate() {
+        for s in 0..2 {
+            h.state_mut().activity.feed(ActivityInput::SubagentStarted { card: id.clone(), id: format!("s{s}"), kind: "Explore".into() });
+        }
+        h.state_mut().activity.feed(ActivityInput::Tool { card: id.clone(), subagent: Some("s0".into()), tool: "Grep".into(), target: Target::Search(format!("needle {c}")) });
+    }
+    for f in 0..60 {
+        let id = ids[f % ids.len()].clone();
+        h.state_mut().activity.feed(ActivityInput::Tool { card: id, subagent: None, tool: "Edit".into(), target: Target::File(format!("src/module_{f}/file_{f}.rs")) });
+    }
+    steps(h, 2);
+    ids
+}
+
+fn label_of(n: &egui_kittest::Node<'_>) -> String {
+    use egui_kittest::kittest::NodeT;
+    n.accesskit_node().label().unwrap_or_default()
+}
+
+fn activity_labels(h: &Harness<'_, App>, prefix: &str) -> usize {
+    h.query_all_by(|n| n.label().is_some_and(|l| l.starts_with(prefix))).count()
+}
+
+#[test]
+fn the_activity_view_with_no_project_and_no_agent() {
+    let dir = temp_dir("activity-empty");
+    let mut h = harness(&dir);
+    steps(&mut h, 2);
+    assert!(h.state().world.projects.is_empty());
+    ctrl_shift(&h, Key::A);
+    steps(&mut h, 5);
+    assert!(h.state().world.activity_open);
+    assert!(h.query_by_label(i18n::t().activity_no_agent).is_some(), "the column says there is none");
+    h.key_press(Key::Escape);
+    steps(&mut h, 3);
+    assert!(!h.state().world.activity_open);
+    // A project, but only a shell in it: still no agent.
+    let id = add_card(&mut h, "shell", Pos2::ZERO);
+    set_status(&mut h, &id, TermStatus::Running);
+    ctrl_shift(&h, Key::A);
+    steps(&mut h, 5);
+    assert!(h.query_by_label(i18n::t().activity_no_agent).is_some());
+    assert_eq!(activity_labels(&h, "Agent "), 0);
+}
+
+#[test]
+fn thirty_agents_forty_files_and_their_subagents_are_all_on_screen_and_named() {
+    let dir = temp_dir("activity-busy");
+    let mut h = harness(&dir);
+    busy_day(&mut h);
+    ctrl_shift(&h, Key::A);
+    steps(&mut h, 5);
+    let graph = h.state().activity.graph();
+    assert_eq!((graph.files(), graph.running_subagents()), (40, 60), "forty files kept at most");
+    assert_eq!(activity_labels(&h, "Agent Claude Code"), 30, "every agent is a widget");
+    assert_eq!(activity_labels(&h, "Sous-agent Explore"), 60);
+    // Every node inside the room of the view, under the header and above the status bar.
+    let room = h.state().room();
+    let window = h.ctx.content_rect();
+    for n in h.get_all_by(|n| n.label().is_some_and(|l| l.starts_with("Agent Claude Code") || l.starts_with("Sous-agent"))) {
+        let c = n.rect().center();
+        assert!(c.x > room.min.x && c.x < window.max.x && c.y > 52.0 && c.y < window.max.y - 44.0, "{} at {c:?}", label_of(&n));
+    }
+    // A frame of it, measured (debug build: generous).
+    let start = std::time::Instant::now();
+    steps(&mut h, 30);
+    let per_frame = start.elapsed() / 30;
+    eprintln!("activity view, 30 agents, 60 subagents, 40 files: {per_frame:?} a frame (debug)");
+    assert!(per_frame < std::time::Duration::from_millis(400), "{per_frame:?}");
+}
+
+#[test]
+fn a_narrow_window_still_reaches_the_activity_view_and_its_details() {
+    let dir = temp_dir("activity-narrow");
+    let mut h = harness(&dir);
+    let id = agent_at_work(&mut h);
+    for width in [900.0, 640.0] {
+        h.set_size(Vec2::new(width, 700.0));
+        steps(&mut h, 3);
+        h.get_by_label("Activité").click();
+        steps(&mut h, 5);
+        assert!(h.state().world.activity_open, "{width}: from the collapsed rail");
+        assert!(h.query_by_label("Retour aux tuiles").is_some(), "{width}");
+        h.get_by_label_contains("Agent Claude Code").click();
+        steps(&mut h, 3);
+        assert_eq!(h.state().activity.selected().and_then(|k| k.card()), Some(id.as_str()), "{width}");
+        // Back to the tiles from the header.
+        h.get_by_label("Retour aux tuiles").click();
+        steps(&mut h, 3);
+        assert!(!h.state().world.activity_open, "{width}");
+    }
+}
+
+/// Without the column (a narrow window), a click selects an agent whose details show nowhere: the
+/// first Escape then seems to do nothing.
+#[test]
+#[ignore = "bug: below COLUMN_W + GRAPH_MIN_W the selection is invisible yet takes the first Escape"]
+fn without_the_column_escape_closes_the_view_at_once() {
+    let dir = temp_dir("activity-narrow-escape");
+    let mut h = harness(&dir);
+    agent_at_work(&mut h);
+    h.set_size(Vec2::new(640.0, 700.0));
+    ctrl_shift(&h, Key::A);
+    steps(&mut h, 5);
+    assert!(h.query_by_label("Aller à son terminal").is_none(), "no column");
+    h.get_by_label_contains("Agent Claude Code").click();
+    steps(&mut h, 3);
+    assert!(h.query_by_label("Aller à son terminal").is_some() || h.state().activity.selected().is_none(), "a selection that shows nowhere");
+}
+
+#[test]
+fn a_tiny_or_huge_window_never_breaks_the_activity_view() {
+    let dir = temp_dir("activity-sizes");
+    let mut h = harness(&dir);
+    busy_day(&mut h);
+    ctrl_shift(&h, Key::A);
+    steps(&mut h, 3);
+    for size in [Vec2::new(120.0, 90.0), Vec2::new(400.0, 140.0), Vec2::new(4000.0, 2400.0), Vec2::new(1400.0, 900.0)] {
+        h.set_size(size);
+        steps(&mut h, 4);
+        assert!(h.state().world.activity_open, "{size:?}");
+    }
+    assert_eq!(activity_labels(&h, "Agent Claude Code"), 30);
+}
+
+#[test]
+fn the_activity_view_over_full_screen_and_the_drawer_leaves_both_as_they_were() {
+    let dir = temp_dir("activity-full");
+    let mut h = harness(&dir);
+    let card = drawer_scene(&mut h);
+    let other = add_card(&mut h, "client", pos2(700.0, 40.0));
+    h.state_mut().dispatch(vec![Event::FocusCard(card.clone()), Event::ToggleChanges]);
+    steps(&mut h, 3);
+    // Full screen closes the drawer (the default setting): open it again over full screen.
+    h.state_mut().dispatch(vec![Event::ToggleFullScreen(card.clone())]);
+    steps(&mut h, 3);
+    h.state_mut().dispatch(vec![Event::ToggleChanges]);
+    steps(&mut h, 3);
+    let full = |h: &Harness<'_, App>| h.state().world.open_group().and_then(|p| p.tiles.full_screen.clone());
+    assert_eq!(full(&h).as_deref(), Some(card.as_str()));
+    let tab = drawer_tab(&h);
+    assert!(tab.is_some(), "the drawer is open");
+    ctrl_shift(&h, Key::A);
+    steps(&mut h, 3);
+    assert!(h.state().world.activity_open);
+    assert!(h.state().world.cards.iter().all(|c| c.screen.is_none()), "no terminal drawn");
+    assert_eq!(h.query_by_label("Fermer le panneau").map(|_| ()), None, "nor the drawer");
+    ctrl_shift(&h, Key::A);
+    steps(&mut h, 3);
+    assert_eq!(full(&h).as_deref(), Some(card.as_str()), "still full screen");
+    assert_eq!(drawer_tab(&h), tab, "the drawer as it was");
+    assert_eq!(h.state().world.focused.as_deref(), Some(card.as_str()));
+    assert!(h.state().world.card(&other).unwrap().screen.is_none(), "behind the full screen");
+}
+
+/// The drawer's shortcut while the view is open means "show me that panel": it must not close it.
+#[test]
+#[ignore = "bug: ToggleTasks/ToggleChanges close the view and also toggle the drawer they meant to show"]
+fn the_drawer_shortcut_from_the_activity_view_shows_the_drawer() {
+    use tcanvas::features::drawer::Tab;
+    let dir = temp_dir("activity-drawer-shortcut");
+    let mut h = harness(&dir);
+    drawer_scene(&mut h);
+    ctrl_shift(&h, Key::T);
+    steps(&mut h, 3);
+    assert_eq!(drawer_tab(&h), Some(Tab::Tasks));
+    ctrl_shift(&h, Key::A);
+    steps(&mut h, 3);
+    ctrl_shift(&h, Key::T);
+    steps(&mut h, 3);
+    assert!(!h.state().world.activity_open);
+    assert_eq!(drawer_tab(&h), Some(Tab::Tasks), "the tasks show, as asked");
+}
+
+#[test]
+fn the_activity_shortcut_works_from_a_text_field_and_an_open_menu() {
+    let dir = temp_dir("activity-field");
+    let mut h = harness(&dir);
+    let id = agent_at_work(&mut h);
+    h.state_mut().dispatch(vec![Event::FocusCard(id.clone())]);
+    steps(&mut h, 2);
+    // From the filter field, with text in it.
+    ctrl_shift(&h, Key::F);
+    steps(&mut h, 3);
+    type_text(&mut h, "ab");
+    assert_eq!(h.state().filters.text, "ab");
+    ctrl_shift(&h, Key::A);
+    steps(&mut h, 3);
+    assert!(h.state().world.activity_open, "a global shortcut");
+    type_text(&mut h, "zz");
+    nothing_typed(&h, "from the filter");
+    ctrl_shift(&h, Key::A);
+    steps(&mut h, 3);
+    assert!(!h.state().world.activity_open);
+    assert!(h.state().filters.text.starts_with("ab"), "the filter kept: {}", h.state().filters.text);
+    // From the open project's menu in the header: the menu closes, the view opens.
+    h.get_by_label(&project_menu("terminals")).click();
+    steps(&mut h, 3);
+    assert!(h.query_by_label(i18n::t().close_group_menu).is_some(), "the menu is open");
+    ctrl_shift(&h, Key::A);
+    steps(&mut h, 3);
+    assert!(h.state().world.activity_open);
+    assert!(h.query_by_label(i18n::t().close_group_menu).is_none(), "the menu closed");
+    type_text(&mut h, "q");
+    nothing_typed(&h, "from the menu");
+    // Ctrl+Shift+F while the view is open: no field is drawn to type in, nothing reaches a terminal.
+    ctrl_shift(&h, Key::F);
+    steps(&mut h, 3);
+    type_text(&mut h, "rm");
+    nothing_typed(&h, "the filter of a hidden status bar");
+}
+
+#[test]
+fn the_activity_view_while_a_reply_is_open_types_nowhere_and_keeps_the_draft() {
+    let dir = temp_dir("activity-reply");
+    let mut h = harness(&dir);
+    let (_, _, near) = reply_scene(&mut h);
+    open_reply(&mut h, "shop");
+    type_text(&mut h, "draft");
+    steps(&mut h, 3);
+    ctrl_shift(&h, Key::A);
+    steps(&mut h, 3);
+    assert!(h.state().world.activity_open);
+    assert!(h.state().world.replying_to.is_some(), "the reply stays open in the rail");
+    type_text(&mut h, " more");
+    nothing_typed(&h, "with the view over a reply");
+    ctrl_shift(&h, Key::A);
+    steps(&mut h, 3);
+    assert!(!h.state().world.activity_open);
+    type_text(&mut h, "!");
+    nothing_typed(&h, "back from the view");
+    assert!(draft(&h, &near).is_some_and(|d| d.starts_with("draft")), "{:?}", draft(&h, &near));
+    assert_eq!(h.state().world.focused, None, "a reply open: no terminal took the keyboard");
+}
+
+#[test]
+fn a_closed_card_selected_in_the_activity_view_leaves_no_selection() {
+    let dir = temp_dir("activity-closed");
+    let mut h = harness(&dir);
+    let id = agent_at_work(&mut h);
+    ctrl_shift(&h, Key::A);
+    steps(&mut h, 5);
+    h.get_by_label_contains("Agent Claude Code").click();
+    steps(&mut h, 3);
+    assert!(h.state().activity.selected().is_some());
+    h.state_mut().dispatch(vec![Event::RemoveCard(id.clone())]);
+    steps(&mut h, 3);
+    assert!(h.state().activity.selected().is_none());
+    assert!(h.state().world.activity_open, "the view stays");
+    assert!(h.query_by_label("Aller à son terminal").is_none());
+    assert_eq!(activity_labels(&h, "Agent Claude Code"), 0);
+    assert_eq!(h.state().activity.graph().running_subagents(), 0, "its subagents are forgotten");
+    // Escape now closes the view at once: nothing selected.
+    h.key_press(Key::Escape);
+    steps(&mut h, 3);
+    assert!(!h.state().world.activity_open);
+}
+
+#[test]
+fn a_row_of_your_turn_goes_to_its_terminal_from_the_activity_view() {
+    let dir = temp_dir("activity-queue");
+    let mut h = harness(&dir);
+    let (_, blog, _, writer) = queue_scene(&mut h);
+    ctrl_shift(&h, Key::A);
+    steps(&mut h, 3);
+    assert!(h.state().world.activity_open);
+    queue_row(&h, "writer, blog").click();
+    steps(&mut h, 5);
+    assert!(!h.state().world.activity_open, "going to a terminal closes the view");
+    assert_eq!(h.state().world.space.as_deref(), Some(blog.as_str()));
+    assert_eq!(h.state().world.focused.as_deref(), Some(writer.as_str()));
+    assert!(h.state().world.card(&writer).unwrap().screen.is_some());
+    // Ctrl+Shift+J from the view: the same.
+    ctrl_shift(&h, Key::A);
+    steps(&mut h, 3);
+    ctrl_shift(&h, Key::J);
+    steps(&mut h, 5);
+    assert!(!h.state().world.activity_open);
+}
+
+#[test]
+fn a_still_or_closed_activity_view_asks_for_no_frame() {
+    let dir = temp_dir("activity-repaint");
+    let mut h = harness(&dir);
+    busy_day(&mut h);
+    // Closed, with agents at work and their activity told: the app settles.
+    steps(&mut h, 5);
+    assert!(h.run_ok().is_some(), "closed: no frame asked for");
+    // Open and animated: it keeps moving.
+    ctrl_shift(&h, Key::A);
+    steps(&mut h, 3);
+    assert!(h.run_ok().is_none(), "animated: frames keep coming");
+    // Still: drawn once laid out, then nothing.
+    let mut settings = h.state().world.settings;
+    settings.animate_activity = false;
+    h.state_mut().dispatch(vec![Event::SetSettings(settings)]);
+    steps(&mut h, 3);
+    assert!(h.run_ok().is_some(), "still: no frame asked for");
+    assert!(h.state().world.activity_open);
+    // Closed again with the animation on: nothing either.
+    settings.animate_activity = true;
+    h.state_mut().dispatch(vec![Event::SetSettings(settings), Event::ToggleActivity]);
+    steps(&mut h, 3);
+    assert!(!h.state().world.activity_open);
+    assert!(h.run_ok().is_some(), "closed: no frame asked for");
+}
+
+#[test]
+fn untrusted_activity_text_never_breaks_the_view() {
+    use tcanvas::features::activity::graph::{ActivityInput, Target};
+    let dir = temp_dir("activity-untrusted");
+    let mut h = harness_in(&dir, Lang::En);
+    let id = card_with_prompt(&mut h, "\u{202E}gnp.exe \u{1b}[2J");
+    let long = "x".repeat(20_000);
+    let inputs = [
+        ActivityInput::Tool { card: id.clone(), subagent: None, tool: long.clone(), target: Target::File(format!("{long}/\u{202E}evil\u{0}.rs")) },
+        ActivityInput::Tool { card: id.clone(), subagent: None, tool: "Bash".into(), target: Target::Command(format!("echo \u{202E}{long}\n\r\t")) },
+        ActivityInput::Tool { card: id.clone(), subagent: None, tool: "WebFetch".into(), target: Target::Web("\u{200F}\u{2067}example.com".into()) },
+        ActivityInput::SubagentStarted { card: id.clone(), id: long.clone(), kind: format!("\u{202E}{long}") },
+        ActivityInput::Tool { card: id.clone(), subagent: Some(long.clone()), tool: "Grep".into(), target: Target::Search(long.clone()) },
+        ActivityInput::Tool { card: "no-such-card".into(), subagent: None, tool: "Edit".into(), target: Target::File("ghost.rs".into()) },
+        ActivityInput::SubagentStopped { card: "no-such-card".into(), id: "x".into() },
+        ActivityInput::Prompt { card: "no-such-card".into() },
+    ];
+    for input in inputs {
+        h.state_mut().activity.feed(input);
+    }
+    ctrl_shift(&h, Key::A);
+    steps(&mut h, 5);
+    let agent = h.get_by_label_contains("Claude Code agent");
+    assert!(!label_of(&agent).is_empty());
+    agent.click();
+    steps(&mut h, 3);
+    assert!(h.query_by_label("Go to its terminal").is_some());
+    // What a card that does not exist did is forgotten.
+    steps(&mut h, 3);
+    assert!(h.state().activity.graph().last_event().is_none_or(|l| l.card == id));
+    assert_eq!(h.state().activity.graph().tool_calls("no-such-card"), 0);
+}
+
+#[test]
+#[ignore = "bug: untrusted tool names and subagent kinds reach accessibility names (and the screen) uncut, with bidi controls"]
+fn untrusted_activity_text_is_cut_and_written_out_in_accessibility_names() {
+    use tcanvas::features::activity::graph::{ActivityInput, Target};
+    let dir = temp_dir("activity-untrusted-names");
+    let mut h = harness_in(&dir, Lang::En);
+    let id = card_with_prompt(&mut h, "fix");
+    let long = "x".repeat(5_000);
+    h.state_mut().activity.feed(ActivityInput::Tool { card: id.clone(), subagent: None, tool: format!("\u{202E}{long}"), target: Target::None });
+    h.state_mut().activity.feed(ActivityInput::SubagentStarted { card: id, id: "a".into(), kind: format!("\u{202E}{long}") });
+    ctrl_shift(&h, Key::A);
+    steps(&mut h, 5);
+    for n in h.query_all_by(|n| n.label().is_some_and(|l| l.contains("agent"))) {
+        let label = label_of(&n);
+        assert!(label.chars().count() < 300 && !label.contains('\u{202E}'), "{} chars", label.chars().count());
+    }
+}
+
+/// Accessibility names are unique on screen: tests and assistive tools tell nodes apart by them.
+#[test]
+#[ignore = "bug: two subagents of the same type on one agent get the same accessibility name"]
+fn every_node_of_the_activity_view_has_its_own_name() {
+    use tcanvas::features::activity::graph::ActivityInput;
+    let dir = temp_dir("activity-unique");
+    let mut h = harness_in(&dir, Lang::En);
+    let id = card_with_prompt(&mut h, "fix");
+    for s in ["a", "b"] {
+        h.state_mut().activity.feed(ActivityInput::SubagentStarted { card: id.clone(), id: s.into(), kind: "Explore".into() });
+    }
+    ctrl_shift(&h, Key::A);
+    steps(&mut h, 5);
+    let names: Vec<String> = h.query_all_by(|n| n.label().is_some_and(|l| l.contains("subagent"))).map(|n| label_of(&n)).collect();
+    assert_eq!(names.len(), 2);
+    assert_ne!(names[0], names[1]);
+}
