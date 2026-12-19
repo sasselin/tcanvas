@@ -11947,3 +11947,45 @@ fn only_active_projects_in_english() {
     assert!(h.query_by_label("No project is active right now.").is_some());
     assert!(h.query_by_label("Show all projects").is_some());
 }
+
+#[test]
+fn escape_closes_a_menu_over_the_activity_view_before_the_view() {
+    let dir = temp_dir("activity-popup");
+    let mut h = harness(&dir);
+    agent_at_work(&mut h);
+    ctrl_shift(&h, Key::A);
+    steps(&mut h, 3);
+    let row = h.get_by_label_contains(&project_row("terminals")).rect().center();
+    right_click_at(&mut h, row);
+    assert!(egui::Popup::is_any_open(&h.ctx), "the project's menu");
+    h.key_press(Key::Escape);
+    steps(&mut h, 3);
+    assert!(!egui::Popup::is_any_open(&h.ctx));
+    assert!(h.state().world.activity_open, "the menu's Escape");
+    h.key_press(Key::Escape);
+    steps(&mut h, 3);
+    assert!(!h.state().world.activity_open, "then the view's");
+}
+
+#[test]
+fn opening_the_activity_view_gives_up_a_terminal_waiting_for_its_place() {
+    use tcanvas::features::settings::Placement;
+    let dir = temp_dir("activity-pending");
+    let mut h = harness(&dir);
+    agent_at_work(&mut h);
+    let mut settings = h.state().world.settings;
+    settings.placement = Placement::Ask;
+    h.state_mut().dispatch(vec![Event::SetSettings(settings)]);
+    let before = h.state().world.cards.len();
+    ctrl_shift(&h, Key::N);
+    steps(&mut h, 3);
+    assert!(h.state().cards.asking_place(), "the zones show");
+    // Ctrl+Shift+A waits under them (a window the user is in); the rail's entry is at hand.
+    h.get_by_label("Activité").click();
+    steps(&mut h, 3);
+    assert!(h.state().world.activity_open);
+    assert!(!h.state().cards.asking_place() && !h.state().cards.arranging(), "given up, as with Escape");
+    ctrl_shift(&h, Key::A);
+    steps(&mut h, 3);
+    assert_eq!(h.state().world.cards.len(), before, "no terminal made behind the view");
+}

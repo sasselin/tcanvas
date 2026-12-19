@@ -291,6 +291,7 @@ impl Activity {
         let now = self.now();
         self.graph.prune(now, |c| world.card(c).is_some());
         self.intake.forget(|s| world.card_by_session(s).is_some());
+        self.layout.forget_hubs(|p| world.project(p).is_some());
         let (hubs, agents, hidden) = self.shown(world, now);
         // A selection whose agent is gone (closed, back to its shell, hidden) closes.
         if self.selected.as_ref().is_some_and(|k| !agents.iter().any(|a| Some(a.card.as_str()) == k.card())) {

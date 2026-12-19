@@ -101,6 +101,12 @@ impl Layout {
         self.bodies.is_empty()
     }
 
+    /// Forgets the places of the hubs whose project is gone (`alive`): a new project may take them.
+    pub fn forget_hubs(&mut self, alive: impl Fn(&str) -> bool) {
+        self.hubs.retain(|p, _| alive(p));
+        self.bodies.retain(|k, _| !matches!(k, NodeKey::Hub(p) if !alive(p)));
+    }
+
     /// The share of the room a hub keeps.
     pub fn hub_share(&self, project: &str) -> Option<Vec2> {
         self.hubs.get(project).copied()
@@ -417,6 +423,17 @@ mod tests {
         l.sync(&both, ROOM);
         assert_eq!((l.pos(&hub("api")), l.pos(&hub("web"))), (Some(api), Some(web)), "back where they were");
         assert_ne!(l.hub_share("new"), l.hub_share("api"), "a new hub does not take a hidden one's place");
+    }
+
+    #[test]
+    fn a_removed_projects_place_is_given_to_the_next_one() {
+        let mut l = Layout::default();
+        l.sync(&[(hub("api"), None)], ROOM);
+        let place = l.hub_share("api");
+        l.forget_hubs(|p| p != "api");
+        assert_eq!((l.hub_share("api"), l.len()), (None, 0));
+        l.sync(&[(hub("web"), None)], ROOM);
+        assert_eq!(l.hub_share("web"), place, "the first place again");
     }
 
     #[test]
