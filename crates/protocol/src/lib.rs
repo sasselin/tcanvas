@@ -2174,7 +2174,8 @@ pub enum AgentCmd {
         session: String,
     },
     /// Start (`on`) or stop sending `AgentEvent::Activity`. Each `on: true` (even while already
-    /// on) starts over: the agent sends the latest events of each journal again, then the new ones.
+    /// on) starts over: the agent sends the latest events of each journal again (up to 200 each,
+    /// whatever their age: the app keeps what it wants), then the new ones.
     WatchActivity {
         on: bool,
     },

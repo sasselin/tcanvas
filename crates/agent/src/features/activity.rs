@@ -22,8 +22,8 @@
 //!   again (a journal is a file, not a promise): one `AgentEvent::Activity` per tick for all
 //!   sessions, only when something happened (so four messages per second at most, `MAX_BATCH`
 //!   events per journal in each). Every `on: true`, even while on, starts over with the last
-//!   `BACKFILL_LINES` events of each journal. Off, the thread waits for the next command and reads
-//!   nothing.
+//!   `BACKFILL_LINES` events of each journal, whatever their age (the app applies its own cutoff).
+//!   Off, the thread waits for the next command and reads nothing.
 //! - Pruning (`prune`), when `serve` starts and at every `on: true`: a journal untouched for
 //!   `PRUNE_AFTER` goes, with its lock and temporary files (never before its journal), and so does
 //!   the folder of a tmux server that is gone once all of it is that old.
@@ -1236,5 +1236,369 @@ mod tests {
         std::os::unix::fs::symlink(&elsewhere, root.join("tcanvas-5-5")).unwrap();
         prune(&root, hour);
         assert!(elsewhere.join("4.jsonl").exists());
+    }
+
+    // -----------------------------------------------------------------------------------
+    // Payloads as the coding agents send them
+
+    /// A Claude Code `PostToolUse` payload for `tool` with `input`, in a subagent when `agent` is given.
+    fn claude(tool: &str, input: Value, agent: Option<(&str, &str)>) -> Value {
+        let mut v = json!({
+            "session_id": "9b2e4c1a-7f3d-4e8a-b1c6-2d5f8a9e0b13",
+            "transcript_path": "/home/me/.claude/projects/-home-me-api/9b2e4c1a-7f3d-4e8a-b1c6-2d5f8a9e0b13.jsonl",
+            "cwd": "/home/me/api",
+            "permission_mode": "acceptEdits",
+            "hook_event_name": "PostToolUse",
+            "tool_name": tool,
+            "tool_input": input,
+            "tool_response": {"stdout": "secret output", "stderr": "", "interrupted": false, "isImage": false},
+            "tool_use_id": "toolu_01Hx3vQ9kZ"
+        });
+        if let Some((id, kind)) = agent {
+            v["agent_id"] = json!(id);
+            v["agent_type"] = json!(kind);
+        }
+        v
+    }
+
+    #[test]
+    fn claude_code_tools_as_sent_inside_and_outside_a_subagent() {
+        let file = |path: &str| Some(ActivityTarget::File { path: path.into() });
+        let cases: Vec<(&str, Value, Option<ActivityTarget>)> = vec![
+            ("Edit", json!({"file_path": "/home/me/api/src/pdf.rs", "old_string": "secret a", "new_string": "secret b", "replace_all": false}), file("src/pdf.rs")),
+            ("MultiEdit", json!({"file_path": "/home/me/api/src/lib.rs", "edits": [{"old_string": "secret", "new_string": "x"}]}), file("src/lib.rs")),
+            ("Write", json!({"file_path": "/home/me/api/notes/new.md", "content": "secret\ncontents"}), file("notes/new.md")),
+            ("Read", json!({"file_path": "/etc/hosts", "offset": 1, "limit": 20}), file("/etc/hosts")),
+            ("NotebookEdit", json!({"notebook_path": "/home/me/api/a.ipynb", "new_source": "secret", "cell_id": "c1"}), file("a.ipynb")),
+            (
+                "Bash",
+                json!({"command": "cd /home/me/api && cargo test -p api 2>&1 | tail -20", "description": "Run tests", "timeout": 120000}),
+                Some(ActivityTarget::Command { line: "cd /home/me/api && cargo test -p api 2>&1 | tail -20".into() }),
+            ),
+            ("Bash", json!({"command": "cat <<'EOF' > x\nsecret heredoc\nEOF", "run_in_background": true}), Some(ActivityTarget::Command { line: "cat <<'EOF' > x".into() })),
+            ("Grep", json!({"pattern": "fn total\\(", "path": "/home/me/api/src", "output_mode": "content", "-n": true}), Some(ActivityTarget::Search { pattern: "fn total\\(".into() })),
+            ("Glob", json!({"pattern": "**/*.rs", "path": "/home/me/api"}), Some(ActivityTarget::Search { pattern: "**/*.rs".into() })),
+            ("WebFetch", json!({"url": "https://docs.rs/egui/latest/egui/struct.Painter.html?secret=1", "prompt": "secret question"}), Some(ActivityTarget::Host { host: "docs.rs".into() })),
+            ("WebSearch", json!({"query": "egui additive blending", "allowed_domains": ["docs.rs"]}), Some(ActivityTarget::Search { pattern: "egui additive blending".into() })),
+            ("Task", json!({"description": "Find callers", "prompt": "secret instructions", "subagent_type": "Explore"}), Some(ActivityTarget::Text { text: "Find callers".into() })),
+            ("TodoWrite", json!({"todos": [{"content": "secret", "status": "pending", "activeForm": "x"}]}), None),
+            ("mcp__github__get_issue", json!({"owner": "me", "repo": "api", "issue_number": 7}), None),
+        ];
+        for (tool, input, target) in cases {
+            for agent in [None, Some(("a7f3c2e91b", "Explore"))] {
+                let payload = claude(tool, input.clone(), agent);
+                let e = event_of("PostToolUse", Some(&payload), 42).unwrap_or_else(|| panic!("{tool}"));
+                assert_eq!(e.kind, ActivityKind::Tool);
+                assert_eq!(e.tool.as_deref(), Some(tool));
+                assert_eq!(e.tool_use_id.as_deref(), Some("toolu_01Hx3vQ9kZ"));
+                assert_eq!(e.agent_session.as_deref(), Some("9b2e4c1a-7f3d-4e8a-b1c6-2d5f8a9e0b13"));
+                assert_eq!(e.subagent.as_deref(), agent.map(|a| a.0), "{tool}");
+                assert_eq!(e.subagent_type.as_deref(), agent.map(|a| a.1), "{tool}");
+                assert_eq!(e.target, target, "{tool}");
+                let line = serde_json::to_string(&e).unwrap();
+                assert!(!line.contains("secret") && !line.contains("transcript"), "{tool}: {line}");
+                assert!(line.len() < MAX_LINE_BYTES);
+            }
+        }
+    }
+
+    #[test]
+    fn codex_tools_as_sent() {
+        let codex = |tool: &str, input: Value| {
+            json!({
+                "session_id": "0199a6c2-5e1b-7c40-9d2f-3a8b7e6c1d05", "turn_id": "0199a6c2-turn-3",
+                "transcript_path": null, "cwd": "/home/me/api", "hook_event_name": "PostToolUse", "model": "gpt-5-codex",
+                "permission_mode": "default", "tool_name": tool, "tool_use_id": "call_Zk81", "tool_input": input,
+                "tool_response": "secret output"
+            })
+        };
+        let cases: Vec<(&str, Value, ActivityTarget)> = vec![
+            ("Bash", json!({"command": "cargo fmt --check"}), ActivityTarget::Command { line: "cargo fmt --check".into() }),
+            ("Bash", json!({"command": ["bash", "-lc", "rg -n 'needle' src\nsecond"]}), ActivityTarget::Command { line: "rg -n 'needle' src".into() }),
+            ("Bash", json!({"command": ["/bin/zsh", "-c", "ls"]}), ActivityTarget::Command { line: "ls".into() }),
+            ("Bash", json!({"command": ["git", "status", "--short"]}), ActivityTarget::Command { line: "git status --short".into() }),
+            (
+                "apply_patch",
+                json!({"command": "*** Begin Patch\n*** Add File: docs/new.md\n+secret\n*** Update File: src/pdf.rs\n@@\n-a\n+b\n*** End Patch"}),
+                ActivityTarget::File { path: "docs/new.md".into() },
+            ),
+            ("apply_patch", json!({"command": "*** Begin Patch\n*** Delete File: /home/me/api/old.rs\n*** End Patch"}), ActivityTarget::File { path: "old.rs".into() }),
+            // A patch run through the shell tool is still a file.
+            ("Bash", json!({"command": "*** Begin Patch\n*** Update File: a.rs\n*** End Patch"}), ActivityTarget::File { path: "a.rs".into() }),
+        ];
+        for (tool, input, target) in cases {
+            let e = event_of("PostToolUse", Some(&codex(tool, input)), 1).unwrap();
+            assert_eq!((e.tool.as_deref(), e.tool_use_id.as_deref(), e.subagent.as_deref()), (Some(tool), Some("call_Zk81"), None));
+            assert_eq!(e.target, Some(target), "{tool}");
+            assert!(!serde_json::to_string(&e).unwrap().contains("secret"));
+        }
+        // A patch with no file header has no target, never the patch's text.
+        let e = event_of("PostToolUse", Some(&codex("apply_patch", json!({"command": "*** Begin Patch\nsecret\n*** End Patch"}))), 1).unwrap();
+        assert_eq!(e.target, None);
+        // A Codex subagent's tool call, when it carries `agent_id`.
+        let mut sub = codex("Bash", json!({"command": "ls"}));
+        sub["agent_id"] = json!("0199a6c2-sub-1");
+        sub["agent_type"] = json!("worker");
+        let e = event_of("PostToolUse", Some(&sub), 1).unwrap();
+        assert_eq!((e.subagent.as_deref(), e.subagent_type.as_deref()), (Some("0199a6c2-sub-1"), Some("worker")));
+    }
+
+    #[test]
+    fn odd_payloads_never_panic_and_stay_short() {
+        let huge = "y".repeat(2_000_000);
+        let cases = [
+            json!({"tool_name": "Write", "tool_input": {"file_path": huge.clone(), "content": huge.clone()}}),
+            json!({"tool_name": "Bash", "tool_input": {"command": huge.clone()}}),
+            json!({"tool_name": "Bash", "tool_input": {"command": format!("{huge}\nls")}}),
+            json!({"tool_name": "Bash", "tool_input": {"command": [[["nested"]], {"a": 1}, 3, null]}}),
+            json!({"tool_name": "Bash", "tool_input": {"command": ["bash", "-c"]}}),
+            json!({"tool_name": "Bash", "tool_input": {"command": []}}),
+            json!({"tool_name": "Bash", "tool_input": {"command": "   \n\t\n"}}),
+            json!({"tool_name": "Bash", "tool_input": {"command": {"nested": "object"}}}),
+            json!({"tool_name": "Read", "tool_input": {"file_path": 42}}),
+            json!({"tool_name": "Read", "tool_input": {"file_path": "\u{202e}\u{7}"}}),
+            json!({"tool_name": "WebFetch", "tool_input": {"url": format!("https://{}.com/", "h".repeat(400))}}),
+            json!({"tool_name": "WebFetch", "tool_input": {"url": "https://"}}),
+            json!({"tool_name": "WebFetch", "tool_input": {"url": "https://[::1"}}),
+            json!({"tool_name": "Grep", "tool_input": {"pattern": huge.clone()}}),
+            json!({"tool_name": "Edit", "tool_input": "not an object"}),
+            json!({"tool_name": "Edit", "tool_input": [1, 2, 3]}),
+            json!({"tool_name": "Edit", "tool_input": null}),
+            json!({"tool_name": "x", "toolArgs": "{not json"}),
+            json!({"tool_name": "x", "toolArgs": huge.clone()}),
+            json!({"session_id": ["a"], "agent_id": {"x": 1}, "agent_type": 7, "tool_use_id": true, "cwd": 3, "tool_input": {"path": "/w"}}),
+            json!({"session_id": "s".repeat(SESSION_ID_MAX_BYTES + 1), "tool_name": "t".repeat(NAME_MAX_BYTES + 1), "tool_use_id": "u".repeat(NAME_MAX_BYTES + 1), "agent_type": "a".repeat(NAME_MAX_BYTES + 1)}),
+            json!([1, 2, 3]),
+            json!("just text"),
+            json!(null),
+        ];
+        for payload in &cases {
+            let e = event_of("PostToolUse", Some(payload), 1).expect("a tool call counts whatever its payload");
+            let line = serde_json::to_string(&e).unwrap();
+            assert!(line.len() <= MAX_LINE_BYTES, "{} bytes", line.len());
+            if let Some(ActivityTarget::Command { line } | ActivityTarget::Search { pattern: line }) = &e.target {
+                assert!(line.chars().count() <= TARGET_MAX_CHARS);
+            }
+            if let Some(ActivityTarget::File { path }) = &e.target {
+                assert!(path.chars().count() <= PATH_MAX_CHARS);
+            }
+        }
+        // Over-long fields are left out, not cut.
+        let e = event_of("PostToolUse", Some(&cases[20]), 1).unwrap();
+        assert_eq!((e.agent_session, e.tool, e.tool_use_id, e.subagent_type), (None, None, None, None));
+        // A command line of a huge first line is cut, its second line never shows.
+        let e = event_of("PostToolUse", Some(&cases[2]), 1).unwrap();
+        assert!(matches!(e.target, Some(ActivityTarget::Command { ref line }) if line.ends_with('…') && !line.contains("ls")));
+        // Other events take any payload too.
+        for event in ["UserPromptSubmit", "SubagentStart", "SubagentStop"] {
+            for payload in &cases {
+                let _ = event_of(event, Some(payload), 1);
+            }
+            assert!(event_of(event, Some(&json!({"prompt": 3})), 1).is_some(), "{event}");
+        }
+    }
+
+    #[test]
+    fn the_longest_event_still_fits_on_a_line() {
+        // Every field at its longest, with the characters JSON escapes the most.
+        let quotes = |n: usize| "\"".repeat(n);
+        let payload = json!({
+            "session_id": quotes(SESSION_ID_MAX_BYTES),
+            "agent_id": quotes(AGENT_ID_MAX_BYTES),
+            "agent_type": quotes(NAME_MAX_BYTES),
+            "tool_name": quotes(NAME_MAX_BYTES),
+            "tool_use_id": quotes(NAME_MAX_BYTES),
+            "tool_input": {"file_path": "\u{1F600}\"".repeat(400)},
+        });
+        let e = event_of("PostToolUse", Some(&payload), u64::MAX).unwrap();
+        assert!(e.agent_session.is_some() && e.subagent.is_some() && e.tool.is_some() && e.target.is_some());
+        let dir = scratch("longest");
+        let path = dir.0.join("tcanvas-1/0.jsonl");
+        append(&path, &e).expect("the longest event is written");
+        let (events, _) = read_journal(&path, None);
+        assert_eq!(events, vec![e], "and read back");
+    }
+
+    #[test]
+    fn hook_event_names_of_every_agent() {
+        for (name, kind) in [
+            ("UserPromptSubmit", ActivityKind::Prompt),
+            ("userPromptSubmitted", ActivityKind::Prompt),
+            ("BeforeAgent", ActivityKind::Prompt),
+            ("PostToolUse", ActivityKind::Tool),
+            ("postToolUse", ActivityKind::Tool),
+            ("AfterTool", ActivityKind::Tool),
+            ("SubagentStart", ActivityKind::SubagentStart),
+            ("SubagentStop", ActivityKind::SubagentStop),
+        ] {
+            assert_eq!(kind_of(name), Some(kind), "{name}");
+        }
+        for name in ["", "PreToolUse", "Stop", "SessionStart", "PostToolUseFailure", "posttooluse "] {
+            assert_eq!(kind_of(name), None, "{name}");
+        }
+    }
+
+    // -----------------------------------------------------------------------------------
+    // The journal under concurrent hooks and a moving file
+
+    #[test]
+    fn concurrent_appends_across_rewrites_keep_whole_lines_and_the_newest() {
+        let dir = scratch("concurrent");
+        let path = dir.0.join("tcanvas-1/5.jsonl");
+        let threads = 8u64;
+        let per = 1000u64;
+        // Enough to rewrite the journal several times.
+        let line_len = serde_json::to_string(&tool(0)).unwrap().len() as u64;
+        assert!(threads * per * line_len > 3 * MAX_JOURNAL_BYTES);
+        let handles: Vec<_> = (0..threads)
+            .map(|t| {
+                let path = path.clone();
+                thread::spawn(move || {
+                    let mut written = Vec::new();
+                    for i in 0..per {
+                        let at = t * 1_000_000 + i;
+                        if append(&path, &tool(at)).is_ok() {
+                            written.push(at);
+                        }
+                    }
+                    written
+                })
+            })
+            .collect();
+        let written: Vec<Vec<u64>> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        let text = fs::read(&path).unwrap();
+        assert!(text.len() as u64 <= MAX_JOURNAL_BYTES);
+        assert!(text.ends_with(b"\n"));
+        let events: Vec<ActivityEvent> = text.split(|&b| b == b'\n').filter(|l| !l.is_empty()).map(|l| serde_json::from_slice(l).expect("only whole lines")).collect();
+        for t in 0..threads {
+            let mine: Vec<u64> = events.iter().map(|e| e.at_ms).filter(|at| at / 1_000_000 == t).collect();
+            assert!(mine.windows(2).all(|w| w[0] < w[1]), "thread {t}: in order, once each");
+            // Whatever a thread wrote after the journal's oldest kept line is still there.
+            let kept_from = mine.first().copied().unwrap_or(u64::MAX);
+            let expected: Vec<u64> = written[t as usize].iter().copied().filter(|&at| at >= kept_from).collect();
+            assert_eq!(mine, expected, "thread {t}: nothing lost in between");
+            assert_eq!(written[t as usize].len() as u64, per, "thread {t}: no hook gave its line up");
+        }
+        assert!(text.len() >= KEEP_BYTES - line_len as usize, "at least what a rewrite keeps: {}", text.len());
+        assert!(!path.with_extension("jsonl.tmp").exists());
+    }
+
+    #[test]
+    fn a_reader_meanwhile_sees_every_line_once() {
+        // Hooks append (and rewrite) while serve tails: every line read is whole, none twice.
+        let dir = scratch("reader");
+        let path = dir.0.join("tcanvas-1/6.jsonl");
+        append(&path, &tool(0)).unwrap();
+        let (first, mut tail) = read_journal(&path, None);
+        let mut seen: Vec<u64> = first.iter().map(|e| e.at_ms).collect();
+        let writer = {
+            let path = path.clone();
+            thread::spawn(move || {
+                for i in 1..4000u64 {
+                    append(&path, &tool(i)).unwrap();
+                    if i % 50 == 0 {
+                        thread::sleep(Duration::from_millis(1));
+                    }
+                }
+            })
+        };
+        loop {
+            let done = writer.is_finished();
+            let (events, next) = read_journal(&path, tail.as_ref());
+            tail = next;
+            seen.extend(events.iter().map(|e| e.at_ms));
+            if done && events.is_empty() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        writer.join().unwrap();
+        assert!(seen.windows(2).all(|w| w[0] < w[1]), "never twice, never out of order");
+        assert_eq!(seen.last(), Some(&3999));
+        assert_eq!(seen.first(), Some(&0));
+    }
+
+    #[test]
+    fn a_journal_deleted_or_truncated_while_tailed() {
+        let dir = scratch("deleted");
+        let path = dir.0.join("tcanvas-1/7.jsonl");
+        for i in 0..5 {
+            append(&path, &tool(i)).unwrap();
+        }
+        let (events, tail) = read_journal(&path, None);
+        assert_eq!(events.len(), 5);
+        // Deleted: nothing, and the reading keeps its place.
+        fs::remove_file(&path).unwrap();
+        let (events, tail) = read_journal(&path, tail.as_ref());
+        assert!(events.is_empty() && tail.is_some());
+        // Made again by the next hook: its lines are all new.
+        for i in 10..13 {
+            append(&path, &tool(i)).unwrap();
+        }
+        let (events, tail) = read_journal(&path, tail.as_ref());
+        assert_eq!(events.iter().map(|e| e.at_ms).collect::<Vec<_>>(), vec![10, 11, 12]);
+        // Truncated in place (same file, shorter): what comes next is read.
+        OpenOptions::new().write(true).truncate(true).open(&path).unwrap();
+        let (events, tail) = read_journal(&path, tail.as_ref());
+        assert!(events.is_empty());
+        append(&path, &tool(20)).unwrap();
+        let (events, tail) = read_journal(&path, tail.as_ref());
+        assert_eq!(events.iter().map(|e| e.at_ms).collect::<Vec<_>>(), vec![20]);
+        drop(tail);
+        // A folder or a link in place of the journal is never read.
+        let link = dir.0.join("tcanvas-1/8.jsonl");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        assert_eq!(read_journal(&link, None), (Vec::new(), None));
+        let folder = dir.0.join("tcanvas-1/9.jsonl");
+        fs::create_dir(&folder).unwrap();
+        assert_eq!(read_journal(&folder, None), (Vec::new(), None));
+    }
+
+    /// After a rewrite with nothing new, the reading keeps its last line: the next rewrite sends
+    /// nothing old again.
+    #[test]
+    fn two_rewrites_in_a_row_send_nothing_twice() {
+        let dir = scratch("rewrites");
+        let path = dir.0.join("tcanvas-1/1.jsonl");
+        for i in 0..10 {
+            append(&path, &tool(i)).unwrap();
+        }
+        let (_, tail) = read_journal(&path, None);
+        rewrite(&path, 100_000).unwrap();
+        let (events, tail) = read_journal(&path, tail.as_ref());
+        assert!(events.is_empty());
+        append(&path, &tool(10)).unwrap();
+        rewrite(&path, 100_000).unwrap();
+        let (events, _) = read_journal(&path, tail.as_ref());
+        assert_eq!(events.iter().map(|e| e.at_ms).collect::<Vec<_>>(), vec![10]);
+    }
+
+    /// A journal truncated in place and written again up to where the reading stood before the
+    /// next tick is another journal: what was written meanwhile is sent.
+    #[test]
+    fn a_journal_truncated_then_refilled_before_a_tick() {
+        let dir = scratch("refilled");
+        let path = dir.0.join("tcanvas-1/2.jsonl");
+        append(&path, &tool(20)).unwrap();
+        let (_, tail) = read_journal(&path, None);
+        OpenOptions::new().write(true).truncate(true).open(&path).unwrap();
+        append(&path, &tool(30)).unwrap();
+        let (events, _) = read_journal(&path, tail.as_ref());
+        assert_eq!(events.iter().map(|e| e.at_ms).collect::<Vec<_>>(), vec![30]);
+    }
+
+    /// A lock file's time never changes (`flock` writes nothing): pruning keeps the lock of a
+    /// journal still in use, else two hooks could hold "the" lock at once.
+    #[test]
+    fn pruning_keeps_the_lock_of_a_live_journal() {
+        let dir = scratch("prune-lock");
+        let server = dir.0.join("tcanvas-1");
+        append(&server.join("1.jsonl"), &tool(1)).unwrap();
+        let long_ago = SystemTime::now() - Duration::from_secs(3 * 3600);
+        File::options().write(true).open(server.join("1.lock")).unwrap().set_modified(long_ago).unwrap();
+        append(&server.join("1.jsonl"), &tool(2)).unwrap();
+        prune(&dir.0, Duration::from_secs(3600));
+        assert!(server.join("1.jsonl").exists());
+        assert!(server.join("1.lock").exists(), "the lock of a journal written just now");
     }
 }
