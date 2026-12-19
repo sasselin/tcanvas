@@ -392,7 +392,19 @@ fn missing_tmux_is_shown_in_the_status_bar() {
 #[test]
 fn missing_shell_hooks_can_be_installed_from_the_status_bar() {
     let hello = |hooks| {
-        Event::Agent(AgentEvent::Hello { version: "1".into(), hooks, send_text: true, tasks: true, task_hooks: None, task_links: true, worktree_refresh: true, review: true, merge: true, shell: None })
+        Event::Agent(AgentEvent::Hello {
+            version: "1".into(),
+            hooks,
+            send_text: true,
+            tasks: true,
+            task_hooks: None,
+            task_links: true,
+            worktree_refresh: true,
+            review: true,
+            merge: true,
+            activity: false,
+            shell: None,
+        })
     };
     let installs = |h: &Harness<'_, App>| h.state().agent_sent().iter().filter(|c| **c == protocol::AgentCmd::InstallHooks).count();
     for (lang, label, button) in [(Lang::Fr, "hooks", "Installer"), (Lang::En, "hooks", "Install")] {
@@ -2998,6 +3010,7 @@ fn group_with_messages(h: &mut Harness<'_, App>, messages: &[(&str, &str, bool)]
             worktree_refresh: true,
             review: true,
             merge: true,
+            activity: false,
             shell: None,
         }),
         Event::Agent(AgentEvent::Session(SessionInfo {
@@ -3909,6 +3922,7 @@ fn agent_hello(h: &mut Harness<'_, App>) {
         worktree_refresh: true,
         review: true,
         merge: true,
+        activity: false,
         shell: None,
     });
     h.state_mut().dispatch(vec![hello]);
@@ -4315,6 +4329,7 @@ fn the_tasks_panel_in_english() {
         worktree_refresh: true,
         review: true,
         merge: true,
+        activity: false,
         shell: None,
     });
     h.state_mut().dispatch(vec![hello]);
@@ -4336,6 +4351,7 @@ fn coding_agents_get_the_tasks_only_once_enabled_from_the_panel() {
             worktree_refresh: true,
             review: true,
             merge: true,
+            activity: false,
             shell: None,
         })
     };
@@ -6011,6 +6027,7 @@ fn starting_tasks_needs_bash_or_zsh_and_a_safe_command() {
         worktree_refresh: true,
         review: true,
         merge: true,
+        activity: false,
         shell: Some(protocol::ShellKind::Fish),
     });
     h.state_mut().dispatch(vec![fish, task_board("p-shop", shop_tasks())]);
@@ -6951,6 +6968,7 @@ fn an_older_agent_disables_review_and_merges_tags_and_crossed_histories_are_said
             worktree_refresh: true,
             review,
             merge: review,
+            activity: false,
             shell: None,
         })
     };
@@ -7268,6 +7286,7 @@ fn the_merge_button_says_why_it_cannot_merge() {
         worktree_refresh: true,
         review: true,
         merge: false,
+        activity: false,
         shell: None,
     })]);
     steps(&mut h, 3);

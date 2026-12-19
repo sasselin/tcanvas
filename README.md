@@ -166,6 +166,13 @@ tcanvas-agent uninstall-hooks    # removes the coding agent hooks
   tcanvas the hook exits at once and does nothing. Without these hooks, a known coding agent
   is shown as waiting after a few seconds without screen output. They also give a card its
   agent's last prompt, and let a started task's status follow its agent.
+- The same hooks keep a short **activity journal** per terminal
+  (`~/.local/state/tcanvas/activity/`): each prompt you submit, each tool call that ended (its
+  name and a short target: a file path, a command's first line, a search pattern, a URL's host)
+  and, for Claude Code and Codex, each subagent that starts or stops (`SubagentStart`,
+  `SubagentStop`). Never a tool's output nor a file's contents; each journal is capped in size,
+  and those untouched for two days are removed. An install from an older version shows "hooks"
+  again: **Install** adds the subagent events (Codex asks once to approve the changed hooks).
 
 The **task integration** is a separate opt-in: **Enable** in the Tasks panel, or
 `tcanvas-agent install-hooks --tasks` (`uninstall-hooks --tasks` removes it). For each coding
@@ -552,7 +559,7 @@ The workspace is organized in **vertical slices**:
 
 ```
 crates/protocol   app ⇄ agent messages (serde, one JSON line per message)
-crates/agent      features/{serve, tmux, status, timing, hooks, agent_hooks, kill, send, changes,
+crates/agent      features/{serve, tmux, status, timing, hooks, agent_hooks, activity, kill, send, changes,
                             worktrees, create, recipe, cleanup, review, merge,
                             tasks, task_cli, task_skill}
 crates/app        shell/ (world, event bus, i18n, agent launch, theme, fonts, widgets, version)

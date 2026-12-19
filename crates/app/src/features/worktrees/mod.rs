@@ -796,6 +796,7 @@ mod tests {
             worktree_refresh: true,
             review: true,
             merge: true,
+            activity: false,
             shell: None,
         };
         s.handle(&Event::Agent(hello), &mut w, &mut vec![]);

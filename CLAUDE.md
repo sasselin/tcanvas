@@ -25,15 +25,17 @@ Cargo workspace (`Cargo.toml`, edition 2024, resolver 3):
   `Problem`, ...), JSON lines via `encode`/`decode`. Also owns the tmux socket name and the
   session prefix (`SESSION_PREFIX = "tc_"`). Command families beyond sessions and changes:
   worktrees (`PlanWorktree`, `CreateWorktree`, `RefreshWorktrees`, `Cleanup`, `WorktreeSizes`),
-  tasks (`WatchTasks`, `EditTasks`, `AdoptTasks`, `SetTaskHooks`), `SendText`, and review/merge
-  (`Review`, `ReviewFiles`, `ReviewDiff`, `Merge`). `task_command.rs` validates and expands the
+  tasks (`WatchTasks`, `EditTasks`, `AdoptTasks`, `SetTaskHooks`), `SendText`, review/merge
+  (`Review`, `ReviewFiles`, `ReviewDiff`, `Merge`), and the activity (`WatchActivity` ->
+  `AgentEvent::Activity`, typed `ActivityEvent`s in `activity.rs`; `Hello::activity`). `task_command.rs` validates and expands the
   `{task}` placeholders of a task command (a whitelist, see "Git, home and data safety").
 - `crates/agent` - binary `tcanvas-agent` (runs in WSL). Subcommands:
   `serve` (default), `install-hooks [--tasks]`, `uninstall-hooks [--tasks]`, `hook <event>`,
   `hooks [bash|zsh]`, `kill <session>`, `task <list|show|add|note|status|dep|prime>`. Code in
   `src/features/*.rs`: serve loop, tmux access, status from tmux + /proc, `timing` (last command
   from the shell hooks' marks), shell hooks (`hooks`), coding agent hooks (`agent_hooks`), git
-  changes, session kill, `send` (text pasted through tmux), `worktrees` (lists), `create` (new
+  changes, session kill, `activity` (the per-pane activity journal the hook writes, tailed by
+  `serve` while the app watches), `send` (text pasted through tmux), `worktrees` (lists), `create` (new
   worktree), `recipe` (`.tcanvas.toml`), `cleanup`, `review`, `merge`, `tasks` (the task store,
   `~/.local/share/tcanvas/tasks/`, flock + atomic writes), `task_cli` (`tcanvas-agent task`) and
   `task_skill` (the `tcanvas-tasks` skill, `task_skill.md`).
@@ -62,7 +64,13 @@ Cargo workspace (`Cargo.toml`, edition 2024, resolver 3):
   version; copy mode is left first, it hides the answer). Without
   hooks, a known agent CLI quiet for 5 s counts as waiting (for what is unknown). The same hook keeps the last prompt
   and moves prompt/turn marks (with the checked-out commit) that a started task's status follows
-  (`tasks/start.rs`, `Follow`). `install-hooks --tasks` is the separate, opt-in task integration
+  (`tasks/start.rs`, `Follow`). The hook also appends prompts, tool calls (name and a short target)
+  and subagent starts and stops (`SubagentStart`/`SubagentStop`, installed for Claude Code and
+  Codex, which never move the mark) to the pane's activity journal
+  (`~/.local/state/tcanvas/activity/<socket>-<server pid>/<pane>.jsonl`, capped and rewritten
+  atomically): a separate channel whose failures never touch the mark nor the hook's answer. An
+  install lacking an event reads as `Hooks::Missing`, so the app offers to install again.
+  `install-hooks --tasks` is the separate, opt-in task integration
   (session start hook running `task prime`, plus the skill for Claude Code and Codex).
 - `crates/app` - package `tcanvas` (lib + Windows exe). `src/lib.rs` declares the modules;
   `build.rs` (Windows target only) embeds `assets/icon.ico` (needs mingw-w64 `windres`) and
@@ -172,7 +180,7 @@ Every slice ships with automated tests; a feature is not finished without them.
 - **Unit tests**: inline `#[cfg(test)] mod tests` next to the pure logic (input mapping,
   tile tree, layout, persistence, protocol round trips, agent parsing, ...).
 - **Agent integration tests** (`crates/agent/tests/live_*.rs`: tmux, changes, agent hooks,
-  send, worktrees, create, recipe, cleanup, review, merge, tasks, task CLI): a real tmux server
+  activity, send, worktrees, create, recipe, cleanup, review, merge, tasks, task CLI): a real tmux server
   on a throwaway socket via `TCANVAS_TMUX_SOCKET`, throwaway git repositories with
   `GIT_CONFIG_GLOBAL=/dev/null` and `GIT_CONFIG_NOSYSTEM=1`, and a scratch `HOME` (plus
   `TCANVAS_TEST_HOME`) wherever something writes to the home.
@@ -185,7 +193,8 @@ Every slice ships with automated tests; a feature is not finished without them.
 - `crates/app/tests/english_only.rs`: the language rule above.
 - Test-only environment variables (all read by the agent unless noted):
   - `TCANVAS_TEST_HOME`: replaces the home for the task store, the merge's private worktrees,
-    and (app side, forwarded through `wsl.exe`) the `HOME` of everything a card runs. Hook
+    the activity journals (written by `hook` inside the test's tmux server: start that server
+    with it), and (app side, forwarded through `wsl.exe`) the `HOME` of everything a card runs. Hook
     installation follows `HOME` itself: tests set both.
   - `TCANVAS_E2E_AGENT`: the Linux agent the Windows e2e tests use.
   - `TCANVAS_RECIPE_TEST_DELAY_MS`: slows the recipe copies down (nothing must wait for them).

@@ -3,8 +3,11 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod activity;
 pub mod coding_agent;
 pub mod task_command;
+
+pub use activity::{ActivityEvent, ActivityKind, ActivityTarget};
 
 /// A branch name git accepts, by the rules of `git check-ref-format --branch` (the agent asks
 /// git itself), never one that could pass for an option or a revision.
@@ -1973,6 +1976,9 @@ pub enum AgentEvent {
         /// The agent takes `AgentCmd::Merge` (missing from older agents).
         #[serde(default)]
         merge: bool,
+        /// The agent answers `AgentCmd::WatchActivity` (missing from older agents).
+        #[serde(default)]
+        activity: bool,
     },
     /// A subscribed task list, on subscribing and whenever it changes.
     Tasks(Box<TaskBoard>),
@@ -2145,6 +2151,12 @@ pub enum AgentEvent {
         path: String,
         detail: String,
     },
+    /// What the coding agents of a session did since the last batch, oldest first, while
+    /// `AgentCmd::WatchActivity` is on (a few batches per second at most).
+    Activity {
+        session: String,
+        events: Vec<ActivityEvent>,
+    },
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
@@ -2152,6 +2164,11 @@ pub enum AgentEvent {
 pub enum AgentCmd {
     Kill {
         session: String,
+    },
+    /// Start (`on`) or stop sending `AgentEvent::Activity`. Started, the agent first sends the
+    /// latest events of each journal, then the new ones.
+    WatchActivity {
+        on: bool,
     },
     /// Watch the modified files of `path` (restarted if already watched with another path).
     Watch {
@@ -2971,6 +2988,7 @@ mod tests {
                 worktree_refresh: true,
                 review: true,
                 merge: true,
+                activity: true,
                 shell: None,
             };
             assert_eq!(decode::<AgentEvent>(&encode(&ev)).unwrap(), ev);

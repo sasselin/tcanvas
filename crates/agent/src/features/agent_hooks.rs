@@ -19,6 +19,8 @@
 //!   `TURNS_OPTION`) in that same call, with the commit checked out in the agent's folder at that
 //!   moment (`git rev-parse`, bounded by `HEAD_WAIT`: a slow repository costs the head, never the
 //!   hook's time).
+//!   Prompts, tool calls and subagent starts and stops also go to the pane's activity journal
+//!   (`activity`), once the mark is set: a channel of its own, which never changes the mark.
 //! - Adapters: `install` writes one hook entry per useful event into each detected agent's
 //!   config, merged with what is already there; `uninstall` removes only those entries.
 //! - Task integration, opt-in and separate from the status hooks (`Part::Tasks`): for the agents
@@ -470,7 +472,7 @@ pub fn payload_of(event: &str, value: Option<&Value>) -> Payload {
 
 /// Claude Code also submits, as prompts, what its own agents and background tasks report. They
 /// start a turn like any other, but are not what the user asked: the last prompt stays.
-fn typed_by_user(prompt: &str) -> bool {
+pub fn typed_by_user(prompt: &str) -> bool {
     const AUTOMATIC: [&str; 5] = ["<agent-message ", "<teammate-message ", "<task-notification>", "Another Claude session sent a message:", "[SYSTEM NOTIFICATION"];
     !AUTOMATIC.iter().any(|start| prompt.starts_with(start))
 }
@@ -651,28 +653,15 @@ pub fn hook_cli(event: Option<&str>) -> io::Result<()> {
 
     let in_tcanvas = std::env::var("TMUX").is_ok_and(|t| t.contains("tcanvas"));
     if let (true, Some(event), Ok(pane)) = (in_tcanvas, event, std::env::var("TMUX_PANE"))
-        && state_of(event, None).is_some()
+        && (state_of(event, None).is_some() || super::activity::kind_of(event).is_some())
     {
         let value = rx.recv_timeout(Duration::from_millis(300)).ok().flatten();
-        let change = state_of(event, value.as_ref()).unwrap_or(MarkChange::Set(AgentState::Asking));
-        let payload = payload_of(event, value.as_ref());
-        let owners = if change == MarkChange::Clear { Owners { all: Vec::new(), typed_to: None } } else { Owners::of_hook() };
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-        // Only a prompt or a turn end costs a `git rev-parse` (never a tool call).
-        let count = counter_of(event)
-            .map(|option| {
-                let head = hook_dir(value.as_ref()).and_then(|dir| head_of(&dir, HEAD_WAIT));
-                counter_args(&pane, option, &mark_value(&mark_token(nanos, std::process::id()), head.as_deref()))
-            })
-            .unwrap_or_default();
-        let with_count = |mut args: Vec<String>| {
-            args.extend(count.iter().cloned());
-            args
-        };
-        // The payload must never cost the mark: if the combined call fails, set the mark alone.
-        if !run_tmux(&with_count(tmux_args(&pane, change, &owners, &payload))) && payload != Payload::default() {
-            run_tmux(&with_count(tmux_args(&pane, change, &owners, &Payload { question: payload.question.clone(), ..Payload::default() })));
+        if state_of(event, None).is_some() {
+            mark(event, value.as_ref(), &pane);
         }
+        // The activity journal is a channel of its own, written once the mark is set: whatever
+        // happens to it (even a panic) loses its line only, never the mark nor the hook's answer.
+        let _ = std::panic::catch_unwind(|| super::activity::record(event, value.as_ref(), &pane));
     } else {
         let _ = rx.recv_timeout(Duration::from_millis(300));
     }
@@ -680,6 +669,29 @@ pub fn hook_cli(event: Option<&str>) -> io::Result<()> {
     let _ = out.write_all(b"{}\n");
     let _ = out.flush();
     Ok(())
+}
+
+/// Sets the pane's mark (and what the payload brings) for a hook event of the mark's.
+fn mark(event: &str, value: Option<&Value>, pane: &str) {
+    let change = state_of(event, value).unwrap_or(MarkChange::Set(AgentState::Asking));
+    let payload = payload_of(event, value);
+    let owners = if change == MarkChange::Clear { Owners { all: Vec::new(), typed_to: None } } else { Owners::of_hook() };
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    // Only a prompt or a turn end costs a `git rev-parse` (never a tool call).
+    let count = counter_of(event)
+        .map(|option| {
+            let head = hook_dir(value).and_then(|dir| head_of(&dir, HEAD_WAIT));
+            counter_args(pane, option, &mark_value(&mark_token(nanos, std::process::id()), head.as_deref()))
+        })
+        .unwrap_or_default();
+    let with_count = |mut args: Vec<String>| {
+        args.extend(count.iter().cloned());
+        args
+    };
+    // The payload must never cost the mark: if the combined call fails, set the mark alone.
+    if !run_tmux(&with_count(tmux_args(pane, change, &owners, &payload))) && payload != Payload::default() {
+        run_tmux(&with_count(tmux_args(pane, change, &owners, &Payload { question: payload.question.clone(), ..Payload::default() })));
+    }
 }
 
 // ---------------------------------------------------------------------------------------
@@ -722,9 +734,19 @@ pub const ADAPTERS: &[Adapter] = &[
         dir: ".claude",
         file: ".claude/settings.json",
         format: Format::Grouped { timeout: 10 },
-        // `SubagentStop` and `TeammateIdle` could end `background` before the next turn end: not
-        // listened to until real payloads show what they tell (#107).
-        events: &[("UserPromptSubmit", None), ("PostToolUse", None), ("PermissionRequest", None), ("Notification", Some(CLAUDE_ATTENTION)), ("Stop", None), ("SessionEnd", None)],
+        // `SubagentStart` and `SubagentStop` only feed the activity journal: they never move the
+        // mark (whether `SubagentStop` or `TeammateIdle` could end `background` before the next
+        // turn end is left to real payloads, #107).
+        events: &[
+            ("UserPromptSubmit", None),
+            ("PostToolUse", None),
+            ("PermissionRequest", None),
+            ("Notification", Some(CLAUDE_ATTENTION)),
+            ("Stop", None),
+            ("SessionEnd", None),
+            ("SubagentStart", None),
+            ("SubagentStop", None),
+        ],
         // Plain stdout of a `SessionStart` hook is added to the context.
         session_start: Some(("SessionStart", HookForm::Plain)),
         skills: Some(".claude/skills"),
@@ -734,7 +756,8 @@ pub const ADAPTERS: &[Adapter] = &[
         dir: ".codex",
         file: ".codex/hooks.json",
         format: Format::Grouped { timeout: 10 },
-        events: &[("UserPromptSubmit", None), ("PostToolUse", None), ("PermissionRequest", None), ("Stop", None), ("SessionEnd", None)],
+        // `SubagentStart` and `SubagentStop`: the activity journal only, as for Claude Code.
+        events: &[("UserPromptSubmit", None), ("PostToolUse", None), ("PermissionRequest", None), ("Stop", None), ("SessionEnd", None), ("SubagentStart", None), ("SubagentStop", None)],
         // Plain stdout of a `SessionStart` hook is added as developer context; user skills are
         // read from `~/.agents/skills`.
         session_start: Some(("SessionStart", HookForm::Plain)),
@@ -1143,10 +1166,10 @@ mod tests {
         assert_eq!(state_of("SessionEnd", None), Some(MarkChange::Clear));
         assert_eq!(state_of("sessionEnd", None), Some(MarkChange::Clear));
         assert_eq!(state_of("PreCompact", None), None);
-        // Every installed event is understood by the sink.
+        // Every installed event is understood by the sink: by the mark or by the activity journal.
         for a in ADAPTERS {
             for (e, _) in a.events {
-                assert!(state_of(e, None).is_some(), "{} {e}", a.name);
+                assert!(state_of(e, None).is_some() || super::super::activity::kind_of(e).is_some(), "{} {e}", a.name);
             }
         }
     }
@@ -1770,6 +1793,56 @@ mod tests {
         assert_eq!(all_installed(&home, EXE), Some(true), "status hooks unchanged: still installed");
         assert_eq!(tasks_state(&home), TaskHooks::Missing, "the task integration is opt-in");
         let _ = fs::remove_dir_all(home);
+    }
+
+    /// An install from before the activity journal (no subagent events) reads as missing, so the
+    /// app offers to install the hooks again, as for a binary that moved; installing adds the two
+    /// events in place, and uninstalling removes them with the others.
+    #[test]
+    fn an_install_without_the_subagent_events_is_offered_again() {
+        for (i, a) in ADAPTERS.iter().enumerate().take(2) {
+            let home = temp_home(&format!("subagents-{i}"));
+            fs::create_dir_all(home.join(a.dir)).unwrap();
+            let path = home.join(a.file);
+            let user = json!({"model": "opus", "hooks": {"SubagentStop": [{"hooks": [{"type": "command", "command": "notify-send sub"}]}]}});
+            let mut older = a.merged(user.clone(), EXE);
+            for event in ["SubagentStart", "SubagentStop"] {
+                let list = older["hooks"][event].as_array_mut().unwrap();
+                list.retain(|g| !g["hooks"][0]["command"].as_str().unwrap().contains(" hook "));
+                if list.is_empty() {
+                    older["hooks"].as_object_mut().unwrap().remove(event);
+                }
+            }
+            fs::write(&path, serde_json::to_string_pretty(&older).unwrap()).unwrap();
+            assert_eq!(all_installed(&home, EXE), Some(false), "{}: to be installed again", a.name);
+
+            assert_eq!(changed(&install_all(&home, EXE)), vec![a.name]);
+            let v = read_json(&path);
+            assert_eq!(v["hooks"]["SubagentStart"][0]["hooks"][0]["command"], hook_command(EXE, "SubagentStart"), "{}", a.name);
+            let stop = v["hooks"]["SubagentStop"].as_array().unwrap();
+            assert_eq!(stop.len(), 2, "{}: the user's entry stays", a.name);
+            assert_eq!(stop[1]["hooks"][0]["command"], hook_command(EXE, "SubagentStop"));
+            assert_eq!(all_installed(&home, EXE), Some(true));
+            assert!(changed(&install_all(&home, EXE)).is_empty(), "{}: idempotent", a.name);
+
+            ok(uninstall_all(&home, None));
+            assert_eq!(read_json(&path), user, "{}: the user's settings back", a.name);
+            let _ = fs::remove_dir_all(home);
+        }
+        // The other agents have no subagent hooks.
+        for a in &ADAPTERS[2..] {
+            assert!(!a.events.iter().any(|(e, _)| e.to_ascii_lowercase().starts_with("subagent")), "{}", a.name);
+        }
+    }
+
+    #[test]
+    fn subagent_events_never_move_the_mark() {
+        for event in ["SubagentStart", "SubagentStop"] {
+            let payload = json!({"session_id": "s", "agent_id": "a1", "agent_type": "Explore"});
+            assert_eq!(state_of(event, Some(&payload)), None, "{event}");
+            assert_eq!(counter_of(event), None, "{event}");
+            assert_eq!(payload_of(event, Some(&payload)).question, None, "{event}");
+        }
     }
 
     #[test]
