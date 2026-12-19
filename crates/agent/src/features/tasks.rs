@@ -705,7 +705,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 /// Random bits from the system (`/dev/urandom`), or from the clock and the process id.
-fn random_u64() -> u64 {
+pub fn random_u64() -> u64 {
     let mut buf = [0u8; 8];
     if File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut buf)).is_ok() {
         return u64::from_le_bytes(buf);

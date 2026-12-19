@@ -8,7 +8,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use protocol::{AgentCmd, AgentEvent, Problem, SessionInfo, TermStatus};
 
-use super::{activity, agent_hooks, changes, hooks, kill, merge, send as send_text, status, tasks, timing, tmux, usage};
+use super::{activity, agent_hooks, changes, dispatch, hooks, kill, merge, send as send_text, status, tasks, timing, tmux, usage};
 
 const POLL: Duration = Duration::from_secs(1);
 const TAIL_LINES: usize = 3;
@@ -66,10 +66,15 @@ fn serve() -> io::Result<()> {
             stop();
         }
     });
-    let cmds = spawn_stdin_reader(watcher, sender, lists, activity);
+    // Keeps the app's projects and answers the start requests of `task start`.
+    let dispatcher = dispatch::watch::spawn(|ev| {
+        if send(ev).is_err() {
+            stop();
+        }
+    });
+    let cmds = spawn_stdin_reader(watcher, sender, lists, activity, dispatcher);
     let (hooks, hooks_outdated) = hooks::state();
     send(&AgentEvent::Hello {
-        dispatch: false,
         version: env!("CARGO_PKG_VERSION").into(),
         hooks,
         hooks_outdated,
@@ -83,6 +88,7 @@ fn serve() -> io::Result<()> {
         activity: true,
         shell: hooks::user_shell_path().map(|p| protocol::ShellKind::from_path(&p)),
         usage: true,
+        dispatch: true,
     })?;
     // After the hello: its events come after it.
     let usage_tx = usage::spawn(|ev| {
@@ -103,8 +109,6 @@ fn serve() -> io::Result<()> {
                 AgentCmd::Kill { session } => {
                     thread::spawn(move || kill::kill_session(&session));
                 }
-                // The dispatcher's commands (#117): handled by the agent's dispatch feature.
-                AgentCmd::SetProjects { .. } | AgentCmd::StartTaskAnswer { .. } | AgentCmd::EnsureDispatcherFolder { .. } => {}
                 // Forwarded straight to the changes thread by the stdin reader.
                 AgentCmd::InstallHooks => match hooks::install() {
                     Ok(done) => {
@@ -141,7 +145,10 @@ fn serve() -> io::Result<()> {
                 | AgentCmd::ReviewFiles { .. }
                 | AgentCmd::ReviewDiff { .. }
                 | AgentCmd::Merge { .. }
-                | AgentCmd::WatchActivity { .. } => {}
+                | AgentCmd::WatchActivity { .. }
+                | AgentCmd::SetProjects { .. }
+                | AgentCmd::StartTaskAnswer { .. }
+                | AgentCmd::EnsureDispatcherFolder { .. } => {}
             }
         }
 
@@ -288,8 +295,15 @@ fn send(ev: &AgentEvent) -> io::Result<()> {
 
 /// Reads the app's commands. End of stdin (app closed) stops the agent.
 /// Change-tracking commands go straight to their thread (no waiting for diffs), and so do text
-/// to send (no waiting for the next poll), task list commands and the activity's on and off.
-fn spawn_stdin_reader(watcher: Sender<changes::Cmd>, sender: Sender<send_text::Request>, lists: Sender<tasks::Cmd>, activity: Sender<bool>) -> Receiver<AgentCmd> {
+/// to send (no waiting for the next poll), task list commands, the activity's on and off and the
+/// dispatcher's commands.
+fn spawn_stdin_reader(
+    watcher: Sender<changes::Cmd>,
+    sender: Sender<send_text::Request>,
+    lists: Sender<tasks::Cmd>,
+    activity: Sender<bool>,
+    dispatcher: Sender<dispatch::watch::Cmd>,
+) -> Receiver<AgentCmd> {
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
         for line in io::stdin().lock().lines() {
@@ -345,6 +359,15 @@ fn spawn_stdin_reader(watcher: Sender<changes::Cmd>, sender: Sender<send_text::R
                 }
                 Ok(AgentCmd::WatchActivity { on }) => {
                     let _ = activity.send(on);
+                }
+                Ok(AgentCmd::SetProjects { projects }) => {
+                    let _ = dispatcher.send(dispatch::watch::Cmd::Projects(projects));
+                }
+                Ok(AgentCmd::StartTaskAnswer { id, outcome }) => {
+                    let _ = dispatcher.send(dispatch::watch::Cmd::Answer { id, outcome });
+                }
+                Ok(AgentCmd::EnsureDispatcherFolder { path }) => {
+                    let _ = dispatcher.send(dispatch::watch::Cmd::EnsureFolder { path });
                 }
                 Ok(AgentCmd::WatchTasks { key, path }) => {
                     let _ = lists.send(tasks::Cmd::Watch { key, path });

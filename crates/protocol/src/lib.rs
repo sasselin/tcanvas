@@ -12,6 +12,7 @@ pub mod usage;
 pub use usage::{DayUsage, ModelRequest, ModelTokens, SessionUsage, SubagentUsage, Tokens, UsageSource};
 
 pub use activity::{ActivityEvent, ActivityKind, ActivityTarget, SessionActivity};
+
 pub use dispatch::{ProjectEntry, StartRefusal, StartTaskOutcome};
 
 /// A branch name git accepts, by the rules of `git check-ref-format --branch` (the agent asks
@@ -1993,8 +1994,8 @@ pub enum AgentEvent {
         /// an older app still reads `hooks` (missing from older agents).
         #[serde(default)]
         hooks_outdated: bool,
-        /// The agent takes `AgentCmd::SetProjects` and sends `AgentEvent::StartTaskRequest`
-        /// (missing from older agents).
+        /// The agent takes `AgentCmd::SetProjects`, `StartTaskAnswer` and `EnsureDispatcherFolder`,
+        /// and forwards `AgentEvent::StartTaskRequest` (missing from older agents).
         #[serde(default)]
         dispatch: bool,
     },
@@ -2190,9 +2191,11 @@ pub enum AgentEvent {
     Activity {
         sessions: Vec<SessionActivity>,
     },
-    /// An agent (the dispatcher, through `tcanvas-agent task start`) asks the app to start the
-    /// task `task` (its reference, without `#`) of the project `project` (`ProjectEntry::id`), as
-    /// the Tasks tab's Start does. Answered by `AgentCmd::StartTaskAnswer` with the same `id`.
+    /// A coding agent asked to start task `task` (its reference, without `#`) of the project
+    /// `project` (`ProjectEntry::id`), through `tcanvas-agent task start`. Checked by the agent
+    /// first (the project is known, the task exists and can start, the limits). The app starts it
+    /// as its Tasks panel does and answers with `AgentCmd::StartTaskAnswer` and the same `id`.
+    /// `requested_by`: the tmux session the command ran in, if any (informative only).
     StartTaskRequest {
         id: String,
         project: String,
@@ -2200,8 +2203,8 @@ pub enum AgentEvent {
         #[serde(default)]
         requested_by: Option<String>,
     },
-    /// Answer to `AgentCmd::EnsureDispatcherFolder`: the folder (absolute) exists, or could not be
-    /// made.
+    /// Answer to `AgentCmd::EnsureDispatcherFolder`: `ok` when the folder exists with the
+    /// dispatcher's skill (and a `CLAUDE.md`).
     DispatcherFolderReady {
         path: String,
         ok: bool,
@@ -2406,18 +2409,21 @@ pub enum AgentCmd {
         branch_head: String,
         base_head: String,
     },
-    /// The app's projects, sent on every `Hello` with `dispatch` and whenever they change: what
-    /// the dispatcher can name (`tcanvas-agent projects`).
+    /// The app's projects, sent after `AgentEvent::Hello` and whenever they change: the agent
+    /// keeps them in `~/.local/share/tcanvas/projects.json` for `tcanvas-agent projects` and
+    /// `task --project`, and checks start requests against them.
     SetProjects {
+        #[serde(default)]
         projects: Vec<ProjectEntry>,
     },
-    /// Answer to `AgentEvent::StartTaskRequest` with its `id`.
+    /// The app's answer to `AgentEvent::StartTaskRequest` with the same `id`.
     StartTaskAnswer {
         id: String,
         outcome: StartTaskOutcome,
     },
-    /// Makes the dispatcher's folder (a leading `~/` is the agent's home) if it is missing.
-    /// Answered by `AgentEvent::DispatcherFolderReady` with the absolute path.
+    /// Creates the dispatcher's folder `path` if missing (under the home only, `~` expanded) and
+    /// installs the dispatcher's skill and a `CLAUDE.md` in it (an existing one is kept).
+    /// Response: `AgentEvent::DispatcherFolderReady`.
     EnsureDispatcherFolder {
         path: String,
     },
@@ -3044,7 +3050,6 @@ mod tests {
     fn roundtrip_hooks() {
         for hooks in [Hooks::Installed, Hooks::Missing, Hooks::Unsupported] {
             let ev = AgentEvent::Hello {
-                dispatch: false,
                 version: "1".into(),
                 hooks,
                 send_text: true,
@@ -3058,6 +3063,7 @@ mod tests {
                 hooks_outdated: hooks == Hooks::Missing,
                 shell: None,
                 usage: true,
+                dispatch: true,
             };
             assert_eq!(decode::<AgentEvent>(&encode(&ev)).unwrap(), ev);
             let ev = AgentEvent::HooksChanged { hooks, hooks_outdated: hooks == Hooks::Missing };
@@ -3502,5 +3508,51 @@ mod tests {
         // A merge without a message (not a squash).
         let short = r#"{"type":"Merge","id":1,"key":"p","worktree":"/w","branch":"b","base":"main","strategy":"rebase","branch_head":"a","base_head":"c"}"#;
         assert!(matches!(decode::<AgentCmd>(short).unwrap(), AgentCmd::Merge { message: None, strategy: MergeStrategy::Rebase, .. }));
+    }
+
+    #[test]
+    fn dispatch_round_trips_and_older_peers_decode() {
+        let projects = vec![ProjectEntry { id: "p1".into(), name: "Billing".into(), folders: vec!["/home/me/billing".into(), "/home/me/billing-wt".into()] }];
+        for cmd in [
+            AgentCmd::SetProjects { projects: projects.clone() },
+            AgentCmd::SetProjects { projects: Vec::new() },
+            AgentCmd::StartTaskAnswer { id: "ab12".into(), outcome: StartTaskOutcome::Started { session: "tc_9".into() } },
+            AgentCmd::EnsureDispatcherFolder { path: "~/tcanvas-dispatcher".into() },
+        ] {
+            assert_eq!(decode::<AgentCmd>(&encode(&cmd)).unwrap(), cmd);
+        }
+        for reason in [
+            StartRefusal::Disabled,
+            StartRefusal::RateLimited,
+            StartRefusal::UnknownProject,
+            StartRefusal::UnknownTask,
+            StartRefusal::NotStartable,
+            StartRefusal::AppBusy,
+            StartRefusal::Failed,
+            StartRefusal::Unknown,
+        ] {
+            let cmd = AgentCmd::StartTaskAnswer { id: "x".into(), outcome: StartTaskOutcome::Refused { reason } };
+            assert_eq!(decode::<AgentCmd>(&encode(&cmd)).unwrap(), cmd);
+        }
+        let line = encode(&AgentCmd::StartTaskAnswer { id: "x".into(), outcome: StartTaskOutcome::Refused { reason: StartRefusal::RateLimited } });
+        assert!(line.contains(r#""outcome":{"kind":"Refused","reason":"rate_limited"}"#), "{line}");
+        // A reason from a newer app.
+        let newer = r#"{"type":"StartTaskAnswer","id":"x","outcome":{"kind":"Refused","reason":"quota_reached"}}"#;
+        assert_eq!(decode::<AgentCmd>(newer).unwrap(), AgentCmd::StartTaskAnswer { id: "x".into(), outcome: StartTaskOutcome::Refused { reason: StartRefusal::Unknown } });
+        // A project without folders.
+        let bare = r#"{"type":"SetProjects","projects":[{"id":"p","name":"n"}]}"#;
+        assert_eq!(decode::<AgentCmd>(bare).unwrap(), AgentCmd::SetProjects { projects: vec![ProjectEntry { id: "p".into(), name: "n".into(), folders: Vec::new() }] });
+        for ev in [
+            AgentEvent::StartTaskRequest { id: "ab12".into(), project: "p1".into(), task: "k3f".into(), requested_by: Some("tc_1".into()) },
+            AgentEvent::StartTaskRequest { id: "ab12".into(), project: "p1".into(), task: "k3f".into(), requested_by: None },
+            AgentEvent::DispatcherFolderReady { path: "/home/me/d".into(), ok: true },
+        ] {
+            assert_eq!(decode::<AgentEvent>(&encode(&ev)).unwrap(), ev);
+        }
+        let short = r#"{"type":"StartTaskRequest","id":"a","project":"p","task":"k3f"}"#;
+        assert!(matches!(decode::<AgentEvent>(short).unwrap(), AgentEvent::StartTaskRequest { requested_by: None, .. }));
+        // An older agent's hello: no dispatcher.
+        let old = r#"{"type":"Hello","version":"0.1.20","hooks":"Installed","usage":true}"#;
+        assert!(matches!(decode::<AgentEvent>(old).unwrap(), AgentEvent::Hello { dispatch: false, usage: true, .. }));
     }
 }
