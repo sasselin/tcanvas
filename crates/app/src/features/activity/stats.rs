@@ -3,7 +3,7 @@
 //! and cost come from the token counts of each session (`UsageBook`), filled once they are counted:
 //! until then they are `None`, and the view shows no row for them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::graph::{AgentKind, AgentSeen, Graph, HubSeen};
 use crate::shell::world::{CardId, ProjectId};
@@ -21,18 +21,26 @@ pub struct Usage {
 
 impl Usage {
     pub fn tokens(&self) -> u64 {
-        self.input + self.output + self.cache_read + self.cache_write
+        self.input.saturating_add(self.output).saturating_add(self.cache_read).saturating_add(self.cache_write)
     }
 
-    /// Both together; a cost only if both have one (or the other has no tokens).
+    /// Both together; a cost only if both have one (or the other has no tokens). Counts stop at their
+    /// largest; a cost that is not a finite amount of zero or more is no cost.
     pub fn plus(self, other: Usage) -> Usage {
-        let cost = match (self.cost, other.cost) {
+        let valid = |c: Option<f64>| c.filter(|c| c.is_finite() && *c >= 0.0);
+        let cost = match (valid(self.cost), valid(other.cost)) {
             (Some(a), Some(b)) => Some(a + b),
             (Some(a), None) if other.tokens() == 0 => Some(a),
             (None, Some(b)) if self.tokens() == 0 => Some(b),
             _ => None,
         };
-        Usage { input: self.input + other.input, output: self.output + other.output, cache_read: self.cache_read + other.cache_read, cache_write: self.cache_write + other.cache_write, cost }
+        Usage {
+            input: self.input.saturating_add(other.input),
+            output: self.output.saturating_add(other.output),
+            cache_read: self.cache_read.saturating_add(other.cache_read),
+            cache_write: self.cache_write.saturating_add(other.cache_write),
+            cost: cost.filter(|c| c.is_finite()),
+        }
     }
 }
 
@@ -63,7 +71,7 @@ impl UsageBook {
 
     /// Tokens of the model requests over the last minute; `None` without counts.
     pub fn tokens_per_minute(&self, now: f64) -> Option<u64> {
-        (!self.is_empty()).then(|| self.agents.values().flat_map(|a| &a.requests).filter(|(t, _)| now - t < super::graph::MINUTE && now >= *t).map(|(_, n)| n).sum())
+        (!self.is_empty()).then(|| self.agents.values().flat_map(|a| &a.requests).filter(|(t, _)| now - t < super::graph::MINUTE && now >= *t).fold(0u64, |sum, (_, n)| sum.saturating_add(*n)))
     }
 }
 
@@ -157,6 +165,17 @@ pub fn by_project(hubs: &[HubSeen], agents: &[AgentSeen], per_card_calls: impl F
     rows
 }
 
+/// Seconds a project stays active after its agents' last prompt, tool call or subagent: it does not
+/// blink in and out between two tool calls.
+pub const ACTIVE_GRACE: f64 = 5.0 * 60.0;
+
+/// The projects at work (#110): one of their agents works (in the background too), waits for the
+/// user (an amber wait: one already looked at is `Idle`), or did something within `ACTIVE_GRACE`
+/// of `now` (`last_seen`: on the graph's clock).
+pub fn active_projects(agents: &[AgentSeen], last_seen: impl Fn(&str) -> Option<f64>, now: f64) -> BTreeSet<ProjectId> {
+    agents.iter().filter(|a| a.state.running() || a.state.waiting() || last_seen(&a.card).is_some_and(|t| now - t < ACTIVE_GRACE)).map(|a| a.project.clone()).collect()
+}
+
 /// This task of an agent: its tokens with its subagents', and theirs alone.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TaskUsage {
@@ -181,6 +200,41 @@ pub fn cost_per_hour(today: &Today) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn projects_at_work_are_active_and_stay_so_for_a_while() {
+        let a = |card: &str, project: &str, state| AgentSeen { card: card.into(), project: project.into(), kind: AgentKind::ClaudeCode, state, prompt: None };
+        let agents = [
+            a("c1", "running", AgentState::Running),
+            a("c2", "background", AgentState::Background),
+            a("c3", "waits", AgentState::Waiting { question: false }),
+            a("c4", "asks", AgentState::Waiting { question: true }),
+            a("c5", "seen", AgentState::Idle),
+            a("c6", "recent", AgentState::Idle),
+            a("c7", "quiet", AgentState::Idle),
+        ];
+        let last = |card: &str| match card {
+            "c6" => Some(100.0),
+            "c7" => Some(100.0 - ACTIVE_GRACE),
+            _ => None,
+        };
+        let active = active_projects(&agents, last, 100.0 + ACTIVE_GRACE / 2.0);
+        assert_eq!(active.iter().map(String::as_str).collect::<Vec<_>>(), ["asks", "background", "recent", "running", "waits"], "a wait already seen is no activity");
+        let later = active_projects(&agents, last, 100.0 + ACTIVE_GRACE + 1.0);
+        assert!(!later.contains("recent"), "the grace is over");
+    }
+
+    #[test]
+    fn counts_and_costs_never_overflow_nor_go_wrong() {
+        let big = Usage { input: u64::MAX, output: 1, cache_read: 0, cache_write: 0, cost: Some(1.0) };
+        assert_eq!(big.tokens(), u64::MAX);
+        assert_eq!(big.plus(big).input, u64::MAX);
+        for bad in [f64::NAN, f64::INFINITY, -1.0] {
+            let u = Usage { cost: Some(bad), ..usage(1, 1, None) };
+            assert_eq!(u.plus(Usage::default()).cost, None, "{bad}");
+        }
+        assert_eq!(usage(1, 1, Some(f64::MAX)).plus(usage(1, 1, Some(f64::MAX))).cost, None, "an overflowing sum is no cost");
+    }
     use crate::features::activity::graph::{ActivityInput, AgentState, Target};
 
     fn usage(input: u64, output: u64, cost: Option<f64>) -> Usage {
@@ -211,7 +265,7 @@ mod tests {
         g.apply(ActivityInput::SubagentStarted { card: "c1".into(), id: "b".into(), kind: "Explore".into() }, 0.0);
         g.apply(ActivityInput::SubagentStopped { card: "c1".into(), id: "b".into() }, 1.0);
         for t in [0.0, 20.0, 70.0] {
-            g.apply(ActivityInput::Tool { card: "c1".into(), subagent: None, tool: "Bash".into(), target: Target::Command("ls".into()) }, t);
+            g.apply(ActivityInput::Tool { failed: false, subagent_kind: None, card: "c1".into(), subagent: None, tool: "Bash".into(), target: Target::Command("ls".into()) }, t);
         }
         let f = figures(&agents(), &g, &UsageBook::default(), 70.0);
         assert_eq!(f, Figures { running: 2, subagents: 1, waiting: 1, tool_calls_per_minute: 2, tokens_per_minute: None });

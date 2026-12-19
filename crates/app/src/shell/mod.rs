@@ -261,6 +261,8 @@ impl App {
                 Shortcut::Queue => events.push(Event::ToggleQueue),
                 Shortcut::QueueNext => events.extend(self.queue.next(&self.world)),
                 Shortcut::NewCard => events.push(Event::NewCard { project: None, command: None, setup: None, cwd: None }),
+                // The activity view shows no status bar's field nor tiles: what is about them waits.
+                Shortcut::Search | Shortcut::FullScreen | Shortcut::Neighbor(_) | Shortcut::Swap(_) if self.world.activity_open => {}
                 Shortcut::Search => self.filters.open_search(ctx, events),
                 Shortcut::CloseCard => {
                     if let Some(id) = self.world.focused.clone() {
@@ -325,8 +327,7 @@ impl App {
             let keys_free = !typing && !self.dialog_open();
             CentralPanel::default().frame(Frame::NONE.fill(theme::BG)).show(ui, |ui| {
                 self.spaces.keep_open(&mut self.world);
-                let none = |_: &World, _: &Card| false;
-                self.cards.ui(ui, &mut self.world, &[], &none, &mut events);
+                self.cards.hidden(ui, &mut self.world);
                 self.activity.ui(ui, &self.world, keys_free, &mut events);
             });
         } else {
@@ -340,7 +341,8 @@ impl App {
         self.worktrees.dialogs(&ctx, &self.world, &mut events);
         self.tasks.dialogs(&ctx, &self.world, &mut events);
         self.changes.dialogs(&ctx, &self.world, &mut events);
-        self.notifications.ui(&ctx, &self.world, self.world.tiles_room(), &mut events);
+        let toasts = self.activity.toast_room(&self.world).unwrap_or(self.world.tiles_room());
+        self.notifications.ui(&ctx, &self.world, toasts, &mut events);
         self.updates.dialogs(&ctx);
         self.shortcuts_help.ui(&ctx);
         self.settings.ui(&ctx, &self.world, &mut events);
@@ -464,7 +466,7 @@ impl App {
         let world: &World = world;
         projects.keep_typed_name(world, events);
         if world.activity_open {
-            header::panel().show(ui, |ui| activity.header_ui(ui, events));
+            header::panel().show(ui, |ui| activity.header_ui(ui, world, events));
             return;
         }
         header::panel().show(ui, |ui| {

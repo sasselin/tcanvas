@@ -4,58 +4,79 @@
 //!
 //! Each agent and subagent is also a widget at its place, named for assistive tools ("Claude Code
 //! agent, api, running: Edit pdf.rs"): hovered, it dims all but what it is linked to; clicked, its
-//! details show in the column; double-clicked, its terminal opens.
+//! details show in the column (only while there is room for it); double-clicked, its terminal opens.
+//!
+//! Every text that comes from an agent is untrusted: it goes through `graph::shown` (written out,
+//! cut) before it is drawn or named. Labels next to the nodes never cover each other: the most
+//! important ones are placed first, the others give way.
 
 use egui::epaint::Mesh;
-use egui::{Align2, Color32, CornerRadius, FontId, Frame, Id, Label, Margin, Pos2, Rect, Response, RichText, Sense, Shape, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2};
+use egui::{Align2, Color32, CornerRadius, FontId, Frame, Id, Label, Margin, Painter, Pos2, Rect, Response, RichText, Sense, Shape, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2};
 use protocol::TermStatus;
 
-use super::graph::{Action, AgentKind, AgentSeen, AgentState, Graph, HubSeen, Motion, NodeKey, NodeLook, Scene, SceneNode};
+use super::graph::{self, Action, AgentKind, AgentSeen, AgentState, Graph, HubSeen, Motion, NodeKey, NodeLook, PROMPT_CHARS, Scene, SceneNode};
 use super::layout::Layout;
 use super::stats::{self, UsageBook};
+use crate::features::settings::Settings;
 use crate::shell::event::Event;
 use crate::shell::fonts;
 use crate::shell::i18n::t;
-use crate::shell::icons::Icon;
+use crate::shell::icons::{self, Icon};
 use crate::shell::theme;
 use crate::shell::widgets;
 use crate::shell::world::World;
 
 /// Width of the column on the right, and the room the graph needs beside it.
 pub const COLUMN_W: f32 = 300.0;
-const GRAPH_MIN_W: f32 = 460.0;
+pub const GRAPH_MIN_W: f32 = 460.0;
 /// Radii of the nodes.
 const HUB_R: f32 = 15.0;
 const AGENT_R: f32 = 9.0;
 const SUBAGENT_R: f32 = 5.5;
 const FILE_R: f32 = 2.6;
+/// The selection's ring around an agent, and the gap between a node and its label (out of the ring).
+const SELECTED_R: f32 = AGENT_R + 7.0;
+const AGENT_LABEL_GAP: f32 = SELECTED_R + 5.0;
 /// What is not around the hovered node.
 const DIMMED: f32 = 0.22;
 /// Steps of the layout per frame while it moves, and to lay a still view out at once.
 const STEPS_PER_FRAME: usize = 2;
-const STILL_STEPS: usize = 600;
+const STILL_STEPS: usize = 400;
 /// Seconds a model request's grain takes to run up its line.
 const GRAIN_LIFE: f64 = 1.5;
+/// Room kept on the right of the graph for the toasts while the view is open (`toast_room`).
+const TOAST_W: f32 = 340.0;
 
 /// What the view shows this frame.
 pub struct Input<'a> {
     pub graph: &'a Graph,
     pub usage: &'a UsageBook,
+    /// The projects shown (all, or the active ones), and their agents.
     pub hubs: &'a [HubSeen],
     pub agents: &'a [AgentSeen],
     pub now: f64,
     pub animate: bool,
     pub selected: Option<&'a NodeKey>,
     pub hovered: Option<&'a NodeKey>,
+    /// Projects left out by "Only active projects".
+    pub hidden: usize,
+    /// The agent sends no activity (an older one): a note says so.
+    pub no_source: bool,
 }
 
-/// What the user did.
+/// What the user did, and what the view needs next.
 #[derive(Default)]
 pub struct Output {
     pub hovered: Option<NodeKey>,
     /// A new selection (`Some(None)`: none).
     pub select: Option<Option<NodeKey>>,
     pub events: Vec<Event>,
+    /// The layout still moves (the view asks for the next frame).
+    pub moving: bool,
+    /// Where the toasts go while the view is open: over the bottom of the column, out of the graph.
+    pub toast_room: Option<Rect>,
+    /// The details show (a column): a click selects.
+    pub with_column: bool,
 }
 
 /// Light added to what is under it: `color` at `k` (0 to 1).
@@ -66,7 +87,7 @@ pub fn additive(color: Color32, k: f32) -> Color32 {
 }
 
 /// A soft disc of light: `color` at `k` in the middle, nothing at `radius`.
-fn glow(p: &egui::Painter, center: Pos2, radius: f32, color: Color32, k: f32) {
+fn glow(p: &Painter, center: Pos2, radius: f32, color: Color32, k: f32) {
     if radius <= 0.5 || k <= 0.01 {
         return;
     }
@@ -96,7 +117,7 @@ fn outline(kind: AgentKind, c: Pos2, r: f32) -> Vec<Pos2> {
 }
 
 /// An agent's shape, filled or hollow.
-pub fn agent_shape(p: &egui::Painter, kind: AgentKind, c: Pos2, r: f32, fill: Option<Color32>, stroke: Stroke) {
+pub fn agent_shape(p: &Painter, kind: AgentKind, c: Pos2, r: f32, fill: Option<Color32>, stroke: Stroke) {
     if kind == AgentKind::ClaudeCode {
         match fill {
             Some(f) => p.circle(c, r, f, stroke),
@@ -130,14 +151,35 @@ fn state_word(state: AgentState) -> &'static str {
     }
 }
 
+/// `text` with its first letter capitalized (a state on its own line).
+fn capitalized(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map_or_else(String::new, |c| c.to_uppercase().chain(chars).collect())
+}
+
+/// An action in words, with "failed" after it when it failed: never said by red alone.
+fn action_words(a: &Action) -> String {
+    if a.failed { format!("{} · {}", a.words(), t().activity_failed) } else { a.words() }
+}
+
 /// The words next to an agent, and their color: what it does, or what it waits for.
 fn agent_label(state: AgentState, action: Option<&Action>) -> (String, Color32) {
     match state {
-        AgentState::Running => action.map_or((t().activity_working.to_string(), theme::TEXT_DIM), |a| (a.words(), theme::TEXT)),
+        AgentState::Running => action.map_or((t().activity_working.to_string(), theme::TEXT_DIM), |a| (action_words(a), if a.failed { theme::FAILED } else { theme::TEXT })),
         AgentState::Background => (t().status_background.to_string(), theme::TEXT_DIM),
         AgentState::Waiting { question: false } => (t().activity_label_waiting.to_string(), theme::WAITING),
         AgentState::Waiting { question: true } => (t().activity_label_asks.to_string(), theme::WAITING),
         AgentState::Idle => (t().activity_state_idle.to_string(), theme::TEXT_DIM),
+    }
+}
+
+/// A subagent's name: its type, with its rank when its agent has several of that type (`Explore 2`);
+/// `#1` without a type.
+pub fn subagent_title(kind: &str, ordinal: usize) -> String {
+    match (kind.is_empty(), ordinal) {
+        (true, n) => format!("#{n}"),
+        (false, 1) => kind.to_string(),
+        (false, n) => format!("{kind} {n}"),
     }
 }
 
@@ -147,17 +189,20 @@ fn place_of(world: &World, card: &str, agents: &[AgentSeen]) -> String {
     let Some(c) = world.card(card) else { return String::new() };
     let project = world.project_of(c).map(|p| p.name.clone()).unwrap_or_default();
     let alone = agents.iter().filter(|a| Some(a.project.as_str()) == c.project.as_deref()).count() <= 1;
-    if alone { project } else { format!("{project} › {}", world.told_apart(c)) }
+    let place = if alone { project } else { format!("{project} › {}", world.told_apart(c)) };
+    graph::shown(&place, PROMPT_CHARS)
 }
 
 /// The accessibility name of an agent's node.
 pub fn agent_name(world: &World, a: &AgentSeen, graph: &Graph, agents: &[AgentSeen]) -> String {
-    let doing = graph.action(&a.card).filter(|_| a.state == AgentState::Running).map(Action::words).or_else(|| a.prompt.clone()).unwrap_or_default();
+    let doing = graph.action(&a.card).filter(|_| a.state == AgentState::Running).map(action_words).or_else(|| a.prompt.as_deref().map(|p| graph::shown(p, PROMPT_CHARS))).unwrap_or_default();
     (t().activity_agent_a11y)(kind_name(a.kind), &place_of(world, &a.card, agents), state_word(a.state), &doing)
 }
 
-fn subagent_name(world: &World, kind: AgentKind, card: &str, name: &str, action: Option<&Action>, agents: &[AgentSeen]) -> String {
-    (t().activity_subagent_a11y)(name, kind_name(kind), &place_of(world, card, agents), &action.map(Action::words).unwrap_or_default())
+#[allow(clippy::too_many_arguments)]
+fn subagent_name(world: &World, kind: AgentKind, card: &str, name: &str, ordinal: usize, task: Option<&str>, action: Option<&Action>, agents: &[AgentSeen]) -> String {
+    let doing = action.map(action_words).or_else(|| task.map(str::to_string)).unwrap_or_default();
+    (t().activity_subagent_a11y)(&subagent_title(name, ordinal), kind_name(kind), &place_of(world, card, agents), &doing)
 }
 
 fn radius(key: &NodeKey) -> f32 {
@@ -169,24 +214,29 @@ fn radius(key: &NodeKey) -> f32 {
     }
 }
 
+/// The column is shown in a room this wide.
+pub fn has_column(width: f32) -> bool {
+    width >= COLUMN_W + GRAPH_MIN_W
+}
+
 /// The view in `ui`'s room: the graph, its legend, and the column when there is room for it.
-pub fn show(ui: &mut Ui, world: &World, input: Input<'_>, layout: &mut Layout, laid_out: &mut Option<(u64, usize, Vec2)>) -> Output {
+pub fn show(ui: &mut Ui, world: &World, input: Input<'_>, layout: &mut Layout, laid_out: &mut Option<(u64, usize)>) -> Output {
     let room = ui.max_rect();
     ui.painter().rect_filled(room, CornerRadius::ZERO, theme::BG);
-    let with_column = room.width() >= COLUMN_W + GRAPH_MIN_W;
+    let with_column = has_column(room.width());
     let column = with_column.then(|| Rect::from_min_max(pos2(room.max.x - COLUMN_W, room.min.y), room.max));
     let left = Rect::from_min_max(room.min, pos2(column.map_or(room.max.x, |c| c.min.x), room.max.y));
     let legend_h = legend_height(ui, left.width() - 32.0, !input.usage.is_empty());
     let legend = Rect::from_min_max(pos2(left.min.x + 16.0, left.max.y - 16.0 - legend_h), pos2(left.max.x - 16.0, left.max.y - 16.0));
     let area = Rect::from_min_max(left.min, pos2(left.max.x, legend.min.y - 4.0));
 
-    let mut out = Output::default();
+    let mut out = Output { with_column, toast_room: column.map(|c| Rect::from_min_max(pos2(c.max.x - TOAST_W, c.min.y), c.max)), ..Output::default() };
     // Under the nodes: a click on nothing closes the details.
     if ui.interact(area, Id::unique("activity-room"), Sense::click()).clicked() && input.selected.is_some() {
         out.select = Some(None);
     }
     let scene = input.graph.scene(input.hubs, input.agents, input.now);
-    place(&scene, layout, laid_out, input.graph.revision, area.size(), input.animate);
+    out.moving = place(&scene, layout, laid_out, input.graph.revision, area.size(), input.animate);
     let at = |k: &NodeKey| layout.pos(k).map(|p| area.min + p);
     out.hovered = nodes_ui(ui, world, &scene, &input, &at, &mut out);
     paint(ui, world, &scene, &input, &at, area, out.hovered.as_ref());
@@ -194,30 +244,56 @@ pub fn show(ui: &mut Ui, world: &World, input: Input<'_>, layout: &mut Layout, l
     if let Some(column) = column {
         column_ui(ui, world, &input, column, &mut out);
     }
-    if world.projects.is_empty() || input.agents.is_empty() {
-        let center = area.center();
-        ui.painter().text(pos2(center.x, area.max.y - 24.0), Align2::CENTER_BOTTOM, t().activity_no_agent, FontId::proportional(14.0), theme::TEXT_DIM);
-    }
+    notes_ui(ui, world, &input, area, column.is_some(), &mut out);
     out
 }
 
+/// What the graph alone cannot say: an agent too old to tell, nothing active, no agent at all.
+fn notes_ui(ui: &mut Ui, world: &World, input: &Input<'_>, area: Rect, column: bool, out: &mut Output) {
+    let note = |ui: &mut Ui, rect: Rect, salt: &str, text: &str| {
+        let mut child = ui.new_child(UiBuilder::new().id_salt(("activity-note", salt)).max_rect(rect).layout(egui::Layout::top_down(egui::Align::Center)));
+        child.add(Label::new(RichText::new(text).size(14.0).color(theme::TEXT_DIM)).wrap());
+        child
+    };
+    if input.no_source {
+        note(ui, Rect::from_min_max(area.min + vec2(24.0, 16.0), pos2(area.max.x - 24.0, area.min.y + 80.0)), "source", t().activity_no_source);
+    }
+    if input.hubs.is_empty() && input.hidden > 0 {
+        // Nothing active: said in the middle, with the way to see every project.
+        let rect = Rect::from_center_size(area.center(), vec2((area.width() - 48.0).max(60.0), 80.0));
+        let mut child = note(ui, rect, "nothing-active", t().activity_nothing_active);
+        child.add_space(8.0);
+        let resp = child.add(egui::Button::new(t().activity_show_all).min_size(vec2(0.0, 30.0)));
+        if widgets::named(resp, t().activity_show_all).clicked() {
+            out.events.push(Event::SetSettings(Settings { activity_only_active: false, ..world.settings }));
+        }
+    } else if !column && (world.projects.is_empty() || input.agents.is_empty()) {
+        // The column says it when it shows.
+        note(ui, Rect::from_min_max(pos2(area.min.x + 24.0, area.max.y - 48.0), pos2(area.max.x - 24.0, area.max.y - 8.0)), "no-agent", t().activity_no_agent);
+    }
+}
+
 /// Lays the nodes out: a step or two per frame while the view moves; at once, and only when the
-/// graph changed, while it is still.
-fn place(scene: &Scene, layout: &mut Layout, laid_out: &mut Option<(u64, usize, Vec2)>, revision: u64, size: Vec2, animate: bool) {
+/// graph changed, while it is still (a new room only rescales what is laid out). Whether the layout
+/// still moves.
+fn place(scene: &Scene, layout: &mut Layout, laid_out: &mut Option<(u64, usize)>, revision: u64, size: Vec2, animate: bool) -> bool {
     let parent = |k: &NodeKey| scene.links.iter().find(|l| &l.to == k).map(|l| l.from.clone());
     let nodes: Vec<(NodeKey, Option<NodeKey>)> = scene.nodes.iter().map(|n| (n.key.clone(), parent(&n.key))).collect();
     layout.sync(&nodes, size);
     if animate {
+        let mut moving = false;
         for _ in 0..STEPS_PER_FRAME {
-            layout.step(&scene.links);
+            moving |= layout.step(&scene.links);
         }
         *laid_out = None;
+        moving
     } else {
-        let now = (revision, nodes.len(), size);
+        let now = (revision, nodes.len());
         if *laid_out != Some(now) {
             layout.settle(&scene.links, STILL_STEPS);
             *laid_out = Some(now);
         }
+        false
     }
 }
 
@@ -238,9 +314,9 @@ fn nodes_ui(ui: &mut Ui, world: &World, scene: &Scene, input: &Input<'_>, at: &d
                 resp.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, &name));
                 resp.on_hover_text(name)
             }
-            NodeLook::Subagent { kind, name, action, .. } => {
+            NodeLook::Subagent { kind, name, ordinal, task, action, .. } => {
                 let card = n.key.card().unwrap_or_default();
-                let label = subagent_name(world, *kind, card, name, action.as_ref(), input.agents);
+                let label = subagent_name(world, *kind, card, name, *ordinal, task.as_deref(), action.as_ref(), input.agents);
                 let resp = ui.interact(rect, id, Sense::click());
                 resp.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, &label));
                 resp.on_hover_text(label)
@@ -251,7 +327,7 @@ fn nodes_ui(ui: &mut Ui, world: &World, scene: &Scene, input: &Input<'_>, at: &d
                 resp.widget_info(|| WidgetInfo::labeled(egui::Role::Label, true, &label));
                 resp
             }
-            NodeLook::File { path } => ui.interact(rect, id, Sense::hover()).on_hover_text(path),
+            NodeLook::File { path } => ui.interact(rect, id, Sense::hover()).on_hover_text(graph::shown(path, graph::PATH_CHARS)),
         };
         if resp.hovered() {
             hovered = Some(n.key.clone());
@@ -259,11 +335,80 @@ fn nodes_ui(ui: &mut Ui, world: &World, scene: &Scene, input: &Input<'_>, at: &d
         let Some(card) = n.key.card().filter(|_| matches!(n.key, NodeKey::Agent(_) | NodeKey::Subagent(..))) else { continue };
         if resp.double_clicked() {
             out.events.push(Event::GoToCard(card.to_string()));
-        } else if resp.clicked() {
+        } else if resp.clicked() && out.with_column {
+            // Without the column, details would show nowhere: a click selects nothing.
             out.select = Some(Some(NodeKey::Agent(card.to_string())));
         }
     }
     hovered
+}
+
+/// Places the labels next to the nodes, the most important first: one that would cover a label
+/// already placed (or a node) gives way, one that would leave the graph goes to the other side of
+/// its node, or is cut.
+struct Labels<'a> {
+    ui: &'a Ui,
+    painter: &'a Painter,
+    area: Rect,
+    taken: Vec<Rect>,
+}
+
+/// How a label goes: `must` labels are drawn even over others (a hub's name, the selection's).
+struct LabelSpec {
+    at: Pos2,
+    gap: f32,
+    text: String,
+    font: FontId,
+    color: Color32,
+    alpha: f32,
+    must: bool,
+}
+
+/// `s` cut at its end to `max` characters.
+fn elide_end(s: &str, max: usize) -> String {
+    if s.chars().count() <= max { s.to_string() } else { format!("{}…", s.chars().take(max.saturating_sub(1)).collect::<String>()) }
+}
+
+impl Labels<'_> {
+    /// The places a label may go, the best first (its side with room, the other side, then a line
+    /// above or below on each side), each with its text cut to fit; none when it has no room.
+    fn spots(&self, l: &LabelSpec) -> Vec<(Rect, String)> {
+        let measure = |s: &str| widgets::text_width(self.ui, s, &l.font);
+        let full = measure(&l.text);
+        let right_room = self.area.max.x - 6.0 - (l.at.x + l.gap);
+        let left_room = l.at.x - l.gap - (self.area.min.x + 6.0);
+        let right_first = full <= right_room || right_room >= left_room;
+        let h = l.font.size + 4.0;
+        let mut out = Vec::new();
+        for dy in [0.0, -h, h] {
+            for right in if right_first { [true, false] } else { [false, true] } {
+                let room = if right { right_room } else { left_room };
+                if room < 28.0 {
+                    continue;
+                }
+                let text = if full > room { widgets::elide_to_width(&l.text, room, elide_end, measure) } else { l.text.clone() };
+                let w = measure(&text).min(room);
+                let y = l.at.y + dy - h / 2.0;
+                let min = if right { pos2(l.at.x + l.gap, y) } else { pos2(l.at.x - l.gap - w, y) };
+                out.push((Rect::from_min_size(min, vec2(w, h)), text));
+            }
+        }
+        out
+    }
+
+    fn place(&mut self, l: LabelSpec) {
+        if l.alpha <= 0.02 {
+            return;
+        }
+        let spots = self.spots(&l);
+        let free = spots.iter().find(|(rect, _)| !self.taken.iter().any(|t| t.intersects(rect.expand(1.0)))).cloned();
+        // A label that must show takes its best place, covered or not.
+        let Some((rect, text)) = free.or_else(|| spots.first().filter(|_| l.must).cloned()) else { return };
+        self.taken.push(rect);
+        // A backing: the lines under a label never strike it through.
+        self.painter.rect_filled(rect.expand2(vec2(3.0, 0.0)), CornerRadius::same(3), theme::BG.gamma_multiply(0.82 * l.alpha));
+        self.painter.text(rect.left_center(), Align2::LEFT_CENTER, text, l.font, l.color.gamma_multiply(l.alpha));
+    }
 }
 
 fn paint(ui: &Ui, world: &World, scene: &Scene, input: &Input<'_>, at: &dyn Fn(&NodeKey) -> Option<Pos2>, area: Rect, focus: Option<&NodeKey>) {
@@ -274,7 +419,7 @@ fn paint(ui: &Ui, world: &World, scene: &Scene, input: &Input<'_>, at: &dyn Fn(&
     let breath = if input.animate { 0.5 + 0.5 * (t_now * 2.6).sin() } else { 1.0 };
     let selected = input.selected;
     let book = input.usage;
-    let per_minute = |card: &str| book.agents.get(card).map_or(0, |a| a.requests.iter().filter(|(t, _)| input.now - t < super::graph::MINUTE).map(|(_, n)| *n).sum::<u64>());
+    let per_minute = |card: &str| book.agents.get(card).map_or(0, |a| a.requests.iter().filter(|(t, _)| input.now - t < graph::MINUTE).map(|(_, n)| *n).fold(0u64, u64::saturating_add));
 
     // Links first, under the nodes.
     for l in &scene.links {
@@ -318,17 +463,20 @@ fn paint(ui: &Ui, world: &World, scene: &Scene, input: &Input<'_>, at: &dyn Fn(&
     }
     for n in &scene.nodes {
         let Some(c) = at(&n.key) else { continue };
-        let named = focus.is_some() && near.contains(&n.key);
-        node_ui(&p, world, n, c, n.alpha * dim(&n.key), breath, selected == Some(&n.key), named, input);
+        node_ui(&p, n, c, n.alpha * dim(&n.key), breath, selected == Some(&n.key));
     }
 
     // What moves.
     if input.animate {
         for (m, along) in &scene.motions {
             match m {
-                Motion::Spark { from, to } | Motion::Return { from, to } | Motion::Prompt { from, to } => {
+                Motion::Spark { from, to, .. } | Motion::Return { from, to } | Motion::Prompt { from, to } => {
                     let (Some(a), Some(b)) = (at(from), at(to)) else { continue };
-                    let color = if matches!(m, Motion::Prompt { .. }) { theme::TEXT } else { theme::RUNNING };
+                    let color = match m {
+                        Motion::Prompt { .. } => theme::TEXT,
+                        Motion::Spark { failed: true, .. } => theme::FAILED,
+                        _ => theme::RUNNING,
+                    };
                     let k = dim(from).min(dim(to));
                     let head = a.lerp(b, *along);
                     let tail = a.lerp(b, (along - 0.18).max(0.0));
@@ -336,36 +484,113 @@ fn paint(ui: &Ui, world: &World, scene: &Scene, input: &Input<'_>, at: &dyn Fn(&
                     glow(&p, head, 8.0, color, 0.8 * k);
                     p.circle_filled(head, 1.8, theme::TEXT.gamma_multiply(k));
                 }
-                Motion::Ring { at: node } => {
+                Motion::Ring { at: node, failed } => {
                     let Some(c) = at(node) else { continue };
                     let r = radius(node) + 4.0 + along * 18.0;
-                    p.circle_stroke(c, r, Stroke::new(1.5, additive(theme::RUNNING, (1.0 - along) * 0.8 * dim(node))));
+                    let color = if *failed { theme::FAILED } else { theme::RUNNING };
+                    p.circle_stroke(c, r, Stroke::new(1.5, additive(color, (1.0 - along) * 0.8 * dim(node))));
                 }
             }
         }
     }
+
+    labels_ui(ui, &p, world, scene, input, at, area, focus, &near);
 }
 
+/// The words next to the nodes: hub names (and costs) first, then the selection and what is hovered,
+/// then waits, agents, subagents, files.
 #[allow(clippy::too_many_arguments)]
-fn node_ui(p: &egui::Painter, world: &World, n: &SceneNode, c: Pos2, k: f32, breath: f32, selected: bool, named: bool, input: &Input<'_>) {
+fn labels_ui(ui: &Ui, p: &Painter, world: &World, scene: &Scene, input: &Input<'_>, at: &dyn Fn(&NodeKey) -> Option<Pos2>, area: Rect, focus: Option<&NodeKey>, near: &[NodeKey]) {
+    let dim = |k: &NodeKey| if focus.is_none() || near.contains(k) { 1.0 } else { DIMMED };
     let mono = |size: f32| FontId::monospace(size);
-    match &n.look {
-        NodeLook::Hub { name } => {
-            p.circle(c, HUB_R, theme::SURFACE_HI.gamma_multiply(k.max(0.5)), Stroke::new(1.0, theme::LINE.gamma_multiply(k)));
-            p.text(c + vec2(0.0, HUB_R + 4.0), Align2::CENTER_TOP, name, FontId::new(14.0, fonts::strong()), theme::TEXT.gamma_multiply(k));
-            let project = match &n.key {
-                NodeKey::Hub(p) => p.as_str(),
-                _ => "",
-            };
-            let cost = (!input.usage.is_empty())
-                .then(|| input.usage.agents.iter().filter(|(card, _)| world.card(card).and_then(|c| c.project.as_deref()) == Some(project)).fold(stats::Usage::default(), |s, (_, u)| s.plus(u.today)))
-                .and_then(|u| u.cost);
-            if let Some(cost) = cost {
-                p.text(c + vec2(0.0, HUB_R + 22.0), Align2::CENTER_TOP, (t().activity_cost)(cost), mono(12.0), theme::TEXT_DIM.gamma_multiply(k));
+    let mut labels = Labels { ui, painter: p, area, taken: Vec::new() };
+    // The nodes themselves: no label covers a hub or an agent.
+    for n in &scene.nodes {
+        if let (Some(c), NodeKey::Hub(_) | NodeKey::Agent(_)) = (at(&n.key), &n.key) {
+            labels.taken.push(Rect::from_center_size(c, Vec2::splat(radius(&n.key) * 2.0)));
+        }
+    }
+    for n in &scene.nodes {
+        let (Some(c), NodeLook::Hub { name }) = (at(&n.key), &n.look) else { continue };
+        let k = n.alpha * dim(&n.key);
+        let font = FontId::new(14.0, fonts::strong());
+        let name = graph::shown(name, 40);
+        let galley = p.layout_no_wrap(name, font, theme::TEXT.gamma_multiply(k));
+        let top = c + vec2(0.0, HUB_R + 4.0);
+        let rect = Rect::from_min_size(pos2(top.x - galley.size().x / 2.0, top.y), galley.size());
+        p.rect_filled(rect.expand2(vec2(3.0, 0.0)), CornerRadius::same(3), theme::BG.gamma_multiply(0.82 * k));
+        p.galley(rect.min, galley, theme::TEXT);
+        labels.taken.push(rect);
+        let project = match &n.key {
+            NodeKey::Hub(p) => p.as_str(),
+            _ => "",
+        };
+        let cost = (!input.usage.is_empty())
+            .then(|| input.usage.agents.iter().filter(|(card, _)| world.card(card).and_then(|c| c.project.as_deref()) == Some(project)).fold(stats::Usage::default(), |s, (_, u)| s.plus(u.today)))
+            .and_then(|u| u.cost);
+        if let Some(cost) = cost {
+            let r = p.text(pos2(c.x, rect.max.y + 2.0), Align2::CENTER_TOP, (t().activity_cost)(cost), mono(12.0), theme::TEXT_DIM.gamma_multiply(k));
+            labels.taken.push(r);
+        }
+    }
+    // Then the others, by importance.
+    let rank = |n: &SceneNode| -> u8 {
+        if input.selected == Some(&n.key) {
+            0
+        } else if focus == Some(&n.key) {
+            1
+        } else if focus.is_some() && near.contains(&n.key) {
+            2
+        } else {
+            match &n.look {
+                NodeLook::Agent { state: AgentState::Waiting { .. }, .. } => 3,
+                NodeLook::Agent { .. } => 4,
+                NodeLook::Subagent { .. } => 5,
+                _ => 6,
             }
         }
-        NodeLook::Agent { kind, state, action, .. } => {
-            let stroke_w = 1.6;
+    };
+    let mut order: Vec<&SceneNode> = scene.nodes.iter().filter(|n| !matches!(n.key, NodeKey::Hub(_))).collect();
+    order.sort_by_key(|n| rank(n));
+    for n in order {
+        let Some(c) = at(&n.key) else { continue };
+        let k = n.alpha * dim(&n.key);
+        let must = rank(n) <= 1;
+        let spec = match &n.look {
+            NodeLook::Agent { state, action, .. } => {
+                let (text, color) = agent_label(*state, action.as_ref());
+                LabelSpec { at: c, gap: AGENT_LABEL_GAP, text, font: mono(12.0), color, alpha: k, must }
+            }
+            NodeLook::Subagent { name, ordinal, action, .. } => {
+                let title = subagent_title(name, *ordinal);
+                let (text, color) = match action {
+                    Some(a) => (format!("{title} · {}", action_words(a)), if a.failed { theme::FAILED } else { theme::TEXT_DIM }),
+                    None => (title, theme::TEXT_DIM),
+                };
+                LabelSpec { at: c, gap: SUBAGENT_R + 6.0, text, font: mono(11.0), color, alpha: k, must }
+            }
+            NodeLook::File { path } => {
+                // Named while it glows, or while what it is linked to is hovered.
+                let named = focus.is_some() && near.contains(&n.key);
+                if n.glow <= 0.05 && !named {
+                    continue;
+                }
+                let shown = widgets::elide_start(&graph::shown(path, graph::PATH_CHARS), 28);
+                let alpha = k * if named { 1.0 } else { 0.5 + 0.5 * n.glow };
+                LabelSpec { at: c, gap: FILE_R + 5.0, text: shown, font: mono(11.0), color: theme::TEXT_DIM, alpha, must }
+            }
+            NodeLook::Hub { .. } => continue,
+        };
+        labels.place(spec);
+    }
+}
+
+fn node_ui(p: &Painter, n: &SceneNode, c: Pos2, k: f32, breath: f32, selected: bool) {
+    match &n.look {
+        NodeLook::Hub { .. } => {
+            p.circle(c, HUB_R, theme::SURFACE_HI.gamma_multiply(k.max(0.5)), Stroke::new(1.0, theme::LINE.gamma_multiply(k)));
+        }
+        NodeLook::Agent { kind, state, .. } => {
             match state {
                 AgentState::Running | AgentState::Background => agent_shape(p, *kind, c, AGENT_R, Some(theme::RUNNING.gamma_multiply(k)), Stroke::NONE),
                 AgentState::Waiting { question } => {
@@ -373,41 +598,28 @@ fn node_ui(p: &egui::Painter, world: &World, n: &SceneNode, c: Pos2, k: f32, bre
                     // A wait breathes.
                     p.circle_stroke(c, AGENT_R + 5.0 + 2.0 * breath, Stroke::new(1.5, theme::WAITING.gamma_multiply(k * (0.35 + 0.65 * breath))));
                     if *question {
-                        p.text(c, Align2::CENTER_CENTER, "?", FontId::new(13.0, fonts::strong()), theme::ON_ACCENT.gamma_multiply(k));
+                        icons::paint(p, Rect::from_center_size(c, Vec2::splat(AGENT_R * 1.5)), Icon::Question, theme::ON_ACCENT.gamma_multiply(k));
                     }
                 }
                 // Idle: hollow.
-                AgentState::Idle => agent_shape(p, *kind, c, AGENT_R, Some(theme::BG.gamma_multiply(k)), Stroke::new(stroke_w, theme::IDLE.gamma_multiply(k))),
+                AgentState::Idle => agent_shape(p, *kind, c, AGENT_R, Some(theme::BG.gamma_multiply(k)), Stroke::new(1.6, theme::IDLE.gamma_multiply(k))),
             }
             if selected {
-                p.circle_stroke(c, AGENT_R + 10.0, Stroke::new(2.0, theme::FOCUS));
+                p.circle_stroke(c, SELECTED_R, Stroke::new(2.0, theme::FOCUS));
             }
-            let (text, color) = agent_label(*state, action.as_ref());
-            p.text(c + vec2(AGENT_R + 9.0, 0.0), Align2::LEFT_CENTER, text, mono(12.0), color.gamma_multiply(k));
         }
-        NodeLook::Subagent { kind, name, running, action } => {
+        NodeLook::Subagent { kind, running, .. } => {
             if *running {
                 agent_shape(p, *kind, c, SUBAGENT_R, Some(theme::RUNNING.gamma_multiply(k)), Stroke::NONE);
             } else {
                 agent_shape(p, *kind, c, SUBAGENT_R, Some(theme::BG.gamma_multiply(k)), Stroke::new(1.2, theme::RUNNING.gamma_multiply(k)));
             }
-            let text = match action {
-                Some(a) => format!("{name} · {}", a.words()),
-                None => name.clone(),
-            };
-            p.text(c + vec2(SUBAGENT_R + 6.0, 0.0), Align2::LEFT_CENTER, text, mono(11.0), theme::TEXT_DIM.gamma_multiply(k));
         }
-        NodeLook::File { path } => {
+        NodeLook::File { .. } => {
             p.circle_filled(c, FILE_R, theme::TEXT_DIM.gamma_multiply(k * (0.55 + 0.45 * n.glow)));
-            // Named while it glows, or while what it is linked to is hovered.
-            if n.glow > 0.05 || named {
-                let shown = widgets::elide_start(path, 28);
-                p.text(c + vec2(FILE_R + 5.0, 0.0), Align2::LEFT_CENTER, shown, mono(11.0), theme::TEXT_DIM.gamma_multiply(k * if named { 1.0 } else { 0.5 + 0.5 * n.glow }));
-            }
         }
     }
 }
-
 /// One entry of the legend: its mark, then its words.
 #[derive(Clone, Copy)]
 enum Mark {
@@ -473,7 +685,7 @@ fn legend_ui(ui: &Ui, rect: Rect, tokens: bool) {
                 widgets::status_mark(p, c, 9.0, Some(s.status()));
                 p.circle_stroke(c, 7.5, Stroke::new(1.2, theme::WAITING));
                 if question {
-                    p.text(c, Align2::CENTER_CENTER, "?", FontId::new(9.0, fonts::strong()), theme::ON_ACCENT);
+                    icons::paint(p, Rect::from_center_size(c, Vec2::splat(8.0)), Icon::Question, theme::ON_ACCENT);
                 }
             }
             Mark::State(s) => widgets::status_mark(p, c, 9.0, Some(s.status())),
@@ -552,11 +764,19 @@ fn today_ui(ui: &mut Ui, today: &stats::Today) {
 
 fn by_project_ui(ui: &mut Ui, world: &World, input: &Input<'_>) {
     let rows = stats::by_project(input.hubs, input.agents, |c| input.graph.tool_calls_per_minute_of(c, input.now), input.usage, |c| world.card(c).and_then(|c| c.project.clone()));
-    heading(ui, t().activity_by_project);
+    egui::Sides::new().show(
+        ui,
+        |ui| heading(ui, t().activity_by_project),
+        |ui| {
+            if input.hidden > 0 {
+                ui.label(RichText::new((t().activity_hidden)(input.hidden)).small().color(theme::TEXT_DIM));
+            }
+        },
+    );
     let top = rows.iter().map(|r| r.usage.map_or(r.tool_calls_per_minute as f64, |u| u.tokens() as f64)).fold(0.0, f64::max);
     for r in &rows {
         ui.horizontal(|ui| {
-            ui.label(widgets::strong(&r.name, 13.0).color(theme::TEXT));
+            ui.label(widgets::strong(graph::shown(&r.name, 40), 13.0).color(theme::TEXT));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if let Some(u) = r.usage {
                     if let Some(cost) = u.cost {
@@ -581,8 +801,11 @@ fn by_project_ui(ui: &mut Ui, world: &World, input: &Input<'_>) {
         ui.add_space(4.0);
     }
     ui.add_space(6.0);
-    let hint = if input.agents.is_empty() { t().activity_no_agent } else { t().activity_pick_agent };
-    ui.add(Label::new(RichText::new(hint).small().color(theme::TEXT_DIM)).wrap());
+    // Nothing active: the graph says so, with its button.
+    if !(input.hubs.is_empty() && input.hidden > 0) {
+        let hint = if input.agents.is_empty() { t().activity_no_agent } else { t().activity_pick_agent };
+        ui.add(Label::new(RichText::new(hint).small().color(theme::TEXT_DIM)).wrap());
+    }
 }
 
 fn selected_ui(ui: &mut Ui, world: &World, a: &AgentSeen, input: &Input<'_>, out: &mut Output) {
@@ -603,13 +826,13 @@ fn selected_ui(ui: &mut Ui, world: &World, a: &AgentSeen, input: &Input<'_>, out
             }
         },
     );
-    let title = a.prompt.clone().or_else(|| card.map(|c| c.title())).unwrap_or_default();
+    let title = graph::shown(&a.prompt.clone().or_else(|| card.map(|c| c.title())).unwrap_or_default(), PROMPT_CHARS);
     ui.add(Label::new(widgets::strong(title, 16.0).color(theme::TEXT)).wrap());
     let project = world.project(&a.project).map(|p| p.name.clone()).unwrap_or_default();
     ui.label(RichText::new(project).small().color(theme::TEXT_DIM));
     egui::Sides::new().show(
         ui,
-        |ui| widgets::atom_label(ui, widgets::status_atom(Some(a.state.status())), RichText::new(state_word(a.state)).color(theme::TEXT)),
+        |ui| widgets::atom_label(ui, widgets::status_atom(Some(a.state.status())), RichText::new(capitalized(state_word(a.state))).color(theme::TEXT)),
         |ui| ui.label(RichText::new((t().activity_tool_calls)(input.graph.tool_calls(&a.card))).small().color(theme::TEXT_DIM)),
     );
     let (doing, color) = agent_label(a.state, input.graph.action(&a.card));
@@ -655,9 +878,13 @@ fn selected_ui(ui: &mut Ui, world: &World, a: &AgentSeen, input: &Input<'_>, out
             ui.horizontal(|ui| {
                 let (dot, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
                 ui.painter().circle_filled(dot.center(), 3.0, theme::RUNNING);
-                ui.label(widgets::strong(&s.kind, 12.0).color(theme::TEXT));
+                let name = ui.label(widgets::strong(subagent_title(&s.kind, input.graph.ordinal(s)), 12.0).color(theme::TEXT));
+                if let Some(task) = &s.task {
+                    name.on_hover_text(task);
+                }
                 if let Some(action) = &s.action {
-                    ui.label(RichText::new(action.words()).monospace().small().color(theme::TEXT_DIM));
+                    let color = if action.failed { theme::FAILED } else { theme::TEXT_DIM };
+                    ui.label(RichText::new(action_words(action)).monospace().small().color(color));
                 }
                 let cost = usage.and_then(|u| u.subagents.get(&s.id)).and_then(|u| u.cost);
                 if let Some(cost) = cost {
@@ -681,7 +908,10 @@ fn selected_ui(ui: &mut Ui, world: &World, a: &AgentSeen, input: &Input<'_>, out
 
 /// The status bar's figures while the view is open: agents at work, subagents, waits, tool calls
 /// and tokens per minute; the last event on the right.
-pub fn status_ui(ui: &mut Ui, world: &World, graph: &Graph, usage: &UsageBook, agents: &[AgentSeen], now: f64, rect: Rect) {
+/// `source`: the agents' activity is told (else no subagent nor tool call can be counted: they do
+/// not show); `hidden`: projects left out by "Only active projects".
+#[allow(clippy::too_many_arguments)]
+pub fn status_ui(ui: &mut Ui, world: &World, graph: &Graph, usage: &UsageBook, agents: &[AgentSeen], now: f64, rect: Rect, source: bool, hidden: usize) {
     let f = stats::figures(agents, graph, usage, now);
     let p = ui.painter().with_clip_rect(rect);
     let font = FontId::proportional(13.0);
@@ -696,15 +926,22 @@ pub fn status_ui(ui: &mut Ui, world: &World, graph: &Graph, usage: &UsageBook, a
         *x = r.max.x + 18.0;
     };
     part(Some(TermStatus::Running), (t().activity_agents_running)(f.running), theme::TEXT, &mut x);
-    part(None, (t().activity_subagents_count)(f.subagents), theme::TEXT, &mut x);
+    if source {
+        part(None, (t().activity_subagents_count)(f.subagents), theme::TEXT, &mut x);
+    }
     part(Some(TermStatus::WaitingInput), (t().activity_waiting_count)(f.waiting), theme::TEXT, &mut x);
-    part(None, (t().activity_calls_rate)(f.tool_calls_per_minute), theme::TEXT, &mut x);
+    if source {
+        part(None, (t().activity_calls_rate)(f.tool_calls_per_minute), theme::TEXT, &mut x);
+    }
     if let Some(tokens) = f.tokens_per_minute {
         part(None, (t().activity_tokens_rate)(&(t().activity_compact)(tokens)), theme::TEXT, &mut x);
     }
+    if hidden > 0 {
+        part(None, (t().activity_hidden)(hidden), theme::TEXT_DIM, &mut x);
+    }
     if let Some(last) = graph.last_event() {
         let project = world.card(&last.card).and_then(|c| world.project_of(c)).map(|p| p.name.clone()).unwrap_or_default();
-        let text = format!("{project} › {}", last.action.words());
+        let text = format!("{} › {}", super::graph::shown(&project, 40), action_words(&last.action));
         let room = rect.max.x - x;
         if room > 80.0 {
             let shown = widgets::elide_to_width(&text, room, widgets::elide_middle, |s| widgets::text_width(ui, s, &FontId::monospace(12.0)));
@@ -731,7 +968,7 @@ mod tests {
     #[test]
     fn labels_say_what_an_agent_does_or_waits_for() {
         i18n::set(Lang::En);
-        let edit = Action { tool: "Edit".into(), target: super::super::graph::Target::File("src/pdf.rs".into()) };
+        let edit = Action::new("Edit", super::super::graph::Target::File("src/pdf.rs".into()));
         assert_eq!(agent_label(AgentState::Running, Some(&edit)), ("Edit pdf.rs".into(), theme::TEXT));
         assert_eq!(agent_label(AgentState::Waiting { question: true }, Some(&edit)).1, theme::WAITING, "amber: waiting, and nothing else");
         assert_eq!(agent_label(AgentState::Idle, None).1, theme::TEXT_DIM);
@@ -739,6 +976,24 @@ mod tests {
         i18n::set(Lang::Fr);
         assert_eq!(agent_label(AgentState::Waiting { question: false }, None).0, "Tour fini, à vous");
         assert_eq!(state_word(AgentState::Running), "au travail");
+    }
+
+    #[test]
+    fn names_tell_subagents_apart_and_failures_are_said_in_words() {
+        i18n::set(Lang::En);
+        assert_eq!((subagent_title("Explore", 1), subagent_title("Explore", 2), subagent_title("", 3)), ("Explore".into(), "Explore 2".into(), "#3".into()));
+        assert_eq!(capitalized("waiting for you"), "Waiting for you");
+        assert_eq!(capitalized("à vous"), "À vous");
+        let failed = Action { failed: true, ..Action::new("Bash", super::super::graph::Target::Command("make".into())) };
+        assert_eq!(agent_label(AgentState::Running, Some(&failed)), ("Bash make · failed".into(), theme::FAILED), "red, and said");
+        i18n::set(Lang::Fr);
+        assert_eq!(action_words(&failed), "Bash make · échec");
+    }
+
+    #[test]
+    fn the_column_needs_its_room_beside_the_graph() {
+        assert!(has_column(COLUMN_W + GRAPH_MIN_W));
+        assert!(!has_column(COLUMN_W + GRAPH_MIN_W - 1.0));
     }
 
     #[test]

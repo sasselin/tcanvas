@@ -28,6 +28,18 @@ const DAMPING: f32 = 0.82;
 const MAX_SPEED: f32 = 14.0;
 /// Below this speed everywhere, the layout is at rest.
 const REST_SPEED: f32 = 0.05;
+/// The room a node keeps around it (its radius and its label's start), and how hard it is kept.
+fn personal(k: &NodeKey) -> f32 {
+    match k {
+        NodeKey::Hub(_) => 26.0,
+        NodeKey::Agent(_) => 20.0,
+        NodeKey::Subagent(..) => 13.0,
+        NodeKey::File(..) => 5.0,
+    }
+}
+const COLLISION: f32 = 1.2;
+/// Below this speed everywhere, a still view stops laying out: what is left is not seen.
+const SETTLED_SPEED: f32 = 0.25;
 
 #[derive(Clone, Debug)]
 struct Body {
@@ -129,6 +141,10 @@ impl Layout {
     /// `size`: a new node gets its place, a node gone is forgotten (a hub keeps its share).
     pub fn sync(&mut self, nodes: &[(NodeKey, Option<NodeKey>)], size: Vec2) {
         let size = finite(size).max(Vec2::ZERO);
+        // A room of nothing (a minimized window, a panel squeezed to zero) is no room to lay out in:
+        // what was there keeps its place until a real room comes back.
+        let flat = |s: Vec2| s.x < 1.0 || s.y < 1.0;
+        let size = if flat(size) && !flat(self.size) { self.size } else { size };
         if self.size != size && self.size.x > 0.0 && self.size.y > 0.0 {
             // The room changed: everything keeps its share of it.
             let scale = size / self.size;
@@ -169,6 +185,11 @@ impl Layout {
 
     /// One step of the forces; whether anything still moves.
     pub fn step(&mut self, links: &[SceneLink]) -> bool {
+        self.step_speed(links) > REST_SPEED
+    }
+
+    /// One step of the forces; the fastest a node moved.
+    fn step_speed(&mut self, links: &[SceneLink]) -> f32 {
         let keys: Vec<NodeKey> = self.bodies.keys().cloned().collect();
         let pos: Vec<Vec2> = keys.iter().map(|k| self.bodies[k].pos).collect();
         let index: BTreeMap<&NodeKey, usize> = keys.iter().enumerate().map(|(i, k)| (k, i)).collect();
@@ -192,7 +213,12 @@ impl Layout {
                     d = vec2(a.cos(), a.sin());
                     dist = 1.0;
                 }
-                let push = REPULSION * charge(&keys[i]) * charge(&keys[j]) / (dist * dist).max(36.0);
+                let mut push = REPULSION * charge(&keys[i]) * charge(&keys[j]) / (dist * dist).max(36.0);
+                // Closer than their room: pushed apart hard, so that no node lands on another.
+                let room = personal(&keys[i]) + personal(&keys[j]);
+                if dist < room {
+                    push += (room - dist) * COLLISION;
+                }
                 let f = d / dist * push;
                 force[i] += f;
                 force[j] -= f;
@@ -206,7 +232,7 @@ impl Layout {
             force[i] += f;
             force[j] -= f;
         }
-        let mut moving = false;
+        let mut fastest: f32 = 0.0;
         for (i, key) in keys.iter().enumerate() {
             if matches!(key, NodeKey::Hub(_)) {
                 continue;
@@ -218,18 +244,19 @@ impl Layout {
                 vel = vel.normalized() * MAX_SPEED;
             }
             let next = self.clamp(body.pos + vel);
-            moving |= vel.length() > REST_SPEED;
+            fastest = fastest.max(vel.length());
             let body = self.bodies.get_mut(key).expect("a key of the map");
             body.vel = if next == body.pos + vel { vel } else { (next - body.pos) * 0.5 };
             body.pos = next;
         }
-        moving
+        fastest
     }
 
-    /// Steps until nothing moves, `max` steps at most (a still view lays the graph out at once).
+    /// Steps until nothing moves to the eye, `max` steps at most (a still view lays the graph out
+    /// at once).
     pub fn settle(&mut self, links: &[SceneLink], max: usize) {
         for _ in 0..max {
-            if !self.step(links) {
+            if self.step_speed(links) < SETTLED_SPEED {
                 break;
             }
         }
@@ -378,6 +405,38 @@ mod tests {
     }
 
     #[test]
+    fn a_hub_hidden_then_shown_again_comes_back_to_its_place() {
+        let mut l = Layout::default();
+        let both = [(hub("api"), None), (hub("web"), None)];
+        l.sync(&both, ROOM);
+        let (api, web) = (l.pos(&hub("api")).unwrap(), l.pos(&hub("web")).unwrap());
+        // `api` hidden: it takes no room, `web` stays where it is.
+        l.sync(&both[1..], ROOM);
+        assert_eq!((l.len(), l.pos(&hub("web"))), (1, Some(web)));
+        l.sync(&[(hub("new"), None)], ROOM);
+        l.sync(&both, ROOM);
+        assert_eq!((l.pos(&hub("api")), l.pos(&hub("web"))), (Some(api), Some(web)), "back where they were");
+        assert_ne!(l.hub_share("new"), l.hub_share("api"), "a new hub does not take a hidden one's place");
+    }
+
+    #[test]
+    fn nodes_never_settle_on_top_of_each_other() {
+        let (nodes, links) = graph();
+        let mut l = Layout::default();
+        l.sync(&nodes, ROOM);
+        l.settle(&links, 2000);
+        let all = positions(&l);
+        for (i, (a, pa)) in all.iter().enumerate() {
+            for (b, pb) in &all[i + 1..] {
+                if matches!(a, NodeKey::File(..)) || matches!(b, NodeKey::File(..)) {
+                    continue;
+                }
+                assert!(dist(*pa, *pb) > 14.0, "{a:?} on {b:?}: {}", dist(*pa, *pb));
+            }
+        }
+    }
+
+    #[test]
     fn huge_negative_or_broken_rooms_keep_every_node_finite_and_inside() {
         let (nodes, links) = graph();
         let mut l = Layout::default();
@@ -428,7 +487,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug: a room of zero (a minimized window) scales every node to the corner, and nothing scales them back"]
     fn a_room_that_shrinks_to_nothing_and_comes_back_keeps_the_nodes_where_they_were() {
         let (nodes, links) = graph();
         let mut l = Layout::default();

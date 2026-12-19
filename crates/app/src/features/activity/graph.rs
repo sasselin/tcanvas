@@ -42,22 +42,62 @@ pub enum AgentKind {
 impl AgentKind {
     pub const ALL: [AgentKind; 4] = [AgentKind::ClaudeCode, AgentKind::Codex, AgentKind::Gemini, AgentKind::Other];
 
-    /// The coding agent a command line runs, `None` when it runs none.
+    /// The coding agent a command line runs, `None` when it runs none. A program, or a script or
+    /// package a runtime runs, named `claude…`, `codex…` or `gemini…` (`npx @google/gemini-cli`,
+    /// `node …/claude-code/cli.js`) tells its kind; another coding agent is `Other`.
     pub fn of_command(command: &str) -> Option<AgentKind> {
-        if !protocol::coding_agent::is_coding_agent(command) {
-            return None;
-        }
-        let names = command.split_whitespace().take(3).map(|arg| arg.rsplit('/').next().unwrap_or(arg)).map(|n| n.split_once('.').map_or(n, |(stem, _)| stem));
-        let kind = names
-            .filter_map(|n| match n {
-                "claude" => Some(AgentKind::ClaudeCode),
-                "codex" => Some(AgentKind::Codex),
-                "gemini" => Some(AgentKind::Gemini),
-                _ => None,
+        let kind = command
+            .split_whitespace()
+            .take(3)
+            .flat_map(|arg| arg.split('/'))
+            .map(|n| n.split_once('.').map_or(n, |(stem, _)| stem))
+            .filter_map(|n| {
+                if n.starts_with("claude") {
+                    Some(AgentKind::ClaudeCode)
+                } else if n.starts_with("codex") {
+                    Some(AgentKind::Codex)
+                } else if n.starts_with("gemini") {
+                    Some(AgentKind::Gemini)
+                } else {
+                    None
+                }
             })
             .next();
-        Some(kind.unwrap_or(AgentKind::Other))
+        kind.or_else(|| protocol::coding_agent::is_coding_agent(command).then_some(AgentKind::Other))
     }
+}
+
+/// Longest tool name shown, in characters.
+pub const TOOL_CHARS: usize = 32;
+/// Longest subagent type shown, in characters.
+pub const KIND_CHARS: usize = 40;
+/// Longest path shown (a file's tooltip), in characters.
+pub const PATH_CHARS: usize = 200;
+/// Longest prompt or task shown (an accessibility name, a tooltip, the details' title), in characters.
+pub const PROMPT_CHARS: usize = 200;
+/// Characters of a target shown next to a node.
+pub const TARGET_CHARS: usize = 32;
+
+/// Untrusted text (from the agents' journals, a prompt) as it may be drawn: on one line, every
+/// invisible or reordering character written out (`<U+202E>`, as in a diff), at most `max`
+/// characters (cut with `…`).
+pub fn shown(text: &str, max: usize) -> String {
+    let mut out = String::new();
+    for c in text.chars() {
+        if matches!(c, '\n' | '\r' | '\t') {
+            out.push(' ');
+        } else if crate::shell::widgets::is_hidden(c) {
+            out.push_str(&format!("<U+{:04X}>", c as u32));
+        } else {
+            out.push(c);
+        }
+        if out.len() > max * 12 {
+            // Far past the cut already: the rest is never shown.
+            break;
+        }
+    }
+    let out = out.trim();
+    if out.chars().count() > max { format!("{}…", out.chars().take(max.saturating_sub(1)).collect::<String>()) } else { out.to_string() }
 }
 
 /// What a tool call touched, as the agent's journal tells it (short, never a file's content).
@@ -72,10 +112,12 @@ pub enum Target {
     Search(String),
     /// A web address's host.
     Web(String),
+    /// What a delegated task is about (a subagent's description).
+    Text(String),
 }
 
 /// What the view is told, in the order it happened. The agent's activity journal fills it
-/// (`AgentEvent::Activity`); statuses never come this way: they are the `World`'s.
+/// (`AgentEvent::Activity`, read by `intake`); statuses never come this way: they are the `World`'s.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ActivityInput {
     /// The card's pane runs this coding agent (its hooks said so): shown even when its command line
@@ -83,12 +125,26 @@ pub enum ActivityInput {
     Agent { card: CardId, kind: AgentKind },
     /// The user submitted a prompt to the card's agent.
     Prompt { card: CardId },
-    /// A tool call of the card's agent, or of one of its subagents (`subagent`: its id).
-    Tool { card: CardId, subagent: Option<String>, tool: String, target: Target },
+    /// A tool call of the card's agent, or of one of its subagents (`subagent`: its id, and its type
+    /// when told: a subagent never seen starts with it). `failed`: the call failed.
+    Tool { card: CardId, subagent: Option<String>, subagent_kind: Option<String>, tool: String, target: Target, failed: bool },
     /// The card's agent started a subagent (`kind`: its type, `Explore`, `general-purpose`...).
     SubagentStarted { card: CardId, id: String, kind: String },
     /// That subagent is over: its result goes back to its parent.
     SubagentStopped { card: CardId, id: String },
+}
+
+impl ActivityInput {
+    /// The card it is about.
+    pub fn card(&self) -> &str {
+        match self {
+            ActivityInput::Agent { card, .. }
+            | ActivityInput::Prompt { card }
+            | ActivityInput::Tool { card, .. }
+            | ActivityInput::SubagentStarted { card, .. }
+            | ActivityInput::SubagentStopped { card, .. } => card,
+        }
+    }
 }
 
 /// A tool call, as shown next to its agent: `Edit pdf.rs`, `Bash cargo test`.
@@ -96,23 +152,26 @@ pub enum ActivityInput {
 pub struct Action {
     pub tool: String,
     pub target: Target,
+    /// The call failed (said in words next to it, and in red).
+    pub failed: bool,
 }
 
-/// Characters of a target shown next to a node.
-const TARGET_CHARS: usize = 32;
-
 impl Action {
-    /// The tool and its target in a few words (a file by its name only).
+    pub fn new(tool: &str, target: Target) -> Self {
+        Action { tool: tool.into(), target, failed: false }
+    }
+
+    /// The tool and its target in a few words (a file by its name only), safe to draw.
     pub fn words(&self) -> String {
+        let tool = shown(&self.tool, TOOL_CHARS);
         let target = match &self.target {
-            Target::None => return self.tool.clone(),
+            Target::None => return tool,
             Target::File(path) => path.trim_end_matches('/').rsplit('/').next().unwrap_or(path).to_string(),
             Target::Command(c) | Target::Web(c) => c.clone(),
-            Target::Search(s) => format!("\"{s}\""),
+            Target::Search(s) | Target::Text(s) => format!("\"{s}\""),
         };
-        let target: String = target.chars().filter(|c| !c.is_control()).collect();
-        let target = if target.chars().count() > TARGET_CHARS { format!("{}…", target.chars().take(TARGET_CHARS - 1).collect::<String>()) } else { target };
-        format!("{} {target}", self.tool)
+        let target = shown(&target, TARGET_CHARS);
+        if target.is_empty() { tool } else { format!("{tool} {target}") }
     }
 }
 
@@ -228,16 +287,25 @@ impl NodeKey {
 #[derive(Clone, Debug, Default)]
 struct AgentTrack {
     action: Option<Action>,
+    /// When its action was done, on the graph's clock.
+    action_at: f64,
     tool_calls: u32,
+    /// Its last prompt, tool call or subagent, on the graph's clock (`Graph::busy_since`).
+    last: f64,
 }
 
 #[derive(Clone, Debug)]
 pub struct Subagent {
     pub card: CardId,
     pub id: String,
+    /// Its type (`Explore`), cut and safe to draw; empty when never told.
     pub kind: String,
+    /// What it was asked, when its parent's `Task` call said so (cut and safe to draw).
+    pub task: Option<String>,
     pub started: f64,
     pub stopped: Option<f64>,
+    /// Its last event: one that runs and is silent for `SUBAGENT_SILENT` is forgotten.
+    pub seen: f64,
     pub action: Option<Action>,
     pub tool_calls: u32,
 }
@@ -254,10 +322,10 @@ struct FileStar {
 /// Something that moves for a moment.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Motion {
-    /// A tool call, from its agent to the file it touched.
-    Spark { from: NodeKey, to: NodeKey },
+    /// A tool call, from its agent to the file it touched (`failed`: red).
+    Spark { from: NodeKey, to: NodeKey, failed: bool },
     /// A tool call without a file (a command, a search, a web fetch): around its agent.
-    Ring { at: NodeKey },
+    Ring { at: NodeKey, failed: bool },
     /// A finished subagent's result, back to its parent.
     Return { from: NodeKey, to: NodeKey },
     /// A prompt, from the project to its agent.
@@ -280,7 +348,21 @@ impl Motion {
 pub struct LastEvent {
     pub card: CardId,
     pub action: Action,
+    /// When, on the graph's clock.
+    pub at: f64,
 }
+
+/// Seconds a subagent that runs may stay silent (no tool call) before it is forgotten: its stop
+/// may never come (a subagent started before the hooks told stops, an agent killed).
+pub const SUBAGENT_SILENT: f64 = 15.0 * 60.0;
+/// Subagents kept per agent, and over every agent (the most recently seen).
+pub const MAX_SUBAGENTS_PER_AGENT: usize = 20;
+pub const MAX_SUBAGENTS: usize = 120;
+/// Motions and tool call times kept at most (whatever reads them, or not).
+const MAX_MOTIONS: usize = 400;
+const MAX_TOOL_TIMES: usize = 4_000;
+/// Last events kept: the status bar falls back on an older one when the newest one's card is gone.
+const LAST_EVENTS: usize = 8;
 
 /// What the view learned of the agents' activity.
 #[derive(Clone, Debug, Default)]
@@ -291,7 +373,9 @@ pub struct Graph {
     files: Vec<FileStar>,
     motions: Vec<(Motion, f64)>,
     tool_times: VecDeque<(f64, CardId)>,
-    last: Option<LastEvent>,
+    last: VecDeque<LastEvent>,
+    /// The latest time told: what moves is forgotten relative to it, even without `prune`.
+    latest: f64,
     /// Goes up whenever what the graph holds changes (a node comes or goes): a still view lays the
     /// graph out again then.
     pub revision: u64,
@@ -300,10 +384,28 @@ pub struct Graph {
 /// What kind of node it is, and how it looks.
 #[derive(Clone, Debug, PartialEq)]
 pub enum NodeLook {
-    Hub { name: String },
-    Agent { kind: AgentKind, state: AgentState, action: Option<Action>, prompt: Option<String> },
-    Subagent { kind: AgentKind, name: String, running: bool, action: Option<Action> },
-    File { path: String },
+    Hub {
+        name: String,
+    },
+    Agent {
+        kind: AgentKind,
+        state: AgentState,
+        action: Option<Action>,
+        prompt: Option<String>,
+    },
+    /// `name`: its type (empty: never told); `ordinal`: its rank among its agent's subagents of that
+    /// type (1 for the first), which tells them apart.
+    Subagent {
+        kind: AgentKind,
+        name: String,
+        ordinal: usize,
+        task: Option<String>,
+        running: bool,
+        action: Option<Action>,
+    },
+    File {
+        path: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -363,8 +465,16 @@ impl Graph {
         &self.told
     }
 
-    /// Takes what happened, at `now` (seconds, any monotonic clock).
+    /// Takes what happened at `now` (seconds, any monotonic clock), as it happens: it moves.
     pub fn apply(&mut self, input: ActivityInput, now: f64) {
+        self.record(input, now, true);
+    }
+
+    /// Takes what happened at `at`; `live`: it happens now and moves (a spark, a ring...), else it
+    /// only builds what the graph holds (what happened before the view opened).
+    pub fn record(&mut self, input: ActivityInput, at: f64, live: bool) {
+        let at = if at.is_finite() { at } else { self.latest };
+        self.latest = self.latest.max(at);
         match input {
             ActivityInput::Agent { card, kind } => {
                 if self.told.insert(card, kind) != Some(kind) {
@@ -373,25 +483,54 @@ impl Graph {
             }
             ActivityInput::Prompt { card } => {
                 // A new task: what the agent did before is over.
-                self.agents.entry(card.clone()).or_default().action = None;
-                self.motions.push((Motion::Prompt { from: NodeKey::Hub(String::new()), to: NodeKey::Agent(card) }, now));
-            }
-            ActivityInput::Tool { card, subagent, tool, target } => {
-                let action = Action { tool, target: target.clone() };
                 let track = self.agents.entry(card.clone()).or_default();
-                track.tool_calls += 1;
-                let from = match subagent.as_deref().and_then(|id| self.subagents.iter_mut().find(|s| s.card == card && s.id == id && s.stopped.is_none())) {
-                    Some(s) => {
-                        s.action = Some(action.clone());
-                        s.tool_calls += 1;
+                if track.action_at <= at {
+                    track.action = None;
+                }
+                track.last = track.last.max(at);
+                if live {
+                    self.motions.push((Motion::Prompt { from: NodeKey::Hub(String::new()), to: NodeKey::Agent(card) }, at));
+                }
+            }
+            ActivityInput::Tool { card, subagent, subagent_kind, tool, target, failed } => {
+                let action = Action { tool, target: target.clone(), failed };
+                let from = match subagent {
+                    Some(id) => {
+                        // A subagent never seen (started before the hooks told, or before the view
+                        // opened): it starts here, under its agent.
+                        let i = match self.subagents.iter().position(|s| s.card == card && s.id == id) {
+                            Some(i) => i,
+                            None => {
+                                self.start_subagent(&card, &id, subagent_kind.as_deref().unwrap_or_default(), at);
+                                self.subagents.len() - 1
+                            }
+                        };
+                        let s = &mut self.subagents[i];
+                        s.seen = s.seen.max(at);
+                        s.tool_calls = s.tool_calls.saturating_add(1);
+                        if s.stopped.is_none() {
+                            s.action = Some(action.clone());
+                        }
                         NodeKey::Subagent(card.clone(), s.id.clone())
                     }
-                    // Without its subagent (unknown, or over): on its parent.
                     None => {
-                        track.action = Some(action.clone());
+                        let track = self.agents.entry(card.clone()).or_default();
+                        if track.action_at <= at {
+                            (track.action, track.action_at) = (Some(action.clone()), at);
+                        }
                         NodeKey::Agent(card.clone())
                     }
                 };
+                let track = self.agents.entry(card.clone()).or_default();
+                track.tool_calls = track.tool_calls.saturating_add(1);
+                track.last = track.last.max(at);
+                // A delegated task's description names the subagent it went to, when only one can be.
+                if let (Target::Text(text), NodeKey::Agent(_)) = (&target, &from) {
+                    let mut unnamed = self.subagents.iter_mut().filter(|s| s.card == card && s.task.is_none());
+                    if let (Some(s), None) = (unnamed.next(), unnamed.next()) {
+                        s.task = Some(shown(text, PROMPT_CHARS));
+                    }
+                }
                 let by = match &from {
                     NodeKey::Subagent(_, id) => Some(id.clone()),
                     _ => None,
@@ -401,37 +540,93 @@ impl Graph {
                         let to = NodeKey::File(card.clone(), path.clone());
                         match self.files.iter_mut().find(|f| f.card == card && f.path == path) {
                             Some(f) => {
-                                f.touched = now;
+                                f.touched = f.touched.max(at);
                                 if f.by != by {
                                     f.by = by;
                                     self.revision += 1;
                                 }
                             }
                             None => {
-                                self.files.push(FileStar { card: card.clone(), path, by, touched: now });
+                                self.files.push(FileStar { card: card.clone(), path, by, touched: at });
                                 self.revision += 1;
                             }
                         }
-                        self.motions.push((Motion::Spark { from, to }, now));
+                        if live {
+                            self.motions.push((Motion::Spark { from, to, failed }, at));
+                        }
                     }
-                    _ => self.motions.push((Motion::Ring { at: from }, now)),
+                    _ if live => self.motions.push((Motion::Ring { at: from, failed }, at)),
+                    _ => {}
                 }
-                self.tool_times.push_back((now, card.clone()));
-                self.last = Some(LastEvent { card, action });
+                self.tool_times.push_back((at, card.clone()));
+                if self.last.back().is_none_or(|l| l.at <= at) {
+                    self.last.push_back(LastEvent { card, action, at });
+                    if self.last.len() > LAST_EVENTS {
+                        self.last.pop_front();
+                    }
+                }
                 self.cap_files();
             }
             ActivityInput::SubagentStarted { card, id, kind } => {
                 // The same id again: started anew.
                 self.subagents.retain(|s| !(s.card == card && s.id == id));
-                self.subagents.push(Subagent { card, id, kind, started: now, stopped: None, action: None, tool_calls: 0 });
-                self.revision += 1;
+                self.start_subagent(&card, &id, &kind, at);
+                self.agents.entry(card).or_default().last = at;
             }
             ActivityInput::SubagentStopped { card, id } => {
                 if let Some(s) = self.subagents.iter_mut().find(|s| s.card == card && s.id == id && s.stopped.is_none()) {
-                    s.stopped = Some(now);
-                    self.motions.push((Motion::Return { from: NodeKey::Subagent(card.clone(), id), to: NodeKey::Agent(card) }, now));
+                    s.stopped = Some(at);
+                    s.seen = s.seen.max(at);
+                    if live {
+                        self.motions.push((Motion::Return { from: NodeKey::Subagent(card.clone(), id), to: NodeKey::Agent(card.clone()) }, at));
+                    }
                 }
+                let track = self.agents.entry(card).or_default();
+                track.last = track.last.max(at);
             }
+        }
+        self.forget_moves();
+    }
+
+    /// A new subagent at the end of the list, within the caps.
+    fn start_subagent(&mut self, card: &str, id: &str, kind: &str, at: f64) {
+        self.subagents.push(Subagent { card: card.into(), id: id.into(), kind: shown(kind, KIND_CHARS), task: None, started: at, stopped: None, seen: at, action: None, tool_calls: 0 });
+        self.revision += 1;
+        // Over a cap: the one seen longest ago goes, a stopped one first (never the new one).
+        loop {
+            let mine = self.subagents.iter().filter(|s| s.card == card).count();
+            if mine <= MAX_SUBAGENTS_PER_AGENT && self.subagents.len() <= MAX_SUBAGENTS {
+                break;
+            }
+            let last = self.subagents.len() - 1;
+            let victim = self
+                .subagents
+                .iter()
+                .enumerate()
+                .filter(|(i, s)| *i != last && (mine <= MAX_SUBAGENTS_PER_AGENT || s.card == card))
+                .min_by(|(_, a), (_, b)| a.stopped.is_none().cmp(&b.stopped.is_none()).then(a.seen.total_cmp(&b.seen)))
+                .map(|(i, _)| i);
+            match victim {
+                Some(i) => {
+                    self.subagents.remove(i);
+                }
+                None => break,
+            }
+        }
+    }
+
+    /// What moves is over, relative to the latest time told; at most so many kept.
+    fn forget_moves(&mut self) {
+        let latest = self.latest;
+        if self.motions.len() > MAX_MOTIONS / 2 {
+            self.motions.retain(|(m, born)| latest - born < m.life());
+        }
+        if self.motions.len() > MAX_MOTIONS {
+            let extra = self.motions.len() - MAX_MOTIONS;
+            self.motions.drain(..extra);
+        }
+        while self.tool_times.front().is_some_and(|(t, _)| latest - t >= MINUTE) || self.tool_times.len() > MAX_TOOL_TIMES {
+            self.tool_times.pop_front();
         }
     }
 
@@ -447,7 +642,7 @@ impl Graph {
     /// Forgets what is over at `now`, and the cards that are gone (`alive`).
     pub fn prune(&mut self, now: f64, alive: impl Fn(&str) -> bool) {
         let before = (self.subagents.len(), self.files.len(), self.told.len());
-        self.subagents.retain(|s| alive(&s.card) && s.stopped.is_none_or(|at| now - at < SUBAGENT_FADE));
+        self.subagents.retain(|s| alive(&s.card) && s.stopped.map_or(now - s.seen < SUBAGENT_SILENT, |at| now - at < SUBAGENT_FADE));
         self.files.retain(|f| alive(&f.card) && now - f.touched < FILE_LIFE);
         self.agents.retain(|c, _| alive(c));
         self.told.retain(|c, _| alive(c));
@@ -456,9 +651,7 @@ impl Graph {
         while self.tool_times.front().is_some_and(|(t, _)| now - t >= MINUTE) {
             self.tool_times.pop_front();
         }
-        if self.last.as_ref().is_some_and(|l| !alive(&l.card)) {
-            self.last = None;
-        }
+        self.last.retain(|l| alive(&l.card));
         if before != (self.subagents.len(), self.files.len(), self.told.len()) {
             self.revision += 1;
         }
@@ -475,7 +668,20 @@ impl Graph {
     }
 
     pub fn last_event(&self) -> Option<&LastEvent> {
-        self.last.as_ref()
+        self.last.back()
+    }
+
+    /// When the card's agent last did something (a prompt, a tool call, a subagent), on the graph's
+    /// clock.
+    pub fn last_seen(&self, card: &str) -> Option<f64> {
+        self.agents.get(card).map(|a| a.last)
+    }
+
+    /// Something moves now, or will (a spark, a ring, a file that glows, a subagent that fades).
+    pub fn moving(&self, now: f64) -> bool {
+        self.motions.iter().any(|(m, born)| now - born < m.life())
+            || self.files.iter().any(|f| now - f.touched < FILE_GLOW || (FILE_LIFE - FILE_FADE..FILE_LIFE).contains(&(now - f.touched)))
+            || self.subagents.iter().any(|s| s.stopped.is_some_and(|at| now - at < SUBAGENT_FADE))
     }
 
     /// The tool calls seen of a card's agent (its subagents' included).
@@ -496,6 +702,11 @@ impl Graph {
     /// Every subagent that runs.
     pub fn running_subagents(&self) -> usize {
         self.subagents.iter().filter(|s| s.stopped.is_none()).count()
+    }
+
+    /// A subagent's rank among its agent's subagents of the same type (1 for the first started).
+    pub fn ordinal(&self, s: &Subagent) -> usize {
+        self.subagents.iter().filter(|o| o.card == s.card && o.kind == s.kind && (o.started, &o.id) < (s.started, &s.id)).count() + 1
     }
 
     pub fn files(&self) -> usize {
@@ -525,7 +736,7 @@ impl Graph {
             }
             let key = NodeKey::Subagent(s.card.clone(), s.id.clone());
             let running = s.stopped.is_none();
-            let look = NodeLook::Subagent { kind: parent.kind, name: s.kind.clone(), running, action: s.action.clone().filter(|_| running) };
+            let look = NodeLook::Subagent { kind: parent.kind, name: s.kind.clone(), ordinal: self.ordinal(s), task: s.task.clone(), running, action: s.action.clone().filter(|_| running) };
             scene.nodes.push(SceneNode { key: key.clone(), look, alpha, glow: if running { 0.6 } else { 0.0 } });
             scene.links.push(SceneLink { from: NodeKey::Agent(s.card.clone()), to: key, rest: AGENT_TO_SUBAGENT });
         }
@@ -554,8 +765,8 @@ impl Graph {
                 m => m.clone(),
             };
             let ends_shown = match &m {
-                Motion::Spark { from, to } | Motion::Return { from, to } | Motion::Prompt { from, to } => scene.node(from).is_some() && scene.node(to).is_some(),
-                Motion::Ring { at } => scene.node(at).is_some(),
+                Motion::Spark { from, to, .. } | Motion::Return { from, to } | Motion::Prompt { from, to } => scene.node(from).is_some() && scene.node(to).is_some(),
+                Motion::Ring { at, .. } => scene.node(at).is_some(),
             };
             let along = ((now - born) / m.life()).clamp(0.0, 1.0) as f32;
             if ends_shown && along < 1.0 {
@@ -591,7 +802,7 @@ mod tests {
     }
 
     fn tool(card: &str, subagent: Option<&str>, path: &str) -> ActivityInput {
-        ActivityInput::Tool { card: card.into(), subagent: subagent.map(String::from), tool: "Edit".into(), target: Target::File(path.into()) }
+        ActivityInput::Tool { failed: false, subagent_kind: None, card: card.into(), subagent: subagent.map(String::from), tool: "Edit".into(), target: Target::File(path.into()) }
     }
 
     fn started(card: &str, id: &str) -> ActivityInput {
@@ -609,18 +820,28 @@ mod tests {
         assert_eq!(AgentKind::of_command("/home/me/.local/bin/gemini"), Some(AgentKind::Gemini));
         assert_eq!(AgentKind::of_command("qwen"), Some(AgentKind::Other));
         assert_eq!(AgentKind::of_command("vim notes.md"), None);
+        // Launched through a runtime or a package runner.
+        assert_eq!(AgentKind::of_command("npx @anthropic-ai/claude-code"), Some(AgentKind::ClaudeCode));
+        assert_eq!(AgentKind::of_command("node /usr/lib/node_modules/@anthropic-ai/claude-code/cli.js"), Some(AgentKind::ClaudeCode));
+        assert_eq!(AgentKind::of_command("npx @google/gemini-cli"), Some(AgentKind::Gemini));
+        assert_eq!(AgentKind::of_command("bunx codex-cli"), Some(AgentKind::Codex));
+        assert_eq!(AgentKind::of_command("node server.js"), None);
     }
 
     #[test]
     fn actions_read_in_a_few_words() {
-        let a = |tool: &str, target| Action { tool: tool.into(), target };
+        let a = |tool: &str, target| Action::new(tool, target);
         assert_eq!(a("Edit", Target::File("src/invoice/pdf.rs".into())).words(), "Edit pdf.rs");
         assert_eq!(a("Bash", Target::Command("cargo test".into())).words(), "Bash cargo test");
         assert_eq!(a("Grep", Target::Search("checkout".into())).words(), "Grep \"checkout\"");
         assert_eq!(a("TodoWrite", Target::None).words(), "TodoWrite");
         let long = a("Bash", Target::Command("x".repeat(80))).words();
         assert_eq!(long.chars().count(), "Bash ".len() + TARGET_CHARS, "cut: {long}");
-        assert_eq!(a("Bash", Target::Command("a\u{1b}[2Jb".into())).words(), "Bash a[2Jb", "no control character");
+        assert_eq!(a("Bash", Target::Command("a\u{1b}[2Jb".into())).words(), "Bash a<U+001B>[2Jb", "a control character written out");
+        assert_eq!(a("Read", Target::File("src/\u{202E}gnp.rs".into())).words(), "Read <U+202E>gnp.rs", "a bidi override written out");
+        assert_eq!(a("Task", Target::Text("Find the PDF code".into())).words(), "Task \"Find the PDF code\"");
+        assert_eq!(a(&"T".repeat(100), Target::None).words().chars().count(), TOOL_CHARS, "the tool's name cut too");
+        assert_eq!(a("Bash", Target::Command("  \n ".into())).words(), "Bash", "nothing to show: the tool alone");
     }
 
     #[test]
@@ -663,12 +884,95 @@ mod tests {
     }
 
     #[test]
-    fn a_tool_call_of_an_unknown_subagent_is_drawn_on_its_parent() {
+    fn a_tool_call_of_a_subagent_never_seen_starts_it_under_its_agent() {
         let mut g = Graph::default();
-        g.apply(tool("c1", Some("unknown"), "a.rs"), 0.0);
-        assert_eq!(g.action("c1").map(Action::words).as_deref(), Some("Edit a.rs"));
+        // Seven subagents that started before the hooks told: each appears at its next tool call.
+        for n in 0..7 {
+            let id = format!("s{n}");
+            g.apply(
+                ActivityInput::Tool { card: "c1".into(), subagent: Some(id), subagent_kind: Some("Explore".into()), tool: "Read".into(), target: Target::File(format!("f{n}.rs")), failed: false },
+                0.0,
+            );
+        }
+        assert_eq!(g.running_subagents(), 7);
+        assert_eq!(g.action("c1"), None, "not on the parent");
+        assert_eq!(g.tool_calls("c1"), 7, "counted for its agent");
         let s = g.scene(&[hub("api")], &[agent("c1", "api")], 0.1);
-        assert!(s.motions.iter().any(|(m, _)| matches!(m, Motion::Spark { from: NodeKey::Agent(_), .. })));
+        let key = NodeKey::Subagent("c1".into(), "s3".into());
+        assert!(linked(&s, &NodeKey::Agent("c1".into()), &key), "hung on its agent");
+        assert!(matches!(&s.node(&key).unwrap().look, NodeLook::Subagent { name, ordinal: 4, running: true, .. } if name == "Explore"));
+        assert!(s.motions.iter().any(|(m, _)| matches!(m, Motion::Spark { from, .. } if *from == key)));
+        // Without its type: a subagent all the same, named later by nothing.
+        g.apply(tool("c1", Some("anon"), "a.rs"), 0.2);
+        assert!(matches!(&g.scene(&[hub("api")], &[agent("c1", "api")], 0.3).node(&NodeKey::Subagent("c1".into(), "anon".into())).unwrap().look, NodeLook::Subagent { name, .. } if name.is_empty()));
+        // A call that lands after its stop draws from it, and does not start it again.
+        g.apply(ActivityInput::SubagentStopped { card: "c1".into(), id: "s0".into() }, 1.0);
+        g.apply(tool("c1", Some("s0"), "late.rs"), 1.1);
+        assert_eq!(g.running_subagents(), 7);
+    }
+
+    #[test]
+    fn what_happened_before_the_view_opened_builds_the_graph_without_moving() {
+        let mut g = Graph::default();
+        g.record(started("c1", "a"), 10.0, false);
+        g.record(tool("c1", Some("a"), "a.rs"), 11.0, false);
+        g.record(ActivityInput::Tool { card: "c1".into(), subagent: None, subagent_kind: None, tool: "Bash".into(), target: Target::Command("make".into()), failed: true }, 12.0, false);
+        g.record(ActivityInput::Prompt { card: "c1".into() }, 9.0, false);
+        let s = g.scene(&[hub("api")], &[agent("c1", "api")], 12.1);
+        assert!(s.motions.is_empty(), "nothing replayed");
+        assert_eq!(g.files(), 1);
+        let action = g.action("c1").expect("an older prompt does not clear a newer action");
+        assert!(action.failed && action.words() == "Bash make");
+        assert_eq!(g.last_seen("c1"), Some(12.0));
+        // Live, a failed call rings red.
+        g.apply(ActivityInput::Tool { card: "c1".into(), subagent: None, subagent_kind: None, tool: "Bash".into(), target: Target::Command("make".into()), failed: true }, 13.0);
+        let s = g.scene(&[hub("api")], &[agent("c1", "api")], 13.1);
+        assert!(s.motions.iter().any(|(m, _)| *m == Motion::Ring { at: NodeKey::Agent("c1".into()), failed: true }));
+        assert!(g.moving(13.1) && !g.moving(13.0 + FILE_LIFE));
+    }
+
+    #[test]
+    fn a_task_description_names_the_one_subagent_it_can_be() {
+        let mut g = Graph::default();
+        let task = |g: &mut Graph, t: f64| {
+            g.apply(ActivityInput::Tool { card: "c1".into(), subagent: None, subagent_kind: None, tool: "Task".into(), target: Target::Text("Find \u{202E}the PDF".into()), failed: false }, t)
+        };
+        g.apply(started("c1", "a"), 0.0);
+        task(&mut g, 1.0);
+        assert_eq!(g.live_subagents("c1").next().and_then(|s| s.task.as_deref()), Some("Find <U+202E>the PDF"));
+        // Two unnamed: which one is unknown, neither is named.
+        g.apply(started("c1", "b"), 2.0);
+        g.apply(started("c1", "c"), 2.0);
+        task(&mut g, 3.0);
+        assert!(g.live_subagents("c1").filter(|s| s.id != "a").all(|s| s.task.is_none()));
+    }
+
+    #[test]
+    fn subagents_of_one_type_are_told_apart_by_their_rank() {
+        let mut g = Graph::default();
+        for id in ["x", "y"] {
+            g.apply(started("c1", id), 0.0);
+        }
+        g.apply(ActivityInput::SubagentStarted { card: "c1".into(), id: "z".into(), kind: "Plan".into() }, 0.0);
+        let s = g.scene(&[hub("api")], &[agent("c1", "api")], 0.1);
+        let ordinal = |id: &str| match &s.node(&NodeKey::Subagent("c1".into(), id.into())).unwrap().look {
+            NodeLook::Subagent { ordinal, .. } => *ordinal,
+            _ => 0,
+        };
+        assert_eq!((ordinal("x"), ordinal("y"), ordinal("z")), (1, 2, 1));
+    }
+
+    #[test]
+    fn a_silent_subagent_is_forgotten_and_the_last_event_falls_back() {
+        let mut g = Graph::default();
+        g.apply(started("c1", "a"), 0.0);
+        g.apply(tool("c1", None, "a.rs"), 1.0);
+        g.apply(tool("gone", None, "b.rs"), 2.0);
+        g.prune(SUBAGENT_SILENT - 1.0, |c| c != "gone");
+        assert_eq!(g.running_subagents(), 1);
+        assert_eq!(g.last_event().map(|l| l.card.as_str()), Some("c1"), "the one before the gone card's");
+        g.prune(SUBAGENT_SILENT + 1.0, |_| true);
+        assert_eq!(g.running_subagents(), 0, "silent too long");
     }
 
     #[test]
@@ -700,13 +1004,15 @@ mod tests {
     #[test]
     fn tool_calls_without_a_file_ring_around_their_agent_and_count_per_minute() {
         let mut g = Graph::default();
-        let bash = |t: f64, g: &mut Graph| g.apply(ActivityInput::Tool { card: "c1".into(), subagent: None, tool: "Bash".into(), target: Target::Command("cargo test".into()) }, t);
+        let bash = |t: f64, g: &mut Graph| {
+            g.apply(ActivityInput::Tool { failed: false, subagent_kind: None, card: "c1".into(), subagent: None, tool: "Bash".into(), target: Target::Command("cargo test".into()) }, t)
+        };
         bash(0.0, &mut g);
         bash(30.0, &mut g);
         bash(61.0, &mut g);
         assert_eq!(g.tool_calls_per_minute(61.0), 2);
         let s = g.scene(&[hub("api")], &[agent("c1", "api")], 61.2);
-        assert!(s.motions.iter().any(|(m, along)| *m == Motion::Ring { at: NodeKey::Agent("c1".into()) } && *along > 0.0));
+        assert!(s.motions.iter().any(|(m, along)| *m == Motion::Ring { at: NodeKey::Agent("c1".into()), failed: false } && *along > 0.0));
         assert_eq!(g.last_event().map(|l| l.action.words()).as_deref(), Some("Bash cargo test"));
         g.prune(200.0, |_| true);
         assert_eq!(g.tool_calls_per_minute(200.0), 0);
@@ -748,8 +1054,8 @@ mod tests {
         let mut g = Graph::default();
         let (hubs, agents) = ([hub("api")], [agent("c1", "api")]);
         // An empty path is no file: a ring around the agent, no file node.
-        g.apply(ActivityInput::Tool { card: "c1".into(), subagent: None, tool: String::new(), target: Target::File(String::new()) }, 0.0);
-        g.apply(ActivityInput::Tool { card: "c1".into(), subagent: None, tool: "Edit".into(), target: Target::File("dir/".into()) }, 0.1);
+        g.apply(ActivityInput::Tool { failed: false, subagent_kind: None, card: "c1".into(), subagent: None, tool: String::new(), target: Target::File(String::new()) }, 0.0);
+        g.apply(ActivityInput::Tool { failed: false, subagent_kind: None, card: "c1".into(), subagent: None, tool: "Edit".into(), target: Target::File("dir/".into()) }, 0.1);
         assert_eq!(g.tool_calls("c1"), 2);
         let s = g.scene(&hubs, &agents, 0.2);
         assert_eq!(s.nodes.iter().filter(|n| matches!(n.key, NodeKey::File(..))).count(), 1, "only the non-empty path");
@@ -780,18 +1086,16 @@ mod tests {
     /// Text from the agents' journal is untrusted: every word of it drawn next to a node, in the
     /// status bar and in accessibility names goes through `Action::words`.
     #[test]
-    #[ignore = "bug: the tool's name is neither cut nor cleaned, and bidi controls (not `is_control`) pass"]
     fn untrusted_tool_names_and_targets_are_cut_and_shown_safely() {
-        let a = Action { tool: "T".repeat(10_000), target: Target::Command("rm \u{202E}fdp.exe".into()) };
+        let a = Action::new(&"T".repeat(10_000), Target::Command("rm \u{202E}fdp.exe".into()));
         let words = a.words();
         assert!(words.chars().count() <= 2 * TARGET_CHARS, "cut: {} chars", words.chars().count());
         assert!(!words.contains('\u{202E}'), "an override would flip what is drawn after it: {words:?}");
-        let a = Action { tool: "Ed\u{1b}[2Jit\u{200B}".into(), target: Target::None };
+        let a = Action::new("Ed\u{1b}[2Jit\u{200B}", Target::None);
         assert!(!a.words().chars().any(|c| c.is_control() || c == '\u{200B}'), "{:?}", a.words());
     }
 
     #[test]
-    #[ignore = "bug: subagents that never stop are kept (and drawn) without limit while their card lives"]
     fn subagents_that_never_stop_are_kept_within_bounds() {
         let mut g = Graph::default();
         for n in 0..5_000 {
@@ -803,12 +1107,11 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug: motions and tool times are only forgotten by `prune`, run by the open view: closed, they grow"]
     fn what_moves_is_forgotten_even_while_the_view_is_closed() {
         let mut g = Graph::default();
         // An hour of a busy agent, the view closed (nothing calls `prune`).
         for n in 0..36_000 {
-            g.apply(ActivityInput::Tool { card: "c1".into(), subagent: None, tool: "Bash".into(), target: Target::Command("ls".into()) }, n as f64 * 0.1);
+            g.apply(ActivityInput::Tool { failed: false, subagent_kind: None, card: "c1".into(), subagent: None, tool: "Bash".into(), target: Target::Command("ls".into()) }, n as f64 * 0.1);
         }
         assert!(g.motions.len() < 1_000 && g.tool_times.len() < 1_000, "{} motions, {} times", g.motions.len(), g.tool_times.len());
     }

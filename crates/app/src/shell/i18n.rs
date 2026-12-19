@@ -1576,6 +1576,16 @@ pub struct Texts {
     pub activity_subagents_count: fn(usize) -> String,
     pub activity_waiting_count: fn(usize) -> String,
     pub activity_last_event: &'static str,
+    /// Next to a tool call that failed (it also shows in red).
+    pub activity_failed: &'static str,
+    /// The agent is too old to send the activity (`Hello::activity`).
+    pub activity_no_source: &'static str,
+    /// The header's toggle (#110), its hint, and what the view says of the projects it hides.
+    pub activity_only_active: &'static str,
+    pub activity_only_active_hint: &'static str,
+    pub activity_hidden: fn(usize) -> String,
+    pub activity_nothing_active: &'static str,
+    pub activity_show_all: &'static str,
     pub settings_animate_activity: &'static str,
     pub settings_animate_activity_help: &'static str,
 }
@@ -2686,6 +2696,13 @@ pub const EN: Texts = Texts {
     activity_subagents_count: |n| if n == 1 { "1 subagent".into() } else { format!("{n} subagents") },
     activity_waiting_count: |n| format!("{n} waiting for you"),
     activity_last_event: "Last event",
+    activity_failed: "failed",
+    activity_no_source: "The agent in use is too old to tell what the coding agents do: only their statuses show.",
+    activity_only_active: "Only active projects",
+    activity_only_active_hint: "Hide the projects where no agent works, waits for you, or did anything in the last few minutes",
+    activity_hidden: |n| if n == 1 { "1 project hidden".into() } else { format!("{n} projects hidden") },
+    activity_nothing_active: "No project is active right now.",
+    activity_show_all: "Show all projects",
     settings_animate_activity: "Animate the activity view",
     settings_animate_activity_help: "Off, the graph stays still and is drawn again on each event.",
 };
@@ -3799,6 +3816,13 @@ pub const FR: Texts = Texts {
     activity_subagents_count: |n| if n <= 1 { format!("{n} sous-agent") } else { format!("{n} sous-agents") },
     activity_waiting_count: |n| if n <= 1 { format!("{n} vous attend") } else { format!("{n} vous attendent") },
     activity_last_event: "Dernier événement",
+    activity_failed: "échec",
+    activity_no_source: "L'agent utilisé est trop ancien pour dire ce que font les agents de code : seuls leurs états s'affichent.",
+    activity_only_active: "Projets actifs seulement",
+    activity_only_active_hint: "Masquer les projets où aucun agent ne travaille, ne vous attend ni n'a rien fait depuis quelques minutes",
+    activity_hidden: |n| if n <= 1 { format!("{n} projet masqué") } else { format!("{n} projets masqués") },
+    activity_nothing_active: "Aucun projet n'est actif en ce moment.",
+    activity_show_all: "Afficher tous les projets",
     settings_animate_activity: "Animer la vue Activité",
     settings_animate_activity_help: "Désactivé, le graphe reste immobile et se redessine à chaque événement.",
 };

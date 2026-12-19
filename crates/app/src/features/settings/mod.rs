@@ -114,6 +114,8 @@ pub struct Settings {
     pub language: Language,
     /// The activity view moves (sparks, glows, a layout that settles); off, it is drawn still.
     pub animate_activity: bool,
+    /// The activity view shows only the projects at work (#110): set from its header.
+    pub activity_only_active: bool,
 }
 
 impl Default for Settings {
@@ -126,6 +128,7 @@ impl Default for Settings {
             min_tile: MinTile::Small,
             language: Language::System,
             animate_activity: true,
+            activity_only_active: false,
         }
     }
 }
@@ -154,6 +157,7 @@ impl Settings {
             min_tile: field(value, "min_tile", d.min_tile),
             language: field(value, "language", d.language),
             animate_activity: field(value, "animate_activity", d.animate_activity),
+            activity_only_active: field(value, "activity_only_active", d.activity_only_active),
         }
     }
 
@@ -410,6 +414,9 @@ mod tests {
         assert!(s.animate_activity, "the activity view moves by default");
         let still: Settings = serde_json::from_str(r#"{"animate_activity": false}"#).unwrap();
         assert!(!still.animate_activity && !still.is_default());
+        assert!(!s.activity_only_active, "every project shown by default");
+        let only: Settings = serde_json::from_str(r#"{"activity_only_active": true}"#).unwrap();
+        assert!(only.activity_only_active && only.animate_activity);
         assert!(s.is_default());
     }
 
@@ -477,6 +484,7 @@ mod tests {
             min_tile: MinTile::Small,
             language: Language::Fr,
             animate_activity: false,
+            activity_only_active: true,
         };
         assert_eq!(serde_json::from_str::<Settings>(&serde_json::to_string(&s).unwrap()).unwrap(), s);
     }

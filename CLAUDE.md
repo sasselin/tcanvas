@@ -98,7 +98,8 @@ Cargo workspace (`Cargo.toml`, edition 2024, resolver 3):
   menu, create dialog, cleanup window, recipe trust), `tasks` (list, editor, task start), `queue`
   ("Your turn", drawn in the rail; `reply.rs`: answering a coding agent from its row), `activity` (every coding agent of
   every project as a live graph, in the room of the tiles: `graph.rs` its nodes from the `World` and `ActivityInput`,
-  `layout.rs` the force layout, `stats.rs` the figures, `view.rs` the painting), `drawer` (the panel under the tiles, with the tabs Changes and
+  `intake.rs` the agent's `Activity` messages made into inputs (each event once, today's only),
+  `layout.rs` the force layout, `stats.rs` the figures and the active projects, `view.rs` the painting), `drawer` (the panel under the tiles, with the tabs Changes and
   Tasks; `status_bar.rs`: the bar under it), ...). Review and merge live in `changes` (`review.rs`, `merge.rs`), next
   to what they share with the working changes: `diff.rs` (git's text to files and numbered lines, pure),
   `rows.rs` (those lines on screen), `list.rs` (files and commits); command
@@ -349,7 +350,17 @@ pull request with what was done about each (fixed, or why not).
   problems and the gear stay); the terminals keep running behind it, none drawn nor resized. Its
   colors keep their meaning (amber only for a wait from `Card::status`/`wait_seen`/`in_background`,
   never decided by the view), an agent's kind is a shape, and it animates (`request_repaint`) only
-  while open, visible, and "Animate the activity view" is on. Wires link **groups**, not terminals, from
+  while open, visible, "Animate the activity view" is on and something moves (an agent at work or
+  waiting, a spark, a layout settling); otherwise one frame a second. It asks the agent for the activity
+  (`WatchActivity { on: true }`) only while open, again when the agent says hello, and `on: false` when
+  it closes; what answers an opening only builds the graph (no spark replayed). A tool call of a subagent
+  never seen starts that subagent under its agent. Text from the journals is untrusted:
+  `graph::shown` writes invisible characters out and cuts it before it is drawn or named. A click
+  selects only while its column shows (760 points); a terminal that opens by itself (a worktree's, a
+  task's) leaves the view open; Ctrl+Shift+F, Z and the arrows wait; a drawer tab's shortcut closes
+  the view and shows that tab. "Only active projects" (its header, `Settings::activity_only_active`)
+  hides the projects where no agent works, waits for the user or did anything for 5 minutes
+  (`stats::active_projects`). Wires link **groups**, not terminals, from
   inside the open one: in the header, the **+** after its linked projects adds a link, right-click
   on one removes it (two are shown, the others are in the menu of "+N"). A terminal always belongs to a group (`World::recover_cards`).
 - **Tiles, not a canvas**: the open project's terminals share all the room between the header, the
@@ -411,7 +422,9 @@ pull request with what was done about each (fixed, or why not).
   shares the room: what shrinks first, and what never goes, is decided and tested there). Nothing is
   drawn over the tiles except what rearranging shows (a dragged terminal's preview and the name
   that follows the pointer, the zones of "Choose each time"), the grips of the lines between tiles,
-  and toasts; an empty project shows its two centered buttons. The branch button is there for any folder in git, and its blue dot says another worktree has
+  and toasts; an empty project shows its two centered buttons. While the activity view is open, its own
+  header replaces this one (title, "Only active projects", "Back to tiles"), and the toasts go over the
+  bottom of its column. The branch button is there for any folder in git, and its blue dot says another worktree has
   something to review or to clean up.
 - The header's menus are popups whose ids hold the project's: they close when another one opens. Any
   open popup keeps the keyboard from the terminals (`App::typing_elsewhere`), and a global shortcut
@@ -448,7 +461,9 @@ pull request with what was done about each (fixed, or why not).
   its button, gathered with the others behind one button when the bar is narrow, never out of reach.
   A status chip at zero hides unless it is filtered on, and while the pointer is over the chips
   nothing moves them: which ones show, their widths and what is on their right stay as they were.
-  That is also why the filter's clear button is on their left.
+  That is also why the filter's clear button is on their left. While the activity view is open, its
+  figures replace the tabs, the filter and the chips (subagents and tool calls only when the agent sends
+  the activity, and how many projects are hidden); the problems and the gear stay.
 - One drawer, closed by default, one tab at a time (`drawer`). It always leaves 160 points to the
   tiles; a room under 340 points is shared in half. Text typed in it is kept in its slice, whatever
   the drawer does. What it draws goes in `Changes::body_ui` (list on the left, diff on the right, the
