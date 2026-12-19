@@ -704,12 +704,14 @@ impl TerminalCards {
         }
     }
 
-    /// Sends the captured keyboard input to the focused card.
-    fn write_keys(&mut self, focused: Option<&str>) {
+    /// Sends the captured keyboard input to the focused card. True when the user typed something
+    /// there (a key pressed, text, a paste), sent or not.
+    fn write_keys(&mut self, focused: Option<&str>) -> bool {
         let keys = std::mem::take(&mut self.keys);
-        let Some(id) = focused else { return };
+        let Some(id) = focused else { return false };
+        let typed = keys.iter().any(|(ev, _)| !matches!(ev, egui::Event::Key { pressed: false, .. }));
         if !self.runtimes.contains_key(id) && self.launcher != Launcher::Disabled {
-            return;
+            return typed;
         }
         let mode = self.mode_of(id);
         let app_cursor = mode.contains(TermMode::APP_CURSOR);
@@ -730,6 +732,7 @@ impl TerminalCards {
             }
         }
         self.type_into(id, out);
+        typed
     }
 
     fn ensure_runtimes(&mut self, world: &World, cell: Vec2) {
@@ -816,7 +819,12 @@ impl TerminalCards {
         world.cell = cell;
         self.ensure_runtimes(world, cell);
         let focused = world.focused.clone();
-        self.write_keys(focused.as_deref());
+        if self.write_keys(focused.as_deref())
+            && let Some(id) = &focused
+        {
+            // Typed in: the user is there.
+            world.engage(id);
+        }
 
         for c in &mut world.cards {
             c.screen = None;
@@ -897,8 +905,13 @@ impl TerminalCards {
         let alt = ui.input(|inp| inp.modifiers.alt);
         // Right-click = paste, as in Windows Terminal (Alt+right-click: tmux menu).
         let paste_click = body_r.secondary_clicked() && !alt;
-        if !focused && (body_r.clicked() || body_r.drag_started() || paste_click) {
-            events.push(Event::FocusCard(id.clone()));
+        if body_r.clicked() || body_r.drag_started() || paste_click {
+            if focused {
+                // A click in it: the user is there.
+                world.engage(&id);
+            } else {
+                events.push(Event::FocusCard(id.clone()));
+            }
         }
         if paste_click {
             self.paste_clipboard(&id);
@@ -1473,6 +1486,8 @@ impl TerminalCards {
                     world.focused = Some(id.clone());
                     world.keyboard_owner = None;
                     world.note_focus(id);
+                    // The keyboard arrives (or a click on its title bar): the user is there.
+                    world.engage(id);
                 }
             }
             // Shown in its tile here; `spaces` handles the event next and opens its project, before
@@ -1569,14 +1584,12 @@ impl TerminalCards {
                 }
             }
             Event::Agent(AgentEvent::Session(info)) => {
-                let watched = world.watched().map(|id| format!("{SESSION_PREFIX}{id}")).is_some_and(|s| s == info.session);
                 if let Some(card) = world.cards.iter_mut().find(|c| c.session() == info.session) {
                     if info.cwd.is_some() && card.cwd != info.cwd {
                         card.cwd = info.cwd.clone();
                         world.revision += 1;
                     }
-                    // A wait that starts under the user's eyes is seen at once.
-                    card.set_info(info.clone(), watched);
+                    card.set_info(info.clone());
                 } else if let Some(id) = info.session.strip_prefix(SESSION_PREFIX).filter(|_| !self.killed.contains(&info.session)) {
                     // tmux session without a card (lost layout, created by hand…): adopt it.
                     let mut card = Card::with_id(id.to_string(), info.cwd.clone());

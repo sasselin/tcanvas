@@ -302,7 +302,6 @@ impl App {
         self.tasks.poll(&mut self.world, &mut events);
         self.worktrees.poll(&mut self.world);
         self.notifications.poll(&ctx, &mut events);
-        self.world.note_watched();
         self.notifications.acknowledge_watched(&mut self.world);
         self.queue.poll(&mut self.world);
         self.updates.poll(&mut events);

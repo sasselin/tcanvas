@@ -3,8 +3,8 @@
 //!
 //! Rows, kind by kind:
 //! 1. `Waiting`: a terminal (or its coding agent) asking for permission or input, for as long as
-//!    it asks; a coding agent whose turn is over leaves once its terminal got the keyboard
-//!    (`Card::wait_seen`), until its next turn ends.
+//!    it asks; a coding agent whose turn is over leaves once the user went to its terminal or
+//!    typed in it during that wait (`World::engage`, `Card::wait_seen`), until its next turn ends.
 //! 2. `Review`: a task in review.
 //! 3. `Alert`: a terminal failed (not a Ctrl+C) or ended, while its alert is not looked
 //!    at (`Card::attention`): the same statuses `event::alert` reports, and gone once the user
@@ -362,7 +362,7 @@ mod tests {
         assert_eq!(working(&w).map(|c| c.id.as_str()).collect::<Vec<_>>(), ["behind"], "at work, not waiting");
         // Its next turn ends: back.
         let info = w.cards[0].info.clone().unwrap();
-        w.cards[0].set_info(SessionInfo { agent_turn_mark: Some("t2".into()), ..info }, false);
+        w.cards[0].set_info(SessionInfo { agent_turn_mark: Some("t2".into()), ..info });
         assert_eq!(keys(&build(&w, &mut Since::default(), 0)), ["ready", "asks"]);
     }
 

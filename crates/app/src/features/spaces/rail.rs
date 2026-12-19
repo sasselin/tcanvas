@@ -467,6 +467,16 @@ fn project_row(ui: &mut Ui, p: &Project, n: usize, open: bool, marks: Marks) -> 
     if resp.dragged() { resp } else { resp.on_hover_text(row_hint(&p.name, marks, n, true)) }
 }
 
+/// The title of a terminal's row keeps at least this much room: its calm word gives way first.
+const TITLE_MIN_W: f32 = 72.0;
+
+/// The word a terminal's row shows beside its title: only a coding agent's calm states, a turn over
+/// already looked at ("agent ready") and background work ("in background"). The other statuses say
+/// enough by their mark (and the queue lists what waits).
+fn calm_word(card: &Card) -> Option<&'static str> {
+    (card.wait_seen() || card.in_background()).then(|| card.status_word()).flatten()
+}
+
 /// A terminal of the open project: its status and its `title`; a click goes to it. Returns its
 /// rect.
 fn card_row(ui: &mut Ui, c: &Card, title: &str, events: &mut Vec<Event>) -> Rect {
@@ -487,6 +497,17 @@ fn card_row(ui: &mut Ui, c: &Card, title: &str, events: &mut Vec<Event>) -> Rect
         // Half a point down: the edges of the mark fall between pixels.
         widgets::status_mark(ui.painter(), pos2(rect.min.x + 28.0 + CARD_MARK / 2.0, y + 0.5), CARD_MARK, c.status());
         let x = rect.min.x + 28.0 + CARD_MARK + 9.0;
+        // A coding agent's calm state has its word, where the title keeps room enough: its mark
+        // alone would say no more than an idle shell's (or a command's).
+        if let Some(word) = calm_word(c) {
+            let font = FontId::proportional(12.0);
+            let width = widgets::text_width(ui, word, &font).ceil();
+            if right - width - ROW_PAD - x >= TITLE_MIN_W {
+                right -= width;
+                text_at(ui, right, y, line(ui, word, font, theme::TEXT_DIM, width + 1.0));
+                right -= ROW_PAD;
+            }
+        }
         text_at(ui, x, y, line(ui, title, FontId::proportional(14.0), theme::TEXT_DIM, right - x));
     }
     let hint = std::iter::once(title).chain(words).collect::<Vec<_>>().join(" · ");
@@ -788,5 +809,42 @@ mod tests {
         let marks = marks.reduce(|a, b| a.union(b)).expect("marks");
         assert!(row.contains_rect(name) && row.contains_rect(digit), "{row:?} {name:?} {digit:?}");
         assert!(name.max.x < marks.min.x && marks.max.x < digit.min.x, "{name:?} {marks:?} {digit:?}");
+    }
+
+    /// The texts painted by a terminal's row, as (text, rect), in a rail of `width`.
+    fn row_texts(c: &Card, width: f32) -> Vec<(String, Rect)> {
+        let ctx = egui::Context::default();
+        fonts::install(&ctx);
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            ui.set_max_width(width);
+            card_row(ui, c, "writer", &mut vec![]);
+        });
+        out.textures_delta.clear();
+        out.shapes.iter().filter_map(|s| if let Shape::Text(t) = &s.shape { Some((t.galley.text().to_string(), s.shape.visual_bounding_rect())) } else { None }).collect()
+    }
+
+    /// A coding agent's calm states have their word in the rail, not only in its accessible name:
+    /// findable at a glance, apart from an idle shell. It gives way to the title when narrow.
+    #[test]
+    fn an_agents_calm_state_is_named_on_its_rail_row() {
+        i18n::set(Lang::En);
+        let mut w = world(&["api"]);
+        card(&mut w, "api", Some("claude"), TermStatus::WaitingInput);
+        let info = w.cards[0].info.as_mut().unwrap();
+        (info.waiting_for, info.agent_turn_mark, info.agent_session_id) = (Some(protocol::WaitingFor::Message), Some("t1".into()), Some("s".into()));
+        let c = &mut w.cards[0];
+        let texts = |c: &Card, width| row_texts(c, width).into_iter().map(|(t, _)| t).collect::<Vec<_>>();
+        assert_eq!(texts(c, WIDTH - 2.0 * SIDE), ["writer"], "a wait: the queue lists it, its mark is amber");
+        c.see();
+        let shown = row_texts(c, WIDTH - 2.0 * SIDE);
+        assert_eq!(shown.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>(), ["agent ready", "writer"]);
+        assert!(shown[1].1.max.x < shown[0].1.min.x, "the word on the right of the title: {shown:?}");
+        assert_eq!(texts(c, 120.0), ["writer"], "too narrow: the title keeps its room");
+        let info = c.info.as_mut().unwrap();
+        (info.status, info.waiting_for, info.background) = (TermStatus::Running, None, true);
+        assert_eq!(texts(c, WIDTH - 2.0 * SIDE), ["in background", "writer"]);
+        let info = c.info.as_mut().unwrap();
+        (info.background, info.command) = (false, Some("cargo build".into()));
+        assert_eq!(texts(c, WIDTH - 2.0 * SIDE), ["writer"], "a plain command at work: its mark says it");
     }
 }
