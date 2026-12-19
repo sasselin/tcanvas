@@ -67,6 +67,8 @@ also keeps the **worktrees** your agents work in, a **task list** they can read 
 - **Tasks**: a task list per project, kept outside the repository, that coding agents can read
   and add to; **Start** runs a task in its own worktree with a coding agent, and its status follows
   the agent.
+- **Activity view** (`Ctrl+Shift+A`): every coding agent of every project, live, as a graph: what
+  each one does, its subagents, the files they touch, a command that failed, who waits for you.
 - **"Your turn"**: at the top of the rail, one list, across every project, of the questions,
   reviews, alerts and ready tasks waiting for you. Answer a coding agent that ended its turn right
   from its row.
@@ -170,7 +172,7 @@ tcanvas-agent uninstall-hooks    # removes the coding agent hooks
   (`~/.local/state/tcanvas/activity/`): each prompt you submit (not its text, only the folder),
   each tool call that ended (its name, whether it failed when the agent says so, and a short
   target: a file path, a command's first line, a search pattern, a URL's host, a delegated
-  task's description) and, for Claude Code and Codex, each subagent that starts or stops
+  task's description and the id of the subagent it went to) and, for Claude Code and Codex, each subagent that starts or stops
   (`SubagentStart`, `SubagentStop`). Never a tool's output nor a file's contents, and what looks
   like a secret in a target (a password in a URL, `Authorization:` and `Bearer` values,
   `API_KEY=...`, `--password ...`, long tokens) is masked as `***`. Each journal is capped in
@@ -244,14 +246,16 @@ coding agent hooks), `tcanvas-agent hooks [bash|zsh]` (print the hooks without i
 | **Unified** · **Side by side** in the Changes panel | Show removed and added lines in one column · the old text on the left, the new one on the right (kept after a restart). Both sides scroll together |
 | **Wrap** in the Changes panel | Continue long diff lines on the next row instead of scrolling sideways |
 | Magnifier at the bottom | The text filter (`Ctrl+Shift+F`) |
-| Gear at the right end of the status bar | **Settings**: in General, the language of the interface (the system's, English or French, applied at once); in Layout, where a new terminal goes (split, grid, choose each time), the share the split one keeps, larger text in full screen (off by default), closing the bottom panel in full screen (on by default), the smallest tile (also **Layout settings…** in the Layout menu, which opens on Layout) |
+| Gear at the right end of the status bar | **Settings**: in General, the language of the interface (the system's, English or French, applied at once) and **Animate the activity view** (on by default; off, the graph stays still and is drawn again on each event); in Layout, where a new terminal goes (split, grid, choose each time), the share the split one keeps, larger text in full screen (off by default), closing the bottom panel in full screen (on by default), the smallest tile (also **Layout settings…** in the Layout menu, which opens on Layout) |
 | *n* **waiting**, *n* **idle**... at the bottom · Ctrl+click | Dim the terminals in other statuses · add it to the filter |
 | A project in the rail | **Open that project alone**, its tiles as they were; the other projects are hidden. Amber disc: something waits for you there, green disc: something runs, bell: a long command finished and you have not looked at it yet, pencil: files are being written there |
 | Drag a project in the rail · right-click | Move it (and its `Ctrl+Shift+1`…`9`) · the project's menu, and **sort** them all by name |
 | A terminal under the open project in the rail | Go to it |
 | **All** · **Agents** · **Modified** in the rail | List every project · those where a coding agent works or waits · those whose linked folder has changes |
-| Rail button (top of the rail) | Collapse or expand the rail (kept after a restart). Collapsed: the count of "Your turn" (click: go to the next row) and one square per project where something waits, plus the open one; **+N** expands it. A window under 1000 points wide shows it collapsed, and it can still be expanded there |
+| Rail button (top of the rail) | Collapse or expand the rail (kept after a restart). Collapsed: the count of "Your turn" (click: go to the next row) and one square per project where something waits, plus the open one; **+N** expands it; the **Activity** icon at its top, under the one of **Go to**, opens the activity view. A window under 1000 points wide shows it collapsed, and it can still be expanded there |
 | **Go to** at the top of the rail | The "Go to" palette (`Ctrl+Shift+P`) |
+| **Activity** at the bottom of the rail (expanded) | The **activity view** (`Ctrl+Shift+A`), in the room of the tiles: every coding agent of every project, live. Each project is a hub, its agents hang on it (circle Claude Code, hexagon Codex, diamond Gemini CLI, square the others; green at work, amber waiting for you, a `?` when it asks something, hollow when idle), their subagents on them, and the files they touch glow, then fade. A failed command rings red and says "failed". **Only active projects** at the top hides the projects where no agent works, waits for you or did anything in the last five minutes (kept after a restart). The terminals keep running behind it; **Back to tiles** at the top, or `Esc`, closes it |
+| Activity view: hover a node · click an agent · **double-click** it | Dim everything but what it is linked to · its details on the right (its prompt, what it does, its subagents; in a window too narrow for them, a click does nothing), with **Go to its terminal** and **Open project** · go to its terminal. `Esc` closes the details, then the view |
 | Version at the bottom of the rail | What's new, and every earlier version |
 | A row of **Your turn**, at the top of the rail | Go to that terminal, or show that task |
 | **review** on a task of "Your turn" · right-click the row | Review its branch · menu: its terminal, a reply to its agent, its review |
@@ -274,6 +278,7 @@ Global shortcuts (they work even when a terminal has the keyboard):
 | `Ctrl+Shift+J` | Go to the next item of the "Your turn" list, even hidden (from a reply: the row after it, the text is kept) |
 | `Ctrl+Shift+K` | Every shortcut and mouse gesture (also the keyboard button at the bottom of the rail, or the "Go to" palette) |
 | `Ctrl+Shift+Z` | Full screen for the focused terminal, or back to the layout |
+| `Ctrl+Shift+A` | Open or close the activity view: every coding agent of every project, live |
 | `Ctrl+Shift+arrows` · `Ctrl+Shift+Alt+arrows` | Go to the terminal in the tile on that side · swap the focused terminal with it |
 
 Ctrl+C, Ctrl+K, Ctrl+P, Ctrl+plus/minus, Esc, Tab… go to the terminal. Ctrl+V and `Ctrl+Shift+V` paste (an image pastes the path of a saved PNG).
@@ -336,6 +341,23 @@ terminal waits for an answer (`[y/N]`,
 `password:`…), fails (exit code ≠ 0, except Ctrl+C), finishes a command that took more than 30 s,
 or stops. Nothing if you are already looking at that terminal. In-app notices also confirm a
 copy, or that a terminal moved to another project (click: go there), without any alert.
+
+![The activity view: each project a hub, its Claude Code agents on it with their subagents and the files they touch; one agent waits for an answer, another's command failed, and its details show on the right](docs/screenshots/activity.png)
+
+**Activity view** (`Ctrl+Shift+A`, or **Activity** in the rail): the room of the tiles shows every
+coding agent of every project at once, from what their hooks report. Each project is a hub; its
+agents hang on it, their subagents on them (named after the task they were given when the agent
+says), and every file they touch glows, then fades after two minutes. Each tool call travels as a
+spark to its file, or rings around its agent (red when it failed, with the word "failed"). Next to
+an agent: what it does while it works, or that it waits for you (amber). Click an agent for its
+prompt, what it does and its subagents, with the way to its terminal. The status bar counts the
+agents at work, the subagents, the waits and the tool calls per minute, and shows the latest event
+of a project shown, within the last five minutes. **Only active projects** keeps the projects where
+an agent works, waits or did something in the last five minutes. What happened before the view
+opened (the last events of each journal, up to twelve hours old) builds the graph without moving;
+only what happens next moves. Nothing is drawn faster than needed: at full rate only while
+something travels, about 30 frames a second while glows only breathe, once a second in a window
+without the focus. **Animate the activity view** in Settings turns the motion off.
 
 The icon (`assets/icon.svg`, with an `icon-small.svg` variant for 16–32 px) is embedded in the
 Windows exe (`crates/app/build.rs`, `embed-resource` + mingw-w64's `windres`) and in the window.

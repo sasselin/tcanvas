@@ -409,6 +409,8 @@ pub struct World {
     pub rail_collapsed: bool,
     /// The list of the "Your turn" queue is hidden in the rail (saved).
     pub queue_hidden: bool,
+    /// The activity view takes the room of the tiles (only the `activity` slice sets it).
+    pub activity_open: bool,
     /// The drawer's open tab (saved), at most one of the two: only the `drawer` slice sets them
     /// (`drawer::open_tab` reads them).
     pub changes_open: bool,

@@ -96,7 +96,10 @@ Cargo workspace (`Cargo.toml`, edition 2024, resolver 3):
   persistence, agent_link, updates, shortcuts, `settings` (the Settings window, `World::settings`),
   `spaces` (one open project; `rail.rs`: the rail that lists them all), `worktrees` (branch
   menu, create dialog, cleanup window, recipe trust), `tasks` (list, editor, task start), `queue`
-  ("Your turn", drawn in the rail; `reply.rs`: answering a coding agent from its row), `drawer` (the panel under the tiles, with the tabs Changes and
+  ("Your turn", drawn in the rail; `reply.rs`: answering a coding agent from its row), `activity` (every coding agent of
+  every project as a live graph, in the room of the tiles: `graph.rs` its nodes from the `World` and `ActivityInput`,
+  `intake.rs` the agent's `Activity` messages made into inputs (each event once, today's only),
+  `layout.rs` the force layout, `stats.rs` the figures and the active projects, `view.rs` the painting), `drawer` (the panel under the tiles, with the tabs Changes and
   Tasks; `status_bar.rs`: the bar under it), ...). Review and merge live in `changes` (`review.rs`, `merge.rs`), next
   to what they share with the working changes: `diff.rs` (git's text to files and numbered lines, pure),
   `rows.rs` (those lines on screen), `list.rs` (files and commits); command
@@ -131,6 +134,8 @@ Cargo workspace (`Cargo.toml`, edition 2024, resolver 3):
     notifications), `review_unsupported` and
     `reviewed_worktrees` (by changes, read by the branch menu), `settings` (by settings, read by
     `World`'s tile placement), `room` and `cell` (measured each frame by the shell and terminal_card).
+  - `ToggleActivity` (rail, Ctrl+Shift+A, the view's header -> activity, the only slice that sets
+    `World::activity_open`); going to a terminal, a project or a panel of the tiles closes the view.
   - `GoToCard` (queue, jump, rail, notifications, tasks, worktrees, a new terminal: opens its project,
     shows its tab, gives it the keyboard), `ShowCard` (the same without the keyboard: a reply, a
     filter).
@@ -189,7 +194,7 @@ Every slice ships with automated tests; a feature is not finished without them.
 - **Headless UI tests** (`crates/app/tests/ui.rs`): `egui_kittest` harness around the real
   `App`, with launcher and agent disabled through `Config` and a temp config dir.
 - **End to end** (`crates/app/tests/e2e_*.rs`: `tmux`, `command`, `send_text`, `recipe`,
-  `task_start`, `reply`): real PTY + real tmux (throwaway socket) + real `tcanvas-agent`. On Linux they
+  `task_start`, `reply`, `activity`): real PTY + real tmux (throwaway socket) + real `tcanvas-agent`. On Linux they
   build the agent themselves; on Windows they need `TCANVAS_E2E_AGENT` (set by
   `scripts/test-windows.sh`) and are skipped without it.
 - `crates/app/tests/english_only.rs`: the language rule above.
@@ -207,6 +212,8 @@ Every slice ships with automated tests; a feature is not finished without them.
   - `TCANVAS_MERGE_CEILING_SECS`, `TCANVAS_WRITE_LIMIT_SECS`: time limits of the merge's and the
     cleanup's git commands.
   - `TCANVAS_SCREENSHOTS_DIR`, `TCANVAS_DEMO_FRAMES` (screenshot scenes): output folders.
+  - `TCANVAS_TIMING` (app UI tests): also checks the frame time of the busy activity view, which
+    is only printed otherwise (a loaded machine makes any limit flaky).
 
 ## Verification (before saying "done")
 
@@ -282,6 +289,9 @@ pull request with what was done about each (fixed, or why not).
   Agent answers a scene needs (worktree lists, plans, reviews) are dispatched by hand after
   reading the command the app sent (`agent_sent()`). Some images are kept current without being
   in the README (`new-worktree.png`, `cleanup.png`).
+- The `activity` scene (`activity.png`) shows the activity view with several projects' agents, their
+  subagents, files glowing, a failed command, a wait and one agent's details; what moves is fed by
+  hand (`Activity::feed`) just before the picture, since the view's clock is the wall clock.
 - The `mockup` scene renders the content of the interface's mockups (issue #79) at their size, one
   pixel per point, into `mockup-*.png` (ignored by git): compare them with the mockups side by side.
 - The WSL GPU driver crashes in headless rendering: the script uses Mesa's lavapipe
@@ -338,7 +348,30 @@ pull request with what was done about each (fixed, or why not).
   not send ^C) and **Ctrl+Shift+V** / **right-click** to paste (`terminal_card/input.rs`
   `clip_action`, `terminal_card/clipboard.rs` via `arboard`).
 - **Alt+right-click** goes to tmux (its menu); Alt+click and Shift+click go to the terminal.
-- One project is always open; no view shows several. Wires link **groups**, not terminals, from
+- One project is always open; no view shows several. **Deliberate exception**: the activity view
+  (`activity`) is an overview of every project, not a workspace: it shows no terminal and types nowhere
+  (opening it borrows the keyboard, closing it gives it back; going to a terminal, a project or a panel
+  closes it). It takes the room of the tiles and the drawer, its figures replace the status bar's (the
+  problems and the gear stay); the terminals keep running behind it, none drawn nor resized. Its
+  colors keep their meaning (amber only for a wait from `Card::status`/`wait_seen`/`in_background`,
+  never decided by the view), an agent's kind is a shape. It draws at full rate (`request_repaint`)
+  only while open, visible, focused, "Animate the activity view" is on and something travels (a spark,
+  a layout settling); about 30 frames a second while glows only breathe (an agent at work or waiting)
+  or fade; otherwise one frame a second (`repaint_delay`). It asks the agent for the activity
+  (`WatchActivity { on: true }`) only while open, again when the agent says hello, and `on: false` when
+  it closes. Each event is old or live by its own time, whatever message it comes in: one stamped
+  before the last ask (`watched_ms`, minus `LIVE_SLACK_MS`) only builds the graph at its own time
+  (negative before the view's clock started: never "now"), one after moves. A card told an agent by
+  its hooks stays one only while the foreground command it was told under runs. A tool call of a
+  subagent never seen starts that subagent under its agent; a task names its subagent by the id the
+  agent reports (`delegated_to`), else only the one stopped and unnamed subagent it can be, never one
+  that runs. The status bar's last event is one of an agent shown, within `ACTIVE_GRACE`. Text from the journals is untrusted:
+  `graph::shown` writes invisible characters out and cuts it before it is drawn or named. A click
+  selects only while its column shows (760 points); a terminal that opens by itself (a worktree's, a
+  task's) leaves the view open; Ctrl+Shift+F, Z and the arrows wait; a drawer tab's shortcut closes
+  the view and shows that tab. "Only active projects" (its header, `Settings::activity_only_active`)
+  hides the projects where no agent works, waits for the user or did anything for 5 minutes
+  (`stats::active_projects`). Wires link **groups**, not terminals, from
   inside the open one: in the header, the **+** after its linked projects adds a link, right-click
   on one removes it (two are shown, the others are in the menu of "+N"). A terminal always belongs to a group (`World::recover_cards`).
 - **Tiles, not a canvas**: the open project's terminals share all the room between the header, the
@@ -400,7 +433,9 @@ pull request with what was done about each (fixed, or why not).
   shares the room: what shrinks first, and what never goes, is decided and tested there). Nothing is
   drawn over the tiles except what rearranging shows (a dragged terminal's preview and the name
   that follows the pointer, the zones of "Choose each time"), the grips of the lines between tiles,
-  and toasts; an empty project shows its two centered buttons. The branch button is there for any folder in git, and its blue dot says another worktree has
+  and toasts; an empty project shows its two centered buttons. While the activity view is open, its own
+  header replaces this one (title, "Only active projects", "Back to tiles"), and the toasts go over the
+  bottom of its column. The branch button is there for any folder in git, and its blue dot says another worktree has
   something to review or to clean up.
 - The header's menus are popups whose ids hold the project's: they close when another one opens. Any
   open popup keeps the keyboard from the terminals (`App::typing_elsewhere`), and a global shortcut
@@ -437,7 +472,9 @@ pull request with what was done about each (fixed, or why not).
   its button, gathered with the others behind one button when the bar is narrow, never out of reach.
   A status chip at zero hides unless it is filtered on, and while the pointer is over the chips
   nothing moves them: which ones show, their widths and what is on their right stay as they were.
-  That is also why the filter's clear button is on their left.
+  That is also why the filter's clear button is on their left. While the activity view is open, its
+  figures replace the tabs, the filter and the chips (subagents and tool calls only when the agent sends
+  the activity, and how many projects are hidden); the problems and the gear stay.
 - One drawer, closed by default, one tab at a time (`drawer`). It always leaves 160 points to the
   tiles; a room under 340 points is shared in half. Text typed in it is kept in its slice, whatever
   the drawer does. What it draws goes in `Changes::body_ui` (list on the left, diff on the right, the
@@ -458,7 +495,7 @@ pull request with what was done about each (fixed, or why not).
   the room that is left: nothing to frame, nothing remembered about a view.
 - Global shortcuts are Ctrl+Shift+<key> (`GLOBAL` and `shortcut_of` in
   `features/shortcuts/keymap.rs`, which also feeds the shortcuts window: P, N, F, W, K, T (Tasks),
-  Q (shows or hides "Your turn"), J (its next row), Z (full screen), 1-9, arrows (the neighboring
+  Q (shows or hides "Your turn"), J (its next row), Z (full screen), A (the activity view), 1-9, arrows (the neighboring
   tile; with Alt, swap with it)); digits use the physical key so they work on AZERTY
   layouts. Z and the arrows stay with a text field that has the keyboard (redo, select words).
 - **Full screen** (`Tiles::full_screen`, per project, saved): one terminal over the whole room, the

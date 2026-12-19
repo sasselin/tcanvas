@@ -79,7 +79,8 @@ impl Drawer {
     }
 
     pub fn handle(&mut self, ev: &Event, world: &mut World, out: &mut Vec<Event>) {
-        let toggled = |tab| (open_tab(world) != Some(tab)).then_some(tab);
+        // From the activity view (it closes next), a tab's shortcut shows that tab.
+        let toggled = |tab| (world.activity_open || open_tab(world) != Some(tab)).then_some(tab);
         match ev {
             // No project, no drawer: the next one must not open with it.
             Event::ToggleChanges | Event::ToggleTasks if world.open_group().is_none() => {}

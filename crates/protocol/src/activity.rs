@@ -57,6 +57,10 @@ pub struct ActivityEvent {
     /// error, an interruption); `None`: not said.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failed: Option<bool>,
+    /// For a delegated task (`Task`, `Agent`): the subagent it went to (`agentId` of the tool's
+    /// answer), which names that subagent after its task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delegated_to: Option<String>,
 }
 
 /// One session's events in an `AgentEvent::Activity`, oldest first.
@@ -146,6 +150,7 @@ impl ActivityEvent {
             tool_use_id: clean_id(self.tool_use_id, NAME_MAX_BYTES),
             target,
             failed: self.failed,
+            delegated_to: clean_id(self.delegated_to, AGENT_ID_MAX_BYTES),
         }
     }
 }
@@ -157,7 +162,19 @@ mod tests {
 
     fn sample() -> Vec<ActivityEvent> {
         let at_ms = 1_766_000_000_123;
-        let event = |kind| ActivityEvent { at_ms, kind, agent_session: Some("4f1c".into()), subagent: None, subagent_type: None, cwd: None, tool: None, tool_use_id: None, target: None, failed: None };
+        let event = |kind| ActivityEvent {
+            at_ms,
+            kind,
+            agent_session: Some("4f1c".into()),
+            subagent: None,
+            subagent_type: None,
+            cwd: None,
+            tool: None,
+            tool_use_id: None,
+            target: None,
+            failed: None,
+            delegated_to: None,
+        };
         vec![
             ActivityEvent { cwd: Some("/home/me/api".into()), ..event(ActivityKind::Prompt) },
             ActivityEvent {
@@ -240,8 +257,19 @@ mod tests {
 
     #[test]
     fn sanitize_leaves_out_what_is_unsafe_to_show() {
-        let base =
-            ActivityEvent { at_ms: 1, kind: ActivityKind::Tool, agent_session: None, subagent: None, subagent_type: None, cwd: None, tool: None, tool_use_id: None, target: None, failed: Some(true) };
+        let base = ActivityEvent {
+            at_ms: 1,
+            kind: ActivityKind::Tool,
+            agent_session: None,
+            subagent: None,
+            subagent_type: None,
+            cwd: None,
+            tool: None,
+            tool_use_id: None,
+            target: None,
+            failed: Some(true),
+            delegated_to: None,
+        };
         let odd = ActivityEvent {
             agent_session: Some("s".repeat(SESSION_ID_MAX_BYTES + 1)),
             subagent: Some("a\u{202e}b".into()),
@@ -250,6 +278,7 @@ mod tests {
             tool: Some("Bash\u{200b}".into()),
             tool_use_id: Some("t".repeat(NAME_MAX_BYTES + 1)),
             target: Some(ActivityTarget::Command { line: "echo a\nrm -rf b".into() }),
+            delegated_to: Some("a\u{2068}b".into()),
             ..base.clone()
         };
         assert_eq!(odd.sanitize(), base);
@@ -262,7 +291,13 @@ mod tests {
         ] {
             assert_eq!(ActivityEvent { target: Some(target.clone()), ..base.clone() }.sanitize().target, None, "{target:?}");
         }
-        let fine = ActivityEvent { cwd: Some("/home/me/café".into()), target: Some(ActivityTarget::Command { line: "grep -n 'é ü' src".into() }), ..base.clone() };
+        assert_eq!(ActivityEvent { delegated_to: Some("a".repeat(AGENT_ID_MAX_BYTES + 1)), ..base.clone() }.sanitize(), base);
+        let fine = ActivityEvent {
+            cwd: Some("/home/me/café".into()),
+            delegated_to: Some("a2443dd0c69f190b1".into()),
+            target: Some(ActivityTarget::Command { line: "grep -n 'é ü' src".into() }),
+            ..base.clone()
+        };
         assert_eq!(fine.clone().sanitize(), fine);
     }
 }

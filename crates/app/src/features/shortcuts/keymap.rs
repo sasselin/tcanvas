@@ -30,6 +30,8 @@ pub enum Shortcut {
     Neighbor(Side),
     /// Ctrl+Shift+Alt+arrow: the focused terminal trades places with that tile's.
     Swap(Side),
+    /// The activity view, open or closed.
+    Activity,
 }
 
 impl Shortcut {
@@ -50,6 +52,7 @@ pub const GLOBAL: &[(Shortcut, Key)] = &[
     (Shortcut::Queue, Key::Q),
     (Shortcut::QueueNext, Key::J),
     (Shortcut::FullScreen, Key::Z),
+    (Shortcut::Activity, Key::A),
 ];
 
 const ARROWS: [(Key, Side); 4] = [(Key::ArrowLeft, Side::Left), (Key::ArrowRight, Side::Right), (Key::ArrowUp, Side::Top), (Key::ArrowDown, Side::Bottom)];
@@ -97,6 +100,7 @@ pub enum Input {
     RightClick,
     Drag,
     Wheel,
+    Hover,
 }
 
 impl Combo {
@@ -152,6 +156,7 @@ fn input_name(tx: &Texts, input: Input) -> String {
         Input::RightClick => tx.mouse_right_click.to_owned(),
         Input::Drag => tx.mouse_drag.to_owned(),
         Input::Wheel => tx.mouse_wheel.to_owned(),
+        Input::Hover => tx.mouse_hover.to_owned(),
     }
 }
 
@@ -181,6 +186,7 @@ pub fn action(tx: &Texts, s: Shortcut) -> &'static str {
         Shortcut::FullScreen => tx.key_full_screen,
         Shortcut::Neighbor(_) => tx.key_focus_neighbor,
         Shortcut::Swap(_) => tx.key_swap_neighbor,
+        Shortcut::Activity => tx.key_activity,
     }
 }
 
@@ -194,6 +200,11 @@ pub fn combo_of(s: Shortcut) -> Combo {
 /// The combo of the "Tasks" tab, shown in its button's hint.
 pub fn tasks_combo() -> Combo {
     combo_of(Shortcut::Tasks)
+}
+
+/// The combo of the activity view, shown next to its entry in the rail.
+pub fn activity_combo() -> Combo {
+    combo_of(Shortcut::Activity)
 }
 
 /// The combo of the "Keyboard shortcuts" window, shown next to its entries.
@@ -269,6 +280,15 @@ pub fn sections() -> Vec<Section> {
                 row(vec![Combo::plain(Input::Click)], tx.key_settings),
             ],
         },
+        Section {
+            title: tx.keys_activity,
+            rows: vec![
+                row(vec![Combo::plain(Input::Hover)], tx.key_activity_hover),
+                row(vec![Combo::plain(Input::Click)], tx.key_activity_click),
+                row(vec![Combo::plain(Input::DoubleClick)], tx.key_activity_double_click),
+                row(vec![Combo::plain(Input::Key(Key::Escape))], tx.key_activity_escape),
+            ],
+        },
     ]
 }
 
@@ -327,6 +347,11 @@ mod tests {
             ("click", "Gear, at the right end of the status bar: settings"),
             ("right-click", "Title bar or tab: terminal menu (on +N: the shown one's)"),
             ("Ctrl+wheel", "Over a terminal: larger or smaller text"),
+            ("Ctrl+Shift+A", "Open or close the activity view: every coding agent of every project, live"),
+            ("hover", "Activity view, a node: dim everything but what it is linked to"),
+            ("click", "Activity view, an agent: see what it does (its subagent: the same)"),
+            ("double-click", "Activity view, an agent: go to its terminal"),
+            ("Escape", "Activity view: close the agent's details, then the view"),
         ] {
             assert!(rows.iter().any(|(c, a)| c == combo && *a == action), "{combo}: {action}");
         }

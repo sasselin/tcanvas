@@ -18,6 +18,7 @@ use std::time::Instant;
 
 use egui::{CentralPanel, Frame, Popup, Ui};
 
+use crate::features::activity::Activity;
 use crate::features::agent_link::{AgentLink, AgentMode};
 use crate::features::changes::Changes;
 use crate::features::drawer::status_bar::{self, Wanted, Widths};
@@ -71,6 +72,7 @@ pub struct App {
     drawer: Drawer,
     jump: Jump,
     pub queue: Queue,
+    pub activity: Activity,
     shortcuts_help: Shortcuts,
     settings: SettingsWindow,
     notifications: Notifications,
@@ -116,6 +118,7 @@ impl App {
             drawer: Drawer::default(),
             jump: Jump::default(),
             queue: Queue::default(),
+            activity: Activity::default(),
             shortcuts_help: Shortcuts::default(),
             settings: SettingsWindow::default(),
             notifications: Notifications::new(ctx.clone(), config.os_toasts),
@@ -238,7 +241,8 @@ impl App {
         let escape = pending.iter().any(|ev| matches!(ev, egui::Event::Key { key: egui::Key::Escape, pressed: true, repeat: false, .. }));
         let in_view = |id: &String| self.world.card(id).is_some_and(|c| self.world.shows_card(c) && c.screen.is_some());
         let back = self.world.replying_to.is_some() || self.world.keyboard_owner.as_ref().is_some_and(in_view);
-        escape && !typing_elsewhere && !self.world.reply_typing && self.world.focused.is_none() && back
+        // The activity view takes Escape for itself (its selection, then the view).
+        escape && !typing_elsewhere && !self.world.reply_typing && self.world.focused.is_none() && back && !self.world.activity_open
     }
 
     fn run_shortcuts(&mut self, ctx: &egui::Context, events: &mut Vec<Event>) {
@@ -252,10 +256,13 @@ impl App {
                 Shortcut::Tasks => events.push(Event::ToggleTasks),
                 // Not under a window the user is in (an editor, a confirmation...): the rail would
                 // change behind it, going to a terminal would leave it open.
-                Shortcut::Queue | Shortcut::QueueNext if self.dialog_open() => {}
+                Shortcut::Queue | Shortcut::QueueNext | Shortcut::Activity if self.dialog_open() => {}
+                Shortcut::Activity => events.push(Event::ToggleActivity),
                 Shortcut::Queue => events.push(Event::ToggleQueue),
                 Shortcut::QueueNext => events.extend(self.queue.next(&self.world)),
                 Shortcut::NewCard => events.push(Event::NewCard { project: None, command: None, setup: None, cwd: None }),
+                // The activity view shows no status bar's field nor tiles: what is about them waits.
+                Shortcut::Search | Shortcut::FullScreen | Shortcut::Neighbor(_) | Shortcut::Swap(_) if self.world.activity_open => {}
                 Shortcut::Search => self.filters.open_search(ctx, events),
                 Shortcut::CloseCard => {
                     if let Some(id) = self.world.focused.clone() {
@@ -314,31 +321,18 @@ impl App {
         self.header_ui(ui, &mut events);
         // From the bottom up: the status bar, then the drawer.
         self.status_ui(ui, &mut events);
-        let (changes, tasks, world) = (&mut self.changes, &mut self.tasks, &self.world);
-        let focus_quick_add = tasks.take_focus_request();
-        self.drawer.ui(ui, world, &mut events, |ui, tab, events| match tab {
-            Tab::Changes => changes.body_ui(ui, world, events),
-            Tab::Tasks => tasks.body_ui(ui, world, focus_quick_add, events),
-        });
-
-        // The room left: the open project's tiles fill it.
-        CentralPanel::default().frame(Frame::NONE.fill(theme::BG)).show(ui, |ui| {
-            let room = ui.max_rect();
-            // A bar or a panel took or left room, or the window was resized: the tiles follow.
-            self.world.room = Some(room);
-            // A click between the tiles (or on an empty room) takes the keyboard from the terminals.
-            if ui.interact(room, egui::Id::unique("tiles-room"), egui::Sense::click()).clicked() {
-                events.push(Event::Unfocus);
-            }
-            self.spaces.keep_open(&mut self.world);
-            self.projects.ui(ui, &self.world, room, &mut events);
-            let filters = &self.filters;
-            let dimmed = |w: &World, c: &Card| filters.dims(w, c);
-            // Laid out once for the frame: the terminals and the lines between them.
-            let frame = self.world.open_group().map(|p| tiles::frame(&p.tiles, self.world.tiles_room())).unwrap_or_default();
-            self.cards.ui(ui, &mut self.world, &frame.screens, &dimmed, &mut events);
-            tiles::view::splitters_ui(ui, &mut self.world, &frame.splitters);
-        });
+        // The activity view takes the room of the tiles and of the drawer: the terminals stay as they
+        // are behind it (none drawn, none resized), and new ones still start.
+        if self.world.activity_open {
+            let keys_free = !typing && !self.dialog_open();
+            CentralPanel::default().frame(Frame::NONE.fill(theme::BG)).show(ui, |ui| {
+                self.spaces.keep_open(&mut self.world);
+                self.cards.hidden(ui, &mut self.world);
+                self.activity.ui(ui, &self.world, keys_free, &mut events);
+            });
+        } else {
+            self.tiles_ui(ui, &mut events);
+        }
 
         self.jump.ui(&ctx, &self.world, &mut events);
         self.cards.dialogs(&ctx, &self.world, &mut events);
@@ -347,7 +341,8 @@ impl App {
         self.worktrees.dialogs(&ctx, &self.world, &mut events);
         self.tasks.dialogs(&ctx, &self.world, &mut events);
         self.changes.dialogs(&ctx, &self.world, &mut events);
-        self.notifications.ui(&ctx, &self.world, self.world.tiles_room(), &mut events);
+        let toasts = self.activity.toast_room(&self.world).unwrap_or(self.world.tiles_room());
+        self.notifications.ui(&ctx, &self.world, toasts, &mut events);
         self.updates.dialogs(&ctx);
         self.shortcuts_help.ui(&ctx);
         self.settings.ui(&ctx, &self.world, &mut events);
@@ -371,6 +366,35 @@ impl App {
         if self.persistence.wants_repaint() {
             ctx.request_repaint_after(std::time::Duration::from_millis(300));
         }
+    }
+
+    /// The drawer, then the open project's tiles in the room left.
+    fn tiles_ui(&mut self, ui: &mut Ui, events: &mut Vec<Event>) {
+        let (changes, tasks, world) = (&mut self.changes, &mut self.tasks, &self.world);
+        let focus_quick_add = tasks.take_focus_request();
+        self.drawer.ui(ui, world, events, |ui, tab, events| match tab {
+            Tab::Changes => changes.body_ui(ui, world, events),
+            Tab::Tasks => tasks.body_ui(ui, world, focus_quick_add, events),
+        });
+
+        // The room left: the open project's tiles fill it.
+        CentralPanel::default().frame(Frame::NONE.fill(theme::BG)).show(ui, |ui| {
+            let room = ui.max_rect();
+            // A bar or a panel took or left room, or the window was resized: the tiles follow.
+            self.world.room = Some(room);
+            // A click between the tiles (or on an empty room) takes the keyboard from the terminals.
+            if ui.interact(room, egui::Id::unique("tiles-room"), egui::Sense::click()).clicked() {
+                events.push(Event::Unfocus);
+            }
+            self.spaces.keep_open(&mut self.world);
+            self.projects.ui(ui, &self.world, room, events);
+            let filters = &self.filters;
+            let dimmed = |w: &World, c: &Card| filters.dims(w, c);
+            // Laid out once for the frame: the terminals and the lines between them.
+            let frame = self.world.open_group().map(|p| tiles::frame(&p.tiles, self.world.tiles_room())).unwrap_or_default();
+            self.cards.ui(ui, &mut self.world, &frame.screens, &dimmed, events);
+            tiles::view::splitters_ui(ui, &mut self.world, &frame.splitters);
+        });
     }
 
     /// What the agent said, then the texts it did not answer for in time: in that order, however long
@@ -402,7 +426,7 @@ impl App {
 
     /// The rail, top to bottom (the order is set here, each slice draws its part).
     fn rail_ui(&mut self, ui: &mut Ui, events: &mut Vec<Event>) {
-        let Self { world, spaces, projects, jump, queue, updates, shortcuts_help, version, .. } = self;
+        let Self { world, spaces, projects, jump, queue, updates, shortcuts_help, version, activity, .. } = self;
         let world: &World = world;
         let collapsed = spaces.rail.collapsed(world, ui.ctx().content_rect().width());
         let mut menu = |ui: &mut Ui, p: &Project, events: &mut Vec<Event>| projects.menu(ui, world, p, events);
@@ -411,6 +435,7 @@ impl App {
                 updates.rail_ui(ui, true);
                 let top = |ui: &mut Ui, events: &mut Vec<Event>| {
                     jump.rail_ui(ui, true);
+                    activity.rail_ui(ui, world, true, events);
                     queue.square_ui(ui, world, events);
                 };
                 spaces.rail.collapsed_ui(ui, world, top, &mut menu, events);
@@ -428,6 +453,7 @@ impl App {
                 },
                 events,
             );
+            rail::above_footer(ui, "rail-activity", |ui| activity.rail_ui(ui, world, false, events));
             updates.rail_ui(ui, false);
             spaces.rail.list_ui(ui, world, &mut menu, events);
         });
@@ -436,9 +462,13 @@ impl App {
     /// The header, all about the open project, left to right (the order is set here, each slice draws
     /// its part in the room `header::fit` gives it).
     fn header_ui(&mut self, ui: &mut Ui, events: &mut Vec<Event>) {
-        let Self { world, projects, worktrees, wires, .. } = self;
+        let Self { world, projects, worktrees, wires, activity, .. } = self;
         let world: &World = world;
         projects.keep_typed_name(world, events);
+        if world.activity_open {
+            header::panel().show(ui, |ui| activity.header_ui(ui, world, events));
+            return;
+        }
         header::panel().show(ui, |ui| {
             let Some(p) = world.open_group() else {
                 projects.terminal_button(ui, world, true, events);
@@ -482,10 +512,29 @@ impl App {
     /// button, the status chips and what is wrong on the right; the settings' gear at the right
     /// end, outside that room: never out of reach.
     fn status_ui(&mut self, ui: &mut Ui, events: &mut Vec<Event>) {
-        let Self { world, filters, drawer, agent, changes, tasks, persistence, settings, .. } = self;
+        let Self { world, filters, drawer, agent, changes, tasks, persistence, settings, activity, .. } = self;
         let world: &World = world;
         let mut problems = agent.notices();
         problems.extend(persistence.notice());
+        // The activity view's figures in place of the drawer's tabs, the search and the chips; what is
+        // wrong and the gear stay.
+        if world.activity_open {
+            let clicked = status_bar::panel().show(ui, |ui| {
+                let bar = ui.max_rect().shrink2(egui::vec2(status_bar::SIDE, 0.0));
+                let (area, gear) = status_bar::take_right(bar, SettingsWindow::button_width(ui));
+                settings.button_ui(ui, gear, events);
+                let widths = status_bar::problems_widths(ui, &problems);
+                let full = area.width() - widths.full >= 480.0;
+                let x = area.max.x - widths.get(full);
+                let clicked = status_bar::problems_ui(ui, area, x, &problems, full);
+                activity.status_ui(ui, world, egui::Rect::from_min_max(area.min, egui::pos2(x - status_bar::GAP, area.max.y)));
+                clicked
+            });
+            if let Some(kind) = clicked.inner {
+                agent.act(kind);
+            }
+            return;
+        }
         let tabs = [changes.tab_label(world), tasks.tab_label(world)];
         let widths = |(full, short): (f32, f32)| Widths { full, short };
         let clicked = status_bar::panel().show(ui, |ui| {
@@ -550,6 +599,7 @@ impl App {
             self.agent.handle(&ev, w, &mut out);
             self.notifications.handle(&ev, w, &mut out);
             self.queue.handle(&ev, w);
+            self.activity.handle(&ev, w, &mut out);
             self.updates.handle(&ev);
             self.shortcuts_help.handle(&ev);
             self.settings.handle(&ev, w);
