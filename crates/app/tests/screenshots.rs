@@ -589,6 +589,27 @@ fn demo_projects(h: &mut Harness<'_, App>, api_terminals: bool) {
         merge_strategy: None,
     });
     h.state_mut().dispatch(vec![Event::AddWire(api.clone(), web), Event::AddWire(api, infra), Event::Agent(AgentEvent::Changes(api_changes()))]);
+    // What the Claude Code sessions used: their model, tokens and estimated cost.
+    for (card, model, input, output, cache_read, cache_write) in [
+        ("t0", "claude-opus-5-5", 18_400, 96_300, 6_240_000, 412_000),
+        ("t3", "claude-sonnet-5-5", 9_100, 41_800, 2_310_000, 198_000),
+        ("t6", "claude-haiku-5-5", 3_200, 12_400, 640_000, 52_000),
+        ("t10", "claude-opus-5-5", 7_900, 33_100, 1_880_000, 150_000),
+    ] {
+        let tokens = protocol::Tokens { input, output, cache_read, cache_write };
+        let usage = protocol::SessionUsage {
+            session: format!("tc_{card}"),
+            source: protocol::UsageSource::ClaudeCode,
+            agent_session: format!("s-{card}"),
+            model: Some(model.into()),
+            conversation: vec![protocol::ModelTokens { model: model.into(), tokens }],
+            task: None,
+            task_since_ms: None,
+            subagents: vec![],
+            recent: vec![],
+        };
+        h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Usage(Box::new(usage)))]);
+    }
     reshow(h);
 }
 
@@ -702,6 +723,23 @@ fn settings() {
     assert!(h.query_by_label("Larger text in full screen").is_some(), "the layout section");
     h.event(egui::Event::PointerGone);
     save(&mut h, "settings");
+}
+
+/// The Costs section of the Settings window: the price table behind the estimates.
+#[test]
+#[ignore = "renders README screenshots; run ./scripts/screenshots.sh"]
+fn settings_costs() {
+    let mut h = harness("settings-costs");
+    demo_canvas(&mut h);
+    ctrl_shift(&h, Key::Num1);
+    steps(&mut h, 45);
+    h.get_by_label("Settings").click();
+    steps(&mut h, 4);
+    h.get_by_label("Costs").click();
+    steps(&mut h, 4);
+    assert!(h.query_by_label("Add a model").is_some(), "the costs section");
+    h.event(egui::Event::PointerGone);
+    save(&mut h, "settings-costs");
 }
 
 /// The General section of the Settings window, English chosen (the system's language would make the
@@ -978,6 +1016,7 @@ fn tasks() {
         activity: false,
         hooks_outdated: false,
         shell: None,
+        usage: false,
     };
     h.state_mut().dispatch(vec![Event::Agent(hello), Event::Agent(AgentEvent::Tasks(Box::new(board)))]);
     ctrl_shift(&h, Key::T);
@@ -1011,6 +1050,7 @@ fn queue() {
         activity: false,
         hooks_outdated: false,
         shell: None,
+        usage: false,
     };
     h.state_mut().dispatch(vec![Event::Agent(hello), Event::Agent(AgentEvent::Tasks(Box::new(board)))]);
     // Alerts raised while the user was away (a status seen first raises none).
@@ -1046,6 +1086,7 @@ fn reply() {
         activity: false,
         hooks_outdated: false,
         shell: None,
+        usage: false,
     };
     h.state_mut().dispatch(vec![Event::Agent(hello)]);
     ctrl_shift(&h, Key::Num1);
@@ -1092,6 +1133,7 @@ fn task_start() {
         activity: false,
         hooks_outdated: false,
         shell: None,
+        usage: false,
     };
     let main = protocol::Worktree {
         path: "/home/me/code/shop-api".into(),
@@ -1660,7 +1702,7 @@ fn activity() {
         ],
     );
     // Only the active projects: the two where no agent works are left out (the status bar says so).
-    let settings = h.state().world.settings;
+    let settings = h.state().world.settings.clone();
     h.state_mut().dispatch(vec![Event::SetSettings(Settings { activity_only_active: true, ..settings })]);
     ctrl_shift(&h, Key::A);
     // The graph settles, then one agent is selected: its details show on the right.
@@ -1855,6 +1897,7 @@ fn mockup_canvas(name: &str) -> Harness<'static, App> {
         activity: false,
         hooks_outdated: false,
         shell: None,
+        usage: false,
     };
     let inbox = |n: &str, title: &str| task(n, n, title, TaskStatus::Inbox, Priority::None);
     let todo = |n: &str, title: &str| task(n, n, title, TaskStatus::Todo, Priority::None);

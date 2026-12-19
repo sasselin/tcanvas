@@ -1,10 +1,13 @@
 //! The app's settings (`Settings`, kept in `World::settings` and saved in `layout.json`) and the
 //! "Settings" window that changes them. Opened by `Event::OpenSettings` (the gear of the status bar
 //! on General, "Layout settings..." of the Layout menu on Layout);
-//! a change goes through `Event::SetSettings`. Two sections: "General" (the language of the
-//! interface, applied at once) and "Layout" (how the tiles take a new terminal, read by the tiles).
+//! a change goes through `Event::SetSettings`. Three sections: "General" (the language of the
+//! interface, applied at once), "Layout" (how the tiles take a new terminal, read by the tiles) and
+//! "Costs" (the price table that estimates what the coding agents' tokens are worth, `prices`).
 
-use egui::{Button, ComboBox, Frame, Id, Label, Margin, Modal, RichText, Sense, Slider, Stroke, Ui, WidgetInfo};
+pub mod prices;
+
+use egui::{Button, ComboBox, DragValue, Frame, Grid, Id, Label, Margin, Modal, RichText, ScrollArea, Sense, Slider, Stroke, TextEdit, Ui, WidgetInfo};
 use serde::{Deserialize, Serialize};
 
 use crate::shell::event::Event;
@@ -13,6 +16,7 @@ use crate::shell::icons::Icon;
 use crate::shell::theme;
 use crate::shell::widgets;
 use crate::shell::world::World;
+pub use prices::{Cost, PriceRow, PriceTable};
 
 /// Where a new terminal goes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -101,7 +105,7 @@ pub const KEEP_DEFAULT: f32 = 0.60;
 
 /// The app's settings. A field missing from the file, or one this version cannot read (a newer
 /// app's choice), takes its default: never a reason to set the layout aside.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Settings {
     pub placement: Placement,
     /// Share of its room the split terminal keeps (`KEEP_MIN..=KEEP_MAX`).
@@ -112,6 +116,10 @@ pub struct Settings {
     pub close_drawer_in_full_screen: bool,
     pub min_tile: MinTile,
     pub language: Language,
+    /// What a million tokens of each model would cost through its API. Saved only once changed:
+    /// until then, the defaults of the running version (newer models priced as they come).
+    #[serde(skip_serializing_if = "PriceTable::is_default")]
+    pub prices: PriceTable,
     /// The activity view moves (sparks, glows, a layout that settles); off, it is drawn still.
     pub animate_activity: bool,
     /// The activity view shows only the projects at work (#110): set from its header.
@@ -127,6 +135,7 @@ impl Default for Settings {
             close_drawer_in_full_screen: true,
             min_tile: MinTile::Small,
             language: Language::System,
+            prices: PriceTable::default(),
             animate_activity: true,
             activity_only_active: false,
         }
@@ -156,6 +165,7 @@ impl Settings {
             close_drawer_in_full_screen: field(value, "close_drawer_in_full_screen", d.close_drawer_in_full_screen),
             min_tile: field(value, "min_tile", d.min_tile),
             language: field(value, "language", d.language),
+            prices: value.get("prices").map_or(d.prices, PriceTable::from_value),
             animate_activity: field(value, "animate_activity", d.animate_activity),
             activity_only_active: field(value, "activity_only_active", d.activity_only_active),
         }
@@ -193,15 +203,17 @@ pub enum Section {
     #[default]
     General,
     Layout,
+    Costs,
 }
 
 impl Section {
-    const ALL: [Section; 2] = [Section::General, Section::Layout];
+    const ALL: [Section; 3] = [Section::General, Section::Layout, Section::Costs];
 
     fn title(self) -> &'static str {
         match self {
             Section::General => t().settings_general,
             Section::Layout => t().settings_layout,
+            Section::Costs => t().settings_costs,
         }
     }
 }
@@ -217,6 +229,11 @@ pub struct SettingsWindow {
     /// forces, and the system's.
     forced: Option<Lang>,
     system: Option<Lang>,
+    /// The price table as typed in the Costs section, a row without its pattern yet included (the
+    /// settings get it cleaned); read again from the settings when the window opens.
+    prices: Option<Vec<PriceRow>>,
+    /// A row was just added: its pattern field takes the keyboard (and comes into view).
+    focus_new_row: bool,
 }
 
 /// The language the list shows as chosen: the forced one wins, as it does on screen.
@@ -240,9 +257,10 @@ impl SettingsWindow {
                 self.section = *section;
                 self.forced = i18n::forced();
                 self.system = Some(i18n::system());
+                self.prices = None;
             }
             Event::SetSettings(s) => {
-                let s = Settings { keep: clamp_keep(s.keep), ..*s };
+                let s = Settings { keep: clamp_keep(s.keep), prices: s.prices.cleaned(), ..s.clone() };
                 if world.settings.language != s.language {
                     i18n::choose(s.language.lang());
                 }
@@ -272,7 +290,8 @@ impl SettingsWindow {
         if !self.open {
             return;
         }
-        let mut s = world.settings;
+        let mut s = world.settings.clone();
+        let prices = self.prices.get_or_insert_with(|| world.settings.prices.0.clone());
         let mut close = false;
         let modal = Modal::new(Id::unique("settings")).show(ctx, |ui| {
             ui.set_width(WIDTH);
@@ -301,6 +320,11 @@ impl SettingsWindow {
                     match self.section {
                         Section::General => general_section(ui, &mut s, self.forced, self.system.unwrap_or(Lang::En)),
                         Section::Layout => layout_section(ui, &mut s),
+                        Section::Costs => {
+                            if costs_section(ui, prices, &mut self.focus_new_row) {
+                                s.prices = PriceTable(prices.clone()).cleaned();
+                            }
+                        }
                     }
                 });
                 self.height = self.height.max(content.response.rect.height());
@@ -372,6 +396,67 @@ fn layout_section(ui: &mut Ui, s: &mut Settings) {
             ui.selectable_value(&mut s.min_tile, m, m.label());
         }
     });
+}
+
+/// The "Costs" section: the price table, row by row. Returns whether it was changed.
+fn costs_section(ui: &mut Ui, rows: &mut Vec<PriceRow>, focus_new_row: &mut bool) -> bool {
+    let mut changed = false;
+    ui.add(Label::new(RichText::new(t().settings_costs_help).color(theme::TEXT_DIM)).wrap());
+    ui.add_space(8.0);
+    let mut remove = None;
+    ScrollArea::vertical().max_height(320.0).auto_shrink([false, true]).show(ui, |ui| {
+        Grid::new("settings-prices").num_columns(6).spacing(egui::vec2(6.0, 4.0)).show(ui, |ui| {
+            let mut model_head = None;
+            for head in [t().settings_price_model, t().settings_price_input, t().settings_price_output, t().settings_price_cache_read, t().settings_price_cache_write] {
+                let label = ui.label(RichText::new(head).small().color(theme::TEXT_DIM));
+                model_head.get_or_insert(label.id);
+            }
+            ui.end_row();
+            let count = rows.len();
+            for (i, row) in rows.iter_mut().enumerate() {
+                let pattern = TextEdit::singleline(&mut row.pattern).desired_width(100.0).hint_text(t().settings_price_pattern_hint).char_limit(prices::MAX_PATTERN);
+                let mut field = ui.add(pattern);
+                if let Some(head) = model_head {
+                    field = field.labelled_by(head);
+                }
+                if *focus_new_row && i + 1 == count {
+                    *focus_new_row = false;
+                    field.request_focus();
+                    field.scroll_to_me(None);
+                }
+                changed |= field.changed();
+                for price in [&mut row.input, &mut row.output, &mut row.cache_read, &mut row.cache_write] {
+                    let drag = DragValue::new(price).range(0.0..=prices::MAX_PRICE).speed(0.01).max_decimals(3).min_decimals(2);
+                    changed |= ui.add_sized(egui::vec2(58.0, 20.0), drag).changed();
+                }
+                // Named by its pattern, or by its place while it has none: every name stays unique.
+                let name = match row.pattern.trim() {
+                    "" => (t().settings_price_remove_row)(i + 1),
+                    pattern => (t().settings_price_remove)(pattern),
+                };
+                if widgets::icon_button(ui, Icon::Close, &name, false).clicked() {
+                    remove = Some(i);
+                }
+                ui.end_row();
+            }
+        });
+    });
+    if let Some(i) = remove {
+        rows.remove(i);
+        changed = true;
+    }
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        if ui.add_enabled(rows.len() < prices::MAX_ROWS, Button::new(t().settings_price_add)).clicked() {
+            rows.push(PriceRow::new("", 0.0, 0.0, 0.0, 0.0));
+            *focus_new_row = true;
+        }
+        if ui.button(t().settings_price_reset).clicked() {
+            *rows = PriceTable::default().0;
+            changed = true;
+        }
+    });
+    changed
 }
 
 /// A help line under a radio button or a checkbox, lined up with its text.
@@ -483,10 +568,26 @@ mod tests {
             close_drawer_in_full_screen: false,
             min_tile: MinTile::Small,
             language: Language::Fr,
+            prices: Default::default(),
             animate_activity: false,
             activity_only_active: true,
         };
         assert_eq!(serde_json::from_str::<Settings>(&serde_json::to_string(&s).unwrap()).unwrap(), s);
+        assert!(!serde_json::to_string(&s).unwrap().contains("prices"), "the default prices are not saved: the next version's apply");
+        let prices = PriceTable(vec![PriceRow::new("opus", 1.0, 2.0, 0.1, 1.25)]);
+        let s = Settings { prices, ..s };
+        assert_eq!(serde_json::from_str::<Settings>(&serde_json::to_string(&s).unwrap()).unwrap(), s, "changed prices are");
+    }
+
+    #[test]
+    fn prices_set_in_the_window_are_cleaned() {
+        let mut w = World::default();
+        let mut window = SettingsWindow::default();
+        let prices = PriceTable(vec![PriceRow::new(" opus ", 1.0, -1.0, 0.0, 0.0), PriceRow::new("", 1.0, 1.0, 1.0, 1.0)]);
+        window.handle(&Event::SetSettings(Settings { prices, ..Settings::default() }), &mut w);
+        assert_eq!(w.settings.prices, PriceTable(vec![PriceRow::new("opus", 1.0, 0.0, 0.0, 0.0)]));
+        let s: Settings = serde_json::from_str(r#"{"prices": "odd", "placement": "grid"}"#).unwrap();
+        assert!(s.prices.is_default() && s.placement == Placement::Grid, "prices that do not read: the defaults, the rest kept");
     }
 
     #[test]
@@ -513,7 +614,7 @@ mod tests {
         assert_eq!((w.settings.placement, w.settings.keep), (Placement::Grid, KEEP_MAX));
         assert!(w.revision > rev, "saved");
         let rev = w.revision;
-        window.handle(&Event::SetSettings(w.settings), &mut w);
+        window.handle(&Event::SetSettings(w.settings.clone()), &mut w);
         assert_eq!(w.revision, rev, "the same settings: nothing to save");
     }
 

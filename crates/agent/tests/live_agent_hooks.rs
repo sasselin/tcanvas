@@ -91,7 +91,13 @@ fn hooks_mark_the_pane_while_their_agent_runs() {
     server.tmux(&["new-session", "-d", "-s", session, "-x", "100", "-y", "20", "bash --norc --noprofile -i"]);
     thread::sleep(Duration::from_millis(300));
 
-    let mut child = Command::new(AGENT).env("TCANVAS_TMUX_SOCKET", &server.socket).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut child = Command::new(AGENT)
+        .env("TCANVAS_TEST_HOME", std::env::temp_dir().join(format!("tcanvas-test-home-{}", std::process::id())))
+        .env("TCANVAS_TMUX_SOCKET", &server.socket)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
     let _stdin = child.stdin.take().unwrap();
     let stdout = child.stdout.take().unwrap();
     let (tx, events) = mpsc::channel();
@@ -158,7 +164,13 @@ fn a_prompt_sent_to_the_hook_is_reported_with_the_session() {
     });
     std::fs::write(&payload_file, payload.to_string()).unwrap();
 
-    let mut child = Command::new(AGENT).env("TCANVAS_TMUX_SOCKET", &server.socket).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut child = Command::new(AGENT)
+        .env("TCANVAS_TEST_HOME", std::env::temp_dir().join(format!("tcanvas-test-home-{}", std::process::id())))
+        .env("TCANVAS_TMUX_SOCKET", &server.socket)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
     let _stdin = child.stdin.take().unwrap();
     let stdout = child.stdout.take().unwrap();
     let (tx, events) = mpsc::channel();
@@ -246,7 +258,13 @@ fn prompt_and_turn_end_marks_carry_the_commit_of_the_agents_folder() {
     let outside = dir.0.join("outside.json");
     std::fs::write(&outside, serde_json::json!({ "session_id": "s", "cwd": dir.0.display().to_string() }).to_string()).unwrap();
 
-    let mut child = Command::new(AGENT).env("TCANVAS_TMUX_SOCKET", &server.socket).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut child = Command::new(AGENT)
+        .env("TCANVAS_TEST_HOME", std::env::temp_dir().join(format!("tcanvas-test-home-{}", std::process::id())))
+        .env("TCANVAS_TMUX_SOCKET", &server.socket)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
     let _stdin = child.stdin.take().unwrap();
     let stdout = child.stdout.take().unwrap();
     let (tx, events) = mpsc::channel();
@@ -306,7 +324,13 @@ fn an_idle_notification_never_hides_a_pending_choice() {
     std::fs::write(dir.0.join("claude"), format!("{AGENT} hook Stop <turn >/dev/null\n:\n")).unwrap();
     server.type_line(session, &format!("sh {}", dir.0.join("agent.sh").display()));
 
-    let mut child = Command::new(AGENT).env("TCANVAS_TMUX_SOCKET", &server.socket).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut child = Command::new(AGENT)
+        .env("TCANVAS_TEST_HOME", std::env::temp_dir().join(format!("tcanvas-test-home-{}", std::process::id())))
+        .env("TCANVAS_TMUX_SOCKET", &server.socket)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
     let _stdin = child.stdin.take().unwrap();
     let stdout = child.stdout.take().unwrap();
     let (tx, events) = mpsc::channel();
@@ -500,7 +524,13 @@ fn an_agent_in_a_terminal_inside_the_pane_keeps_its_status() {
     std::fs::write(path("turn"), r#"{"session_id":"inner","background_tasks":[]}"#).unwrap();
     std::fs::write(path("agent.sh"), format!("{AGENT} hook UserPromptSubmit <{0} >/dev/null; read x; {AGENT} hook Stop <{0} >/dev/null; read x\n", path("turn"))).unwrap();
 
-    let mut child = Command::new(AGENT).env("TCANVAS_TMUX_SOCKET", &server.socket).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut child = Command::new(AGENT)
+        .env("TCANVAS_TEST_HOME", std::env::temp_dir().join(format!("tcanvas-test-home-{}", std::process::id())))
+        .env("TCANVAS_TMUX_SOCKET", &server.socket)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
     let _stdin = child.stdin.take().unwrap();
     let stdout = child.stdout.take().unwrap();
     let (tx, events) = mpsc::channel();

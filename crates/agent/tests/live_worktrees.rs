@@ -46,8 +46,14 @@ struct Agent {
 impl Agent {
     fn spawn() -> Self {
         // Nonexistent tmux socket: no sessions, nothing gets touched.
-        let mut child =
-            Command::new(AGENT).env("TCANVAS_TMUX_SOCKET", format!("tcanvas-worktrees-test-{}", std::process::id())).envs(GIT_ENV).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let mut child = Command::new(AGENT)
+            .env("TCANVAS_TEST_HOME", std::env::temp_dir().join(format!("tcanvas-test-home-{}", std::process::id())))
+            .env("TCANVAS_TMUX_SOCKET", format!("tcanvas-worktrees-test-{}", std::process::id()))
+            .envs(GIT_ENV)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
         let stdin = child.stdin.take().unwrap();
         let stdout = child.stdout.take().unwrap();
         let (tx, events) = mpsc::channel();

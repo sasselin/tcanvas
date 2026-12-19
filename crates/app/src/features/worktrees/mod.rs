@@ -799,6 +799,7 @@ mod tests {
             activity: false,
             hooks_outdated: false,
             shell: None,
+            usage: false,
         };
         s.handle(&Event::Agent(hello), &mut w, &mut vec![]);
         assert!(s.create.as_ref().unwrap().lost() && s.creations_waiting() == 0);

@@ -663,7 +663,13 @@ pub fn hook_cli(event: Option<&str>) -> io::Result<()> {
         // happens to it (even a panic) loses its line only, never the mark nor the hook's answer.
         let _ = std::panic::catch_unwind(|| super::activity::record(event, value.as_ref(), &pane));
     } else {
-        let _ = rx.recv_timeout(Duration::from_millis(300));
+        let value = rx.recv_timeout(Duration::from_millis(300)).ok().flatten();
+        // A model request's tokens (Codex): a file of their own, never the mark.
+        if let (true, Some(event), Ok(pane)) = (in_tcanvas, event, std::env::var("TMUX_PANE"))
+            && super::usage::codex::is_model_request(event)
+        {
+            super::usage::codex::record(value.as_ref(), &pane);
+        }
     }
     let mut out = io::stdout().lock();
     let _ = out.write_all(b"{}\n");
@@ -757,7 +763,17 @@ pub const ADAPTERS: &[Adapter] = &[
         file: ".codex/hooks.json",
         format: Format::Grouped { timeout: 10 },
         // `SubagentStart` and `SubagentStop`: the activity journal only, as for Claude Code.
-        events: &[("UserPromptSubmit", None), ("PostToolUse", None), ("PermissionRequest", None), ("Stop", None), ("SessionEnd", None), ("SubagentStart", None), ("SubagentStop", None)],
+        // `PostModelRequest`: each model request's tokens (`usage::codex`); it never moves the mark.
+        events: &[
+            ("UserPromptSubmit", None),
+            ("PostToolUse", None),
+            ("PermissionRequest", None),
+            ("Stop", None),
+            ("SessionEnd", None),
+            ("SubagentStart", None),
+            ("SubagentStop", None),
+            ("PostModelRequest", None),
+        ],
         // Plain stdout of a `SessionStart` hook is added as developer context; user skills are
         // read from `~/.agents/skills`.
         session_start: Some(("SessionStart", HookForm::Plain)),
@@ -946,15 +962,21 @@ impl Adapter {
         self.skills.map(|s| home.join(s).join(task_skill::SKILL_NAME))
     }
 
-    /// Whether our status hooks for `exe` are all there, or only those of the mark (an install
-    /// from before the activity journal's events), or not.
+    /// Whether our status hooks for `exe` are all there, or those of the mark with only some of
+    /// the others (an install from an older version), or not.
     pub fn state_in(&self, home: &Path, exe: &str) -> AgentHooks {
         let Ok(Some(config)) = read_config(&home.join(self.file)) else { return AgentHooks::Missing };
         if self.merged(config.clone(), exe) == config {
             return AgentHooks::Installed;
         }
-        let of_the_mark = self.events.iter().copied().filter(|(e, _)| state_of(e, None).is_some());
-        if self.merged_for(config.clone(), exe, of_the_mark) == config { AgentHooks::Outdated } else { AgentHooks::Missing }
+        // Outdated: the mark's events are all there, with only some of the others (an install from
+        // before the activity journal's events or the model requests', in any order of versions).
+        let others: Vec<_> = self.events.iter().copied().filter(|(e, _)| state_of(e, None).is_none()).collect();
+        let outdated = (0..1u32 << others.len()).any(|kept| {
+            let events = self.events.iter().copied().filter(|ev| others.iter().position(|o| o == ev).is_none_or(|i| kept & (1 << i) != 0));
+            self.merged_for(config.clone(), exe, events) == config
+        });
+        if outdated { AgentHooks::Outdated } else { AgentHooks::Missing }
     }
 
     /// The task integration is there: a session start entry in any form, and the skill
@@ -1193,11 +1215,18 @@ mod tests {
         assert_eq!(state_of("SessionEnd", None), Some(MarkChange::Clear));
         assert_eq!(state_of("sessionEnd", None), Some(MarkChange::Clear));
         assert_eq!(state_of("PreCompact", None), None);
-        // Every installed event is understood by the sink: by the mark or by the activity journal.
+        // Every installed event is understood by the sink: by the mark, by the activity journal, or
+        // as a model request (which neither touches the mark nor goes to the journal).
         for a in ADAPTERS {
             for (e, _) in a.events {
-                assert!(state_of(e, None).is_some() || super::super::activity::kind_of(e).is_some(), "{} {e}", a.name);
+                let (mark, journal, request) = (state_of(e, None).is_some(), super::super::activity::kind_of(e).is_some(), super::super::usage::codex::is_model_request(e));
+                assert!(mark || journal || request, "{} {e}", a.name);
+                assert!(!(request && (mark || journal)), "{} {e}", a.name);
             }
+            let mut names: Vec<_> = a.events.iter().map(|(e, _)| e.to_ascii_lowercase()).collect();
+            names.sort();
+            names.dedup();
+            assert_eq!(names.len(), a.events.len(), "{}: no event twice", a.name);
         }
     }
 
@@ -1822,27 +1851,36 @@ mod tests {
         let _ = fs::remove_dir_all(home);
     }
 
-    /// An install from before the activity journal (no subagent events) reads as outdated, so the
-    /// app offers to update the hooks (waits are noticed meanwhile); installing adds the two events
-    /// in place, and uninstalling removes them with the others.
+    /// An install from before the activity journal (no subagent events) or before the model
+    /// requests (no `PostModelRequest` for Codex) reads as outdated, so the app offers to update
+    /// the hooks (waits are noticed meanwhile); installing adds the events in place, and
+    /// uninstalling removes them with the others.
     #[test]
     fn an_install_without_the_subagent_events_is_offered_again() {
-        for (i, a) in ADAPTERS.iter().enumerate().take(2) {
-            let home = temp_home(&format!("subagents-{i}"));
+        let cases: [(usize, &[&str]); 5] = [
+            (0, &["SubagentStart", "SubagentStop"]),
+            (1, &["SubagentStart", "SubagentStop"]),
+            (1, &["PostModelRequest"]),
+            (1, &["SubagentStart", "SubagentStop", "PostModelRequest"]),
+            (1, &["SubagentStop"]),
+        ];
+        for (n, (i, missing)) in cases.into_iter().enumerate() {
+            let a = &ADAPTERS[i];
+            let home = temp_home(&format!("subagents-{n}"));
             fs::create_dir_all(home.join(a.dir)).unwrap();
             let path = home.join(a.file);
             let user = json!({"model": "opus", "hooks": {"SubagentStop": [{"hooks": [{"type": "command", "command": "notify-send sub"}]}]}});
             let mut older = a.merged(user.clone(), EXE);
-            for event in ["SubagentStart", "SubagentStop"] {
-                let list = older["hooks"][event].as_array_mut().unwrap();
+            for event in missing {
+                let list = older["hooks"][*event].as_array_mut().unwrap();
                 list.retain(|g| !g["hooks"][0]["command"].as_str().unwrap().contains(" hook "));
                 if list.is_empty() {
-                    older["hooks"].as_object_mut().unwrap().remove(event);
+                    older["hooks"].as_object_mut().unwrap().remove(*event);
                 }
             }
             fs::write(&path, serde_json::to_string_pretty(&older).unwrap()).unwrap();
-            assert_eq!(all_installed(&home, EXE), Some(false), "{}: to be installed again", a.name);
-            assert_eq!(all_state(&home, EXE), Some(AgentHooks::Outdated), "{}: the mark's hooks are there", a.name);
+            assert_eq!(all_installed(&home, EXE), Some(false), "{} {missing:?}: to be installed again", a.name);
+            assert_eq!(all_state(&home, EXE), Some(AgentHooks::Outdated), "{} {missing:?}: the mark's hooks are there", a.name);
             // Another binary's install is missing, not outdated.
             assert_eq!(all_state(&home, "/elsewhere/tcanvas-agent"), Some(AgentHooks::Missing), "{}", a.name);
 
@@ -1863,6 +1901,19 @@ mod tests {
         for a in &ADAPTERS[2..] {
             assert!(!a.events.iter().any(|(e, _)| e.to_ascii_lowercase().starts_with("subagent")), "{}", a.name);
         }
+    }
+
+    /// Without one of the mark's own events, an install is missing, whatever else is there.
+    #[test]
+    fn an_install_without_a_mark_event_is_missing() {
+        let a = &ADAPTERS[1];
+        let home = temp_home("mark-event-gone");
+        fs::create_dir_all(home.join(a.dir)).unwrap();
+        let mut config = a.merged(json!({}), EXE);
+        config["hooks"].as_object_mut().unwrap().remove("Stop");
+        fs::write(home.join(a.file), serde_json::to_string_pretty(&config).unwrap()).unwrap();
+        assert_eq!(a.state_in(&home, EXE), AgentHooks::Missing);
+        let _ = fs::remove_dir_all(home);
     }
 
     #[test]

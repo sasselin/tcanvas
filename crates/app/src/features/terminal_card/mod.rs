@@ -964,7 +964,26 @@ impl TerminalCards {
             let width = galley.size().x + 2.0 * SIZE_CHIP_PAD;
             size_chip(title_rect.min.x + tabs::LEFT, right, width).map(|x| (galley, width, x))
         });
-        let tabs_right = chip.as_ref().map_or(right, |(_, _, x)| x - SIZE_CHIP_GAP);
+        // What its coding agent used, left of the text size chip: its room is kept before the tabs'
+        // too, but only while they keep room for a name (`usage_chip`).
+        let usage_right = chip.as_ref().map_or(right, |(_, _, x)| x - 6.0);
+        // The branch badge comes first: the chip leaves it its room (its label, icon, padding, gap).
+        let badge_room = world
+            .card_worktrees
+            .get(&id)
+            .map_or(0.0, |w| title_painter.layout_no_wrap(badge_label(w), FontId::proportional(11.0), theme::TEXT).size().x + BADGE_ICON + 2.0 * BADGE_PAD + SIZE_CHIP_GAP);
+        let usage = world.card_usage.get(&id).and_then(|u| {
+            let font = FontId::proportional(11.0);
+            let full = title_painter.layout_no_wrap(u.chip.clone(), font.clone(), theme::TEXT_DIM);
+            let short = title_painter.layout_no_wrap(u.chip_short.clone(), font, theme::TEXT_DIM);
+            let (x, whole) = usage_chip(title_rect.min.x + tabs::LEFT + badge_room, usage_right, full.size().x + 2.0 * SIZE_CHIP_PAD, short.size().x + 2.0 * SIZE_CHIP_PAD)?;
+            Some((if whole { full } else { short }, x, u))
+        });
+        let tabs_right = match (&usage, &chip) {
+            (Some((_, x, _)), _) => x - SIZE_CHIP_GAP,
+            (None, Some((_, _, x))) => x - SIZE_CHIP_GAP,
+            (None, None) => right,
+        };
         // The tabs of the tile, left to right, before anything else on the bar.
         let strip = tabs::tabs_ui(ui, world, &id, tabs, title_rect, tabs_right, events);
         for (card, resp) in &strip.menus {
@@ -995,14 +1014,24 @@ impl TerminalCards {
             r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &a11y));
             right = x - 8.0;
         }
+        if let Some((galley, x, u)) = usage {
+            let size = galley.size();
+            let rect = Rect::from_min_size(pos2(x, dot.y - size.y / 2.0 - 2.0), vec2(size.x + 2.0 * SIZE_CHIP_PAD, size.y + 4.0));
+            title_painter.rect_filled(rect, CornerRadius::same((rect.height() / 2.0).min(255.0) as u8), BADGE_BG);
+            title_painter.galley(pos2(x + SIZE_CHIP_PAD, dot.y - size.y / 2.0), galley, theme::TEXT_DIM);
+            // Hover only: the title bar underneath keeps clicks and drags.
+            let r = ui.interact(rect, eid.with("usage"), Sense::hover()).on_hover_text(&u.hint);
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &u.a11y));
+            right = x - 8.0;
+        }
         let card = &world.cards[i];
         let prompt = header_prompt(card);
         let cwd = card.current_cwd().map(|cwd| title_painter.layout_no_wrap(cwd.to_string(), FontId::proportional(11.0), theme::TEXT_DIM));
         // Branch badge: the git worktree the card's folder is in.
         let worktree = world.card_worktrees.get(&id);
-        let badge_pad = 6.0;
+        let badge_pad = BADGE_PAD;
         // Its branch icon, with the gap after it.
-        let badge_icon = 14.0;
+        let badge_icon = BADGE_ICON;
         let badge = worktree.map(|w| (badge_label(w), w)).map(|(label, w)| (title_painter.layout_no_wrap(label.clone(), FontId::proportional(11.0), theme::TEXT), label, w));
         // The task the card was started for: `#ref title`, its title elided first.
         let task = world.card_tasks.get(&id).cloned();
@@ -1814,6 +1843,26 @@ fn size_chip(tabs_start: f32, right: f32, width: f32) -> Option<f32> {
     (x - SIZE_CHIP_GAP - SIZE_CHIP_TABS_MIN >= tabs_start).then_some(x)
 }
 
+/// The branch badge: its icon with the gap after it, and the room around its label.
+const BADGE_ICON: f32 = 14.0;
+const BADGE_PAD: f32 = 6.0;
+
+/// What the tabs keep at least next to the usage chip with its model and tokens, then next to its
+/// cost alone (beside the room of a branch badge, which comes first): below, it goes, before the
+/// tabs' names shrink much.
+const USAGE_TABS_FULL: f32 = 220.0;
+const USAGE_TABS_SHORT: f32 = 140.0;
+
+/// Where the usage chip starts, against `right` (the buttons, or the text size chip), and whether
+/// it says everything (`full` wide) or its cost alone (`short` wide). `None`: too narrow for it and a
+/// tab with a readable name.
+fn usage_chip(tabs_start: f32, right: f32, full: f32, short: f32) -> Option<(f32, bool)> {
+    if right - full - SIZE_CHIP_GAP - USAGE_TABS_FULL >= tabs_start {
+        return Some((right - full, true));
+    }
+    (right - short - SIZE_CHIP_GAP - USAGE_TABS_SHORT >= tabs_start).then_some((right - short, false))
+}
+
 /// Height of a strip at the bottom of a card (screen points).
 const BANNER_H: f32 = 34.0;
 
@@ -1947,6 +1996,7 @@ mod tests {
                 activity: false,
                 hooks_outdated: false,
                 shell: None,
+                usage: false,
             }),
             &mut world,
             &mut vec![],
@@ -2164,6 +2214,7 @@ mod tests {
                 activity: false,
                 hooks_outdated: false,
                 shell: None,
+                usage: false,
             }),
             &mut world,
             &mut vec![],
@@ -2447,6 +2498,16 @@ mod tests {
         assert_eq!(badge_label(&linked), "feat/invoice…nd-rounding · invoices");
         let detached = CardWorktree { linked: Some("a-very-long-worktree-folder".into()), branch: None, ..main };
         assert_eq!(badge_label(&detached), "HEAD détachée · a-very-l…-folder");
+    }
+
+    #[test]
+    fn the_usage_chip_says_less_then_goes_as_the_title_bar_narrows() {
+        // 100 wide with everything, 40 with its cost alone.
+        assert_eq!(usage_chip(0.0, 1000.0, 100.0, 40.0), Some((900.0, true)));
+        assert_eq!(usage_chip(0.0, 100.0 + SIZE_CHIP_GAP + USAGE_TABS_FULL, 100.0, 40.0), Some((SIZE_CHIP_GAP + USAGE_TABS_FULL, true)));
+        assert_eq!(usage_chip(0.0, 99.0 + SIZE_CHIP_GAP + USAGE_TABS_FULL, 100.0, 40.0), Some((59.0 + SIZE_CHIP_GAP + USAGE_TABS_FULL, false)), "the cost alone");
+        assert_eq!(usage_chip(0.0, 40.0 + SIZE_CHIP_GAP + USAGE_TABS_SHORT, 100.0, 40.0), Some((SIZE_CHIP_GAP + USAGE_TABS_SHORT, false)));
+        assert_eq!(usage_chip(0.0, 39.0 + SIZE_CHIP_GAP + USAGE_TABS_SHORT, 100.0, 40.0), None, "gone: the tabs keep a name");
     }
 
     #[test]

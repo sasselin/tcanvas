@@ -282,7 +282,7 @@ fn notes_ui(ui: &mut Ui, world: &World, input: &Input<'_>, area: Rect, column: b
         child.add_space(8.0);
         let resp = child.add(egui::Button::new(t().activity_show_all).min_size(vec2(0.0, 30.0)));
         if widgets::named(resp, t().activity_show_all).clicked() {
-            out.events.push(Event::SetSettings(Settings { activity_only_active: false, ..world.settings }));
+            out.events.push(Event::SetSettings(Settings { activity_only_active: false, ..world.settings.clone() }));
         }
     } else if !column && (world.projects.is_empty() || input.agents.is_empty()) {
         // The column says it when it shows.

@@ -405,6 +405,7 @@ fn missing_shell_hooks_can_be_installed_from_the_status_bar() {
             activity: false,
             hooks_outdated: false,
             shell: None,
+            usage: false,
         })
     };
     let installs = |h: &Harness<'_, App>| h.state().agent_sent().iter().filter(|c| **c == protocol::AgentCmd::InstallHooks).count();
@@ -3014,6 +3015,7 @@ fn group_with_messages(h: &mut Harness<'_, App>, messages: &[(&str, &str, bool)]
             activity: false,
             hooks_outdated: false,
             shell: None,
+            usage: false,
         }),
         Event::Agent(AgentEvent::Session(SessionInfo {
             session,
@@ -3927,6 +3929,7 @@ fn agent_hello(h: &mut Harness<'_, App>) {
         activity: false,
         hooks_outdated: false,
         shell: None,
+        usage: false,
     });
     h.state_mut().dispatch(vec![hello]);
 }
@@ -4335,6 +4338,7 @@ fn the_tasks_panel_in_english() {
         activity: false,
         hooks_outdated: false,
         shell: None,
+        usage: false,
     });
     h.state_mut().dispatch(vec![hello]);
     steps(&mut h, 3);
@@ -4358,6 +4362,7 @@ fn coding_agents_get_the_tasks_only_once_enabled_from_the_panel() {
             activity: false,
             hooks_outdated: false,
             shell: None,
+            usage: false,
         })
     };
     for (lang, missing, on, enable, disable) in [
@@ -6035,6 +6040,7 @@ fn starting_tasks_needs_bash_or_zsh_and_a_safe_command() {
         activity: false,
         hooks_outdated: false,
         shell: Some(protocol::ShellKind::Fish),
+        usage: false,
     });
     h.state_mut().dispatch(vec![fish, task_board("p-shop", shop_tasks())]);
     steps(&mut h, 3);
@@ -6977,6 +6983,7 @@ fn an_older_agent_disables_review_and_merges_tags_and_crossed_histories_are_said
             activity: false,
             hooks_outdated: false,
             shell: None,
+            usage: false,
         })
     };
     h.state_mut().dispatch(vec![hello(false), shop_worktrees("p-shop"), folder_changes("p-shop", "/home/me/shop", "main")]);
@@ -7296,6 +7303,7 @@ fn the_merge_button_says_why_it_cannot_merge() {
         activity: false,
         hooks_outdated: false,
         shell: None,
+        usage: false,
     })]);
     steps(&mut h, 3);
     answer_review(&mut h, "p-shop", Some(ahead), None);
@@ -9510,7 +9518,7 @@ fn a_reply_in_english() {
 
 /// What the settings window holds, from the world.
 fn settings_of(h: &Harness<'_, App>) -> tcanvas::features::settings::Settings {
-    h.state().world.settings
+    h.state().world.settings.clone()
 }
 
 #[test]
@@ -9823,7 +9831,8 @@ fn the_settings_window_fits_a_small_window_in_both_languages() {
         h.set_size(Vec2::new(700.0, 600.0));
         steps(&mut h, 3);
         let screen = h.ctx.content_rect();
-        for (section, shown) in [(Section::General, &labels[..4]), (Section::Layout, &[labels[0], labels[1], labels[2], labels[4], labels[5]][..])] {
+        let costs: &[&str] = if lang == Lang::Fr { &["Coûts", "Ajouter un modèle", "Revenir aux prix par défaut"] } else { &["Costs", "Add a model", "Reset to the defaults"] };
+        for (section, shown) in [(Section::General, &labels[..4]), (Section::Layout, &[labels[0], labels[1], labels[2], labels[4], labels[5]][..]), (Section::Costs, costs)] {
             h.state_mut().dispatch(vec![Event::OpenSettings(section)]);
             steps(&mut h, 4);
             for label in shown {
@@ -10472,7 +10481,7 @@ fn the_layout_button_sits_before_terminal_and_names_itself_in_english() {
 fn b2b_scene(h: &mut Harness<'_, App>, names: &[&str]) -> (String, Vec<String>) {
     let project = tiles_scene(h);
     h.set_size(Vec2::new(2200.0, 1300.0));
-    let mut settings = h.state().world.settings;
+    let mut settings = h.state().world.settings.clone();
     settings.min_tile = tcanvas::features::settings::MinTile::Small;
     h.state_mut().dispatch(vec![Event::SetSettings(settings)]);
     steps(h, 2);
@@ -10599,7 +10608,7 @@ fn full_screen_closes_the_drawer_which_can_be_reopened_without_leaving_it() {
     steps(&mut h, 3);
     ctrl_shift(&h, Key::T);
     steps(&mut h, 3);
-    let mut settings = h.state().world.settings;
+    let mut settings = h.state().world.settings.clone();
     settings.close_drawer_in_full_screen = false;
     h.state_mut().dispatch(vec![Event::SetSettings(settings)]);
     ctrl_shift(&h, Key::Z);
@@ -10664,9 +10673,9 @@ fn full_screen_text_grows_only_with_its_setting_off_by_default() {
     // By default full screen keeps the terminal's own text size (the factor is measured all the same).
     assert!(!h.state().world.settings.larger_text_in_full_screen);
     assert_eq!(scale(&h), 1.0, "unchanged by default");
-    let mut settings = h.state().world.settings;
+    let mut settings = h.state().world.settings.clone();
     settings.larger_text_in_full_screen = true;
-    h.state_mut().dispatch(vec![Event::SetSettings(settings)]);
+    h.state_mut().dispatch(vec![Event::SetSettings(settings.clone())]);
     steps(&mut h, 2);
     let expected = ((h.state().room().width() - 8.0) / (tile + 8.0)).clamp(1.0, 1.8);
     assert!((tiles.full_screen_factor - expected).abs() < 0.02 && tiles.full_screen_factor > 1.0, "{} {expected}", tiles.full_screen_factor);
@@ -10674,11 +10683,11 @@ fn full_screen_text_grows_only_with_its_setting_off_by_default() {
 
     // The setting unticked while full screen: as in its tile, at once; ticked again, larger again.
     settings.larger_text_in_full_screen = false;
-    h.state_mut().dispatch(vec![Event::SetSettings(settings)]);
+    h.state_mut().dispatch(vec![Event::SetSettings(settings.clone())]);
     steps(&mut h, 2);
     assert_eq!((b2b_tiles(&h, &project).full_screen.as_deref(), scale(&h)), (Some(b.as_str()), 1.0));
     settings.larger_text_in_full_screen = true;
-    h.state_mut().dispatch(vec![Event::SetSettings(settings)]);
+    h.state_mut().dispatch(vec![Event::SetSettings(settings.clone())]);
     assert!(scale(&h) > 1.0);
     ctrl_shift(&h, Key::Z);
     steps(&mut h, 2);
@@ -10867,7 +10876,7 @@ fn a_split_that_would_be_too_small_becomes_a_tab() {
     let dir = temp_dir("b2b-split-tab");
     let mut h = harness(&dir);
     let (project, ids) = b2b_scene(&mut h, &["api"]);
-    let mut settings = h.state().world.settings;
+    let mut settings = h.state().world.settings.clone();
     settings.min_tile = tcanvas::features::settings::MinTile::Large;
     h.state_mut().dispatch(vec![Event::SetSettings(settings)]);
     h.set_size(Vec2::new(1400.0, 900.0));
@@ -11160,6 +11169,27 @@ fn the_text_size_shows_however_long_the_tab_names_are() {
     assert!(chip.max.x <= full.min.x, "left of the buttons");
 }
 
+/// A card whose session's coding agent used `input` tokens of `model`.
+fn card_with_usage(h: &mut Harness<'_, App>, name: &str, model: &str, input: u64) -> String {
+    let id = add_card(h, name, Pos2::ZERO);
+    let session = h.state().world.card(&id).unwrap().session();
+    let tokens = protocol::Tokens { input, output: input / 10, cache_read: input * 4, cache_write: 0 };
+    let usage = protocol::SessionUsage {
+        session,
+        source: protocol::UsageSource::ClaudeCode,
+        agent_session: format!("s-{name}"),
+        model: Some(model.into()),
+        conversation: vec![protocol::ModelTokens { model: model.into(), tokens }],
+        task: None,
+        task_since_ms: None,
+        subagents: vec![],
+        recent: vec![],
+    };
+    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Usage(Box::new(usage)))]);
+    steps(h, 2);
+    id
+}
+
 // --- The activity view ---
 
 /// A terminal of the open project ("terminals") that runs Claude Code, at work, and what it does.
@@ -11177,6 +11207,212 @@ fn agent_at_work(h: &mut Harness<'_, App>) -> String {
     });
     h.state_mut().activity.feed(ActivityInput::SubagentStarted { card: id.clone(), id: "a7".into(), kind: "Explore".into() });
     id
+}
+
+#[test]
+fn a_card_shows_its_model_and_cost_and_the_header_its_projects_total() {
+    let dir = temp_dir("usage");
+    let mut h = harness(&dir);
+    let api = card_with_usage(&mut h, "api", "claude-opus-5-5", 1_000_000);
+    card_with_usage(&mut h, "web", "claude-sonnet-5-5", 2_000_000);
+    steps(&mut h, 2);
+    // 1M input at $4, 100k output at $20, 4M cache reads at $0.20: $6.80.
+    let chip = h.get_by_label("Utilisation de l'agent de code : Opus 5.5, 5,1 M jetons, ~6,80 $ (estimation au prix de l'API)").rect();
+    let card = screen_of(&h, &api);
+    assert!(card.contains_rect(chip) && chip.max.y <= card.min.y + 29.0, "in the title bar: {chip:?} {card:?}");
+    // Its hover text gives every figure and says it is an estimate.
+    h.hover_at(chip.center());
+    steps(&mut h, 60);
+    assert!(h.query_by_label_contains("Estimation au prix de l'API").is_some());
+    // The project: both cards ($6.80 + 2M at $2, 200k at $10, 8M at $0.10 = $6.80 + $6.80).
+    let total = h.get_by_label("Utilisation du projet : 15 M jetons, ~13,60 $ (estimation au prix de l'API)").rect();
+    assert!(total.max.y <= 52.0 + 1.0, "in the header: {total:?}");
+    h.hover_at(total.center());
+    steps(&mut h, 60);
+    assert!(h.query_by_label_contains("Les terminaux de ce projet").is_some(), "the project's hover says what it adds up");
+
+    // Changed prices apply at once.
+    let mut settings = h.state().world.settings.clone();
+    settings.prices = tcanvas::features::settings::PriceTable(vec![tcanvas::features::settings::PriceRow::new("opus", 1.0, 0.0, 0.0, 0.0)]);
+    h.state_mut().dispatch(vec![Event::SetSettings(settings)]);
+    steps(&mut h, 2);
+    assert!(h.query_by_label_contains("Opus 5.5, 5,1 M jetons, ~1,00 $").is_some());
+    assert!(h.query_by_label_contains("Utilisation du projet : 15 M jetons, ~1,00 $+").is_some(), "Sonnet has no price now: the total says it is more");
+
+    // The terminal goes: its numbers too.
+    let session = h.state().world.card(&api).unwrap().session();
+    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Gone { session })]);
+    steps(&mut h, 2);
+    assert!(h.query_by_label_contains("Opus 5.5").is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_narrow_title_bar_shows_the_cost_alone_then_nothing() {
+    let dir = temp_dir("usage-narrow");
+    let mut h = harness(&dir);
+    let id = card_with_usage(&mut h, "api", "claude-opus-5-5", 1_000_000);
+    add_card(&mut h, "web", Pos2::ZERO);
+    let project = h.state().world.card(&id).unwrap().project.clone().unwrap();
+    let mut seen = Vec::new();
+    for ratio in [0.5, 0.3, 0.15] {
+        h.state_mut().world.tiles_mut(&project).unwrap().set_ratio(&[], ratio);
+        steps(&mut h, 2);
+        let node = h.query_by_label_contains("Utilisation de l'agent de code");
+        if let Some(node) = &node {
+            assert!(screen_of(&h, &id).contains_rect(node.rect()), "inside its card at {ratio}");
+        }
+        seen.push(node.is_some());
+    }
+    assert_eq!(seen, [true, true, false], "shown while the tabs keep a name");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn usage_in_english() {
+    let dir = temp_dir("usage-en");
+    let mut h = harness_in(&dir, Lang::En);
+    card_with_usage(&mut h, "api", "claude-opus-5-5", 1_000_000);
+    assert!(h.query_by_label("Coding agent usage: Opus 5.5, 5.1M tokens, ~$6.80 (API-equivalent estimate)").is_some());
+    assert!(h.query_by_label("Project usage: 5.1M tokens, ~$6.80 (API-equivalent estimate)").is_some());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_price_table_is_edited_in_the_settings() {
+    use tcanvas::features::settings::{PriceTable, Section};
+    let dir = temp_dir("usage-prices");
+    let mut h = harness(&dir);
+    h.state_mut().dispatch(vec![Event::OpenSettings(Section::Costs)]);
+    steps(&mut h, 3);
+    let rows = PriceTable::default().0.len();
+    h.get_by_label("Ajouter un modèle").click();
+    // Scrolled to, smoothly.
+    steps(&mut h, 40);
+    assert!(h.query_by_label(&format!("Retirer la rangée {}", rows + 1)).is_some(), "a row without a pattern is named by its place");
+    // A row without its pattern stays in the window, not in the settings.
+    assert_eq!(h.state().world.settings.prices.0.len(), rows);
+    // The new row's pattern field has the keyboard.
+    let field = h.get_all_by_role(egui::accesskit::Role::TextInput).last().expect("the new row's field").rect();
+    assert!(h.ctx.content_rect().contains_rect(field), "in view: {field:?}");
+    h.get_all_by_role(egui::accesskit::Role::TextInput).last().unwrap().type_text("llama");
+    steps(&mut h, 3);
+    let prices = &h.state().world.settings.prices;
+    assert_eq!((prices.0.len(), prices.0.last().unwrap().pattern.as_str()), (rows + 1, "llama"));
+    h.get_by_label("Retirer les prix de llama").click();
+    steps(&mut h, 3);
+    assert!(h.state().world.settings.prices.is_default());
+    h.get_by_label("Retirer les prix de gpt-5").click();
+    steps(&mut h, 3);
+    assert_eq!(h.state().world.settings.prices.0.len(), rows - 1);
+    h.state_mut().save_now();
+    let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("layout.json")).unwrap()).unwrap();
+    assert_eq!(saved["settings"]["prices"].as_array().map(Vec::len), Some(rows - 1), "a changed table is saved");
+    h.get_by_label("Revenir aux prix par défaut").click();
+    steps(&mut h, 3);
+    assert!(h.state().world.settings.prices.is_default());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_projects_usage_gives_way_in_a_crowded_header_and_never_overlaps() {
+    for lang in [Lang::Fr, Lang::En] {
+        let dir = temp_dir(&format!("usage-header-{lang:?}"));
+        let mut h = harness_in(&dir, lang);
+        let (name, main) = crowded_header(&mut h);
+        let session = h.state().world.card(&main).unwrap().session();
+        let model = "claude-opus-5-5".to_string();
+        let tokens = protocol::Tokens { input: 123_456_789, output: 9_876_543, cache_read: 987_654_321, cache_write: 12_345_678 };
+        let usage = protocol::SessionUsage {
+            session,
+            source: protocol::UsageSource::ClaudeCode,
+            agent_session: "s-crowded".into(),
+            model: Some(model.clone()),
+            conversation: vec![protocol::ModelTokens { model, tokens }],
+            task: None,
+            task_since_ms: None,
+            subagents: vec![],
+            recent: vec![],
+        };
+        h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Usage(Box::new(usage)))]);
+        let prefix = if lang == Lang::Fr { "Utilisation du projet" } else { "Project usage" };
+        let mut widths = Vec::new();
+        for (width, expanded) in [(2400.0, false), (1480.0, false), (1200.0, false), (1000.0, false), (900.0, false), (900.0, true), (640.0, false), (640.0, true)] {
+            h.set_size(Vec2::new(width, 700.0));
+            steps(&mut h, 3);
+            if expanded {
+                h.get_by_label(i18n::t().expand_rail).click();
+                steps(&mut h, 3);
+            }
+            let buttons = header_buttons(&h);
+            let total = h.query_by_label_contains(prefix).map(|n| n.rect());
+            let what = format!("{lang:?} {width} {expanded}: {total:?} {buttons:?}");
+            if let Some(total) = total {
+                assert!(header_rect(&h).expand(0.5).contains_rect(total), "inside the header: {what}");
+                assert!(buttons.iter().all(|(_, r)| !r.shrink(0.5).intersects(total)), "over no button: {what}");
+            }
+            // What never goes from the header is still there.
+            let has = |part: &str| buttons.iter().any(|(n, _)| n.starts_with(part));
+            let t = i18n::t();
+            for part in [&project_title(&name), &project_menu(&name), t.new_terminal_button] {
+                assert!(has(part), "{part}: {what}");
+            }
+            widths.push(total.map_or(0.0, |r| r.width()));
+            if expanded {
+                h.get_by_label(i18n::t().collapse_rail).click();
+                steps(&mut h, 3);
+            }
+        }
+        assert!(widths[0] > 0.0, "shown in a wide window: {widths:?}");
+        let collapsed: Vec<f32> = [0, 1, 2, 3, 4, 6].iter().map(|i| widths[*i]).collect();
+        assert!(collapsed.windows(2).all(|w| w[0] >= w[1]), "it only gives way as the window narrows: {widths:?}");
+        // Between whole and gone, a width shows the cost alone.
+        let mut sizes = Vec::new();
+        for width in (1480..=2400).rev().step_by(20) {
+            h.set_size(Vec2::new(width as f32, 700.0));
+            steps(&mut h, 3);
+            let size = h.query_by_label_contains(prefix).map_or(0.0, |n| n.rect().width());
+            if sizes.last() != Some(&size) {
+                sizes.push(size);
+            }
+        }
+        assert!(sizes.len() == 3 && sizes[0] > sizes[1] && sizes[1] > 0.0 && sizes[2] == 0.0, "whole, the cost alone, gone: {sizes:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn a_narrow_title_bar_in_english_shows_the_cost_alone_then_nothing() {
+    let dir = temp_dir("usage-narrow-en");
+    let mut h = harness_in(&dir, Lang::En);
+    let id = card_with_usage(&mut h, "api", "claude-opus-5-5", 1_000_000);
+    add_card(&mut h, "web", Pos2::ZERO);
+    let project = h.state().world.card(&id).unwrap().project.clone().unwrap();
+    let mut seen = Vec::new();
+    for ratio in [0.5, 0.3, 0.15] {
+        h.state_mut().world.tiles_mut(&project).unwrap().set_ratio(&[], ratio);
+        steps(&mut h, 2);
+        let node = h.query_by_label("Coding agent usage: Opus 5.5, 5.1M tokens, ~$6.80 (API-equivalent estimate)").map(|n| n.rect());
+        if let Some(chip) = node {
+            let card = screen_of(&h, &id);
+            assert!(card.contains_rect(chip), "inside its card at {ratio}");
+            let full = widget_rect(&h, "Full screen api");
+            assert!(chip.max.x <= full.min.x, "left of the buttons at {ratio}");
+        }
+        seen.push(node.map(|r| r.width()));
+    }
+    assert!(seen[0].is_some() && seen[2].is_none(), "{seen:?}");
+    if let (Some(wide), Some(narrow)) = (seen[0], seen[1]) {
+        assert!(narrow < wide, "the cost alone is narrower: {seen:?}");
+    }
+    // In a narrow window too, the a11y name says everything, whatever the chip shows.
+    h.set_size(Vec2::new(640.0, 700.0));
+    h.state_mut().world.tiles_mut(&project).unwrap().set_ratio(&[], 0.5);
+    steps(&mut h, 3);
+    if let Some(chip) = h.query_by_label_contains("Coding agent usage").map(|n| n.rect()) {
+        assert!(screen_of(&h, &id).contains_rect(chip));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -11250,7 +11486,7 @@ fn a_double_click_on_an_agent_of_the_activity_view_goes_to_its_terminal() {
     let mut h = harness(&dir);
     let id = agent_at_work(&mut h);
     // Still: the node stays where it is laid out.
-    let mut settings = h.state().world.settings;
+    let mut settings = h.state().world.settings.clone();
     settings.animate_activity = false;
     h.state_mut().dispatch(vec![Event::SetSettings(settings), Event::ToggleActivity]);
     steps(&mut h, 5);
@@ -11665,9 +11901,9 @@ fn a_still_or_closed_activity_view_asks_for_no_frame() {
     steps(&mut h, 3);
     assert!(h.run_ok().is_none(), "animated: frames keep coming");
     // Still: drawn once laid out, then nothing.
-    let mut settings = h.state().world.settings;
+    let mut settings = h.state().world.settings.clone();
     settings.animate_activity = false;
-    h.state_mut().dispatch(vec![Event::SetSettings(settings)]);
+    h.state_mut().dispatch(vec![Event::SetSettings(settings.clone())]);
     steps(&mut h, 3);
     assert!(h.run_ok().is_some(), "still: no frame asked for");
     assert!(h.state().world.activity_open);
@@ -11779,6 +12015,7 @@ fn activity_hello(h: &mut Harness<'_, App>, activity: bool) {
         activity,
         hooks_outdated: false,
         shell: None,
+        usage: false,
     });
     h.state_mut().dispatch(vec![hello]);
 }
@@ -12163,7 +12400,7 @@ fn opening_the_activity_view_gives_up_a_terminal_waiting_for_its_place() {
     let dir = temp_dir("activity-pending");
     let mut h = harness(&dir);
     agent_at_work(&mut h);
-    let mut settings = h.state().world.settings;
+    let mut settings = h.state().world.settings.clone();
     settings.placement = Placement::Ask;
     h.state_mut().dispatch(vec![Event::SetSettings(settings)]);
     let before = h.state().world.cards.len();

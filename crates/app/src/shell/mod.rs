@@ -37,6 +37,7 @@ use crate::features::tasks::Tasks;
 use crate::features::terminal_card::{Launcher, TerminalCards};
 use crate::features::tiles;
 use crate::features::updates::Updates;
+use crate::features::usage::Usage;
 use crate::features::wires::{self, Wires};
 use crate::features::worktrees::Worktrees;
 use crate::features::worktrees::menu::ButtonWidths;
@@ -79,6 +80,7 @@ pub struct App {
     agent: AgentLink,
     persistence: Persistence,
     pub updates: Updates,
+    usage: Usage,
     shortcuts: Vec<Shortcut>,
     held_key: HeldKey,
     /// Escape was pressed while a tile was dragged or a new terminal waited for its place: it
@@ -124,6 +126,7 @@ impl App {
             notifications: Notifications::new(ctx.clone(), config.os_toasts),
             agent: AgentLink::new(ctx.clone(), config.agent),
             updates: Updates::new(ctx.clone(), &config.config_dir, version::current(), config.update_check),
+            usage: Usage::default(),
             persistence,
             shortcuts: Vec::new(),
             held_key: HeldKey::default(),
@@ -311,6 +314,7 @@ impl App {
         self.notifications.poll(&ctx, &mut events);
         self.notifications.acknowledge_watched(&mut self.world);
         self.queue.poll(&mut self.world);
+        self.usage.poll(&mut self.world);
         self.updates.poll(&mut events);
 
         // The rail first: it takes the whole height, on the left of everything else.
@@ -477,7 +481,8 @@ impl App {
             let branch = worktrees.button_widths(ui, world);
             let links = Wires::chip_widths(ui, world);
             let full_screen = tiles::header::wanted(ui, world);
-            let wanted = header::Wanted { branch: branch.map(|b| [b.branch, b.others, b.fixed]), full_screen, ..projects.header_wanted(ui, p) };
+            let usage = Usage::header_wanted(ui, world, &p.id);
+            let wanted = header::Wanted { branch: branch.map(|b| [b.branch, b.others, b.fixed]), full_screen, usage, ..projects.header_wanted(ui, p) };
             let fit = header::fit(ui.available_width(), &wanted, |room| wires::split_links(&links, room), |chips| wires::row_width(&links, chips));
             ui.horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing.x = header::GAP;
@@ -491,6 +496,9 @@ impl App {
                 }
                 if let Some(width) = fit.folder {
                     projects.folder_ui(ui, world, p, width, events);
+                }
+                if let Some(full) = fit.usage {
+                    Usage::header_ui(ui, world, &p.id, full);
                 }
                 ui.scope(|ui| wires.header_ui(ui, world, fit.chips, events));
             });
@@ -601,6 +609,7 @@ impl App {
             self.queue.handle(&ev, w);
             self.activity.handle(&ev, w, &mut out);
             self.updates.handle(&ev);
+            self.usage.handle(&ev);
             self.shortcuts_help.handle(&ev);
             self.settings.handle(&ev, w);
             tiles::handle(&ev, w, &mut out);
