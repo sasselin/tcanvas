@@ -11517,6 +11517,76 @@ fn the_activity_view_in_english() {
     assert!(h.query_by_label("Go to its terminal").is_some() && h.query_by_label("Open project").is_some());
 }
 
+/// The token counts of `agent_at_work`'s card: this task 1.5M input tokens of Opus 5.5 ($4 per
+/// million), a third of it by its subagent `a7`, a request just now; today 2M in its terminal, 0.25M
+/// in a closed one of its folder, 0.25M elsewhere.
+fn agent_usage(h: &mut Harness<'_, App>, id: &str) {
+    let session = h.state().world.card(id).unwrap().session();
+    let opus = |input: u64| vec![protocol::ModelTokens { model: "claude-opus-5-5".into(), tokens: protocol::Tokens { input, ..Default::default() } }];
+    let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    let usage = protocol::SessionUsage {
+        session: session.clone(),
+        source: protocol::UsageSource::ClaudeCode,
+        agent_session: "4f1c".into(),
+        model: Some("claude-opus-5-5".into()),
+        conversation: opus(2_000_000),
+        task: Some(opus(1_500_000)),
+        task_since_ms: Some(now_ms - 60_000),
+        subagents: vec![protocol::SubagentUsage { id: "a7".into(), agent_type: Some("Explore".into()), model: None, total: opus(500_000), task: opus(500_000), last_at_ms: now_ms }],
+        recent: vec![protocol::ModelRequest { at_ms: now_ms, model: "claude-opus-5-5".into(), subagent: None, tokens: protocol::Tokens { input: 30_000, ..Default::default() } }],
+    };
+    let day = |session: &str, cwd: Option<&str>, input| protocol::DayUsage { session: session.into(), source: protocol::UsageSource::ClaudeCode, cwd: cwd.map(String::from), tokens: opus(input) };
+    let today = AgentEvent::UsageToday {
+        day: "2026-12-19".into(),
+        since_ms: now_ms - 3_600_000,
+        sessions: vec![day(&session, None, 2_000_000), day("tc_closed", Some("/home/me/api/src"), 250_000), day("", Some("/srv/elsewhere"), 250_000)],
+    };
+    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Usage(Box::new(usage))), Event::Agent(today)]);
+}
+
+#[test]
+fn the_activity_view_shows_todays_tokens_and_cost_and_the_tasks() {
+    let dir = temp_dir("activity-usage");
+    let mut h = harness(&dir);
+    let id = agent_at_work(&mut h);
+    agent_usage(&mut h, &id);
+    ctrl_shift(&h, Key::A);
+    steps(&mut h, 5);
+    let book = h.state().activity.usage();
+    assert_eq!(book.agents[&id].task.input, 1_000_000, "the agent's own part of the task");
+    // Today: every session, closed ones included; its line of the last minute.
+    assert!(h.query_by_label("AUJOURD'HUI").is_some());
+    assert!(h.query_by_label("10,00 $").is_some(), "today's cost");
+    assert!(h.query_by_label("2,5M jetons").is_some(), "today's tokens");
+    assert!(h.query_by_label("Jetons de la dernière minute").is_some());
+    assert!(h.query_by_label("30k jetons / min").is_some());
+    // By project: the closed terminal of its folder counts in it, not the one elsewhere.
+    assert!(h.query_by_label("9,00 $").is_some(), "the project's cost today");
+    // Selected: the task with its subagents, and the subagent's own cost.
+    h.get_by_label_contains("Agent Claude Code, terminals").click();
+    steps(&mut h, 3);
+    assert!(h.query_by_label("Cette tâche").is_some());
+    assert!(h.query_by_label("6,00 $").is_some(), "this task, its subagent included");
+    assert!(h.query_by_label("dont 2,00 $ en sous-agents").is_some());
+    assert!(h.query_by_label("2,00 $").is_some(), "the live subagent's cost");
+    assert!(h.query_by_label_contains("Opus 5.5").is_some(), "its model");
+}
+
+#[test]
+fn the_activity_views_tokens_in_english() {
+    let dir = temp_dir("activity-usage-en");
+    let mut h = harness_in(&dir, Lang::En);
+    let id = agent_at_work(&mut h);
+    agent_usage(&mut h, &id);
+    ctrl_shift(&h, Key::A);
+    steps(&mut h, 5);
+    assert!(h.query_by_label("$10.00").is_some() && h.query_by_label("2.5M tokens").is_some());
+    assert!(h.query_by_label("Tokens over the last minute").is_some());
+    h.get_by_label_contains("Claude Code agent, terminals").click();
+    steps(&mut h, 3);
+    assert!(h.query_by_label("incl. $2.00 in subagents").is_some());
+}
+
 // --- The activity view: edges, other states of the app, many agents ---
 
 /// A terminal of `project` that runs Claude Code, with this status.

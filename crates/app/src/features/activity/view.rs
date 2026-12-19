@@ -239,7 +239,7 @@ pub fn show(ui: &mut Ui, world: &World, input: Input<'_>, layout: &mut Layout, l
     out.moving = place(&scene, layout, laid_out, input.graph.revision, area.size(), input.animate);
     let at = |k: &NodeKey| layout.pos(k).map(|p| area.min + p);
     out.hovered = nodes_ui(ui, world, &scene, &input, &at, &mut out);
-    paint(ui, world, &scene, &input, &at, area, out.hovered.as_ref());
+    paint(ui, &scene, &input, &at, area, out.hovered.as_ref());
     legend_ui(ui, legend, !input.usage.is_empty());
     if let Some(column) = column {
         column_ui(ui, world, &input, column, &mut out);
@@ -411,7 +411,7 @@ impl Labels<'_> {
     }
 }
 
-fn paint(ui: &Ui, world: &World, scene: &Scene, input: &Input<'_>, at: &dyn Fn(&NodeKey) -> Option<Pos2>, area: Rect, focus: Option<&NodeKey>) {
+fn paint(ui: &Ui, scene: &Scene, input: &Input<'_>, at: &dyn Fn(&NodeKey) -> Option<Pos2>, area: Rect, focus: Option<&NodeKey>) {
     let p = ui.painter().with_clip_rect(area);
     let near: Vec<NodeKey> = focus.map(|k| scene.neighborhood(k)).unwrap_or_default();
     let dim = |k: &NodeKey| if focus.is_none() || near.contains(k) { 1.0 } else { DIMMED };
@@ -419,31 +419,42 @@ fn paint(ui: &Ui, world: &World, scene: &Scene, input: &Input<'_>, at: &dyn Fn(&
     let breath = if input.animate { 0.5 + 0.5 * (t_now * 2.6).sin() } else { 1.0 };
     let selected = input.selected;
     let book = input.usage;
-    let per_minute = |card: &str| book.agents.get(card).map_or(0, |a| a.requests.iter().filter(|(t, _)| input.now - t < graph::MINUTE).map(|(_, n)| *n).fold(0u64, u64::saturating_add));
+    let per_minute = |card: &str, subagent: Option<&str>| book.agents.get(card).map_or(0, |a| a.tokens_per_minute(input.now, subagent));
+    // The thicker a line, the more tokens flow through it in the last minute.
+    let thickness = |tokens: u64, base: f32| base + ((tokens as f32) / 20_000.0).sqrt().min(3.0);
 
     // Links first, under the nodes.
     for l in &scene.links {
         let (Some(a), Some(b)) = (at(&l.from), at(&l.to)) else { continue };
         let alpha = scene.node(&l.to).map_or(1.0, |n| n.alpha) * dim(&l.from).min(dim(&l.to));
         let (width, color) = match (&l.from, &l.to) {
-            (NodeKey::Hub(_), NodeKey::Agent(card)) => {
-                let tokens = per_minute(card);
-                (1.2 + ((tokens as f32) / 20_000.0).sqrt().min(3.0), theme::IDLE)
-            }
-            (_, NodeKey::Subagent(..)) => (1.0, theme::RUNNING),
+            (NodeKey::Hub(_), NodeKey::Agent(card)) => (thickness(per_minute(card, None), 1.2), theme::IDLE),
+            (_, NodeKey::Subagent(card, id)) => (thickness(per_minute(card, Some(id)), 1.0), theme::RUNNING),
             _ => (0.8, theme::LINE),
         };
         p.line_segment([a, b], Stroke::new(width, color.gamma_multiply(0.55 * alpha)));
     }
-    // Grains of the model requests, up the line from the project to its agent.
+    // Grains of the model requests: up the line from the project to its agent, or from the agent to
+    // the subagent that made it while that one is drawn.
     if input.animate {
+        let drawn = |card: &str, id: &str| scene.links.iter().any(|l| matches!(&l.to, NodeKey::Subagent(c, s) if c == card && s == id));
         for l in &scene.links {
-            let (NodeKey::Hub(_), NodeKey::Agent(card)) = (&l.from, &l.to) else { continue };
+            let (card, subagent) = match (&l.from, &l.to) {
+                (NodeKey::Hub(_), NodeKey::Agent(card)) => (card, None),
+                (NodeKey::Agent(_), NodeKey::Subagent(card, id)) => (card, Some(id.as_str())),
+                _ => continue,
+            };
             let (Some(a), Some(b)) = (at(&l.from), at(&l.to)) else { continue };
-            for (time, _) in book.agents.get(card).map(|u| u.requests.as_slice()).unwrap_or_default() {
-                let along = ((input.now - time) / GRAIN_LIFE) as f32;
-                if (0.0..1.0).contains(&along) {
-                    p.circle_filled(a.lerp(b, along), 1.6, theme::TEXT_DIM.gamma_multiply(dim(&l.to) * (1.0 - along)));
+            for r in book.agents.get(card).map(|u| u.requests.as_slice()).unwrap_or_default() {
+                let mine = match (subagent, r.subagent.as_deref()) {
+                    (None, None) => true,
+                    (None, Some(id)) => !drawn(card, id),
+                    (Some(id), Some(of)) => id == of,
+                    (Some(_), None) => false,
+                };
+                let along = ((input.now - r.at) / GRAIN_LIFE) as f32;
+                if mine && (0.0..1.0).contains(&along) {
+                    p.circle_filled(a.lerp(b, along), 1.6 + (r.tokens as f32 / 40_000.0).sqrt().min(1.4), theme::TEXT_DIM.gamma_multiply(dim(&l.to) * (1.0 - along)));
                 }
             }
         }
@@ -494,13 +505,13 @@ fn paint(ui: &Ui, world: &World, scene: &Scene, input: &Input<'_>, at: &dyn Fn(&
         }
     }
 
-    labels_ui(ui, &p, world, scene, input, at, area, focus, &near);
+    labels_ui(ui, &p, scene, input, at, area, focus, &near);
 }
 
 /// The words next to the nodes: hub names (and costs) first, then the selection and what is hovered,
 /// then waits, agents, subagents, files.
 #[allow(clippy::too_many_arguments)]
-fn labels_ui(ui: &Ui, p: &Painter, world: &World, scene: &Scene, input: &Input<'_>, at: &dyn Fn(&NodeKey) -> Option<Pos2>, area: Rect, focus: Option<&NodeKey>, near: &[NodeKey]) {
+fn labels_ui(ui: &Ui, p: &Painter, scene: &Scene, input: &Input<'_>, at: &dyn Fn(&NodeKey) -> Option<Pos2>, area: Rect, focus: Option<&NodeKey>, near: &[NodeKey]) {
     let dim = |k: &NodeKey| if focus.is_none() || near.contains(k) { 1.0 } else { DIMMED };
     let mono = |size: f32| FontId::monospace(size);
     let mut labels = Labels { ui, painter: p, area, taken: Vec::new() };
@@ -525,9 +536,7 @@ fn labels_ui(ui: &Ui, p: &Painter, world: &World, scene: &Scene, input: &Input<'
             NodeKey::Hub(p) => p.as_str(),
             _ => "",
         };
-        let cost = (!input.usage.is_empty())
-            .then(|| input.usage.agents.iter().filter(|(card, _)| world.card(card).and_then(|c| c.project.as_deref()) == Some(project)).fold(stats::Usage::default(), |s, (_, u)| s.plus(u.today)))
-            .and_then(|u| u.cost);
+        let cost = (!input.usage.is_empty()).then(|| input.usage.project_today(project)).filter(|u| u.tokens() > 0).and_then(|u| u.cost);
         if let Some(cost) = cost {
             let r = p.text(pos2(c.x, rect.max.y + 2.0), Align2::CENTER_TOP, (t().activity_cost)(cost), mono(12.0), theme::TEXT_DIM.gamma_multiply(k));
             labels.taken.push(r);
@@ -718,19 +727,19 @@ fn column_ui(ui: &mut Ui, world: &World, input: &Input<'_>, rect: Rect, out: &mu
     ui.spacing_mut().item_spacing.y = 6.0;
     egui::ScrollArea::vertical().id_salt("activity-column-scroll").auto_shrink([false, false]).show(ui, |ui| {
         if let Some(today) = stats::today(input.agents, input.usage, input.now) {
-            today_ui(ui, &today);
+            today_ui(ui, &today, &input.usage.per_minute_line(input.now, LINE_BINS));
             ui.add_space(6.0);
             ui.separator();
         }
         let selected = input.selected.and_then(|k| k.card()).and_then(|card| input.agents.iter().find(|a| a.card == card));
         match selected {
             Some(a) => selected_ui(ui, world, a, input, out),
-            None => by_project_ui(ui, world, input),
+            None => by_project_ui(ui, input),
         }
     });
 }
 
-fn today_ui(ui: &mut Ui, today: &stats::Today) {
+fn today_ui(ui: &mut Ui, today: &stats::Today, line: &[u64]) {
     egui::Sides::new().show(
         ui,
         |ui| heading(ui, t().activity_today),
@@ -745,25 +754,71 @@ fn today_ui(ui: &mut Ui, today: &stats::Today) {
         }
         ui.label(RichText::new(tokens).color(theme::TEXT_DIM));
     });
-    egui::Sides::new().show(
-        ui,
-        |ui| ui.label(RichText::new((t().activity_tokens_rate)(&(t().activity_compact)(today.tokens_per_minute))).small().color(theme::TEXT)),
-        |ui| {
-            if let Some(rate) = stats::cost_per_hour(today) {
-                ui.label(RichText::new((t().activity_cost_rate)(&(t().activity_cost)(rate))).small().color(theme::TEXT));
-            }
-        },
-    );
+    // The last minute: tokens per slice of it, then the pace.
+    Frame::new().fill(theme::BG).corner_radius(theme::RADIUS).inner_margin(Margin::symmetric(10, 8)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), LINE_H), Sense::hover());
+        per_minute_line(ui.painter(), rect, line);
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, t().activity_line_a11y));
+        egui::Sides::new().show(
+            ui,
+            |ui| ui.label(RichText::new((t().activity_tokens_rate)(&(t().activity_compact)(today.tokens_per_minute))).small().color(theme::TEXT)),
+            |ui| {
+                if let Some(rate) = stats::cost_per_hour(today) {
+                    ui.label(RichText::new((t().activity_cost_rate)(&(t().activity_cost)(rate))).small().color(theme::TEXT));
+                }
+            },
+        );
+    });
     ui.horizontal_wrapped(|ui| {
         for (kind, u) in &today.by_kind {
             let value = u.cost.map_or_else(|| (t().activity_compact)(u.tokens()), |c| (t().activity_cost)(c));
+            let (mark, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+            agent_shape(ui.painter(), *kind, mark.center(), 4.0, Some(theme::TEXT_DIM), Stroke::NONE);
             ui.label(RichText::new(format!("{} {value}", kind_name(*kind))).small().color(theme::TEXT_DIM));
+            ui.add_space(6.0);
         }
     });
 }
 
-fn by_project_ui(ui: &mut Ui, world: &World, input: &Input<'_>) {
-    let rows = stats::by_project(input.hubs, input.agents, |c| input.graph.tool_calls_per_minute_of(c, input.now), input.usage, |c| world.card(c).and_then(|c| c.project.clone()));
+/// Slices of the last minute in the column's line.
+const LINE_BINS: usize = 30;
+/// Height of that line.
+const LINE_H: f32 = 44.0;
+
+/// Tokens per slice of the last minute, oldest on the left, as a line over a faint area. Neutral: a
+/// pace is no status.
+fn per_minute_line(p: &Painter, rect: Rect, line: &[u64]) {
+    let top = line.iter().copied().max().unwrap_or(0);
+    if line.len() < 2 {
+        return;
+    }
+    let step = rect.width() / (line.len() - 1) as f32;
+    let points: Vec<Pos2> = line
+        .iter()
+        .enumerate()
+        .map(|(i, n)| {
+            let k = if top == 0 { 0.0 } else { (*n as f64 / top as f64) as f32 };
+            pos2(rect.left() + step * i as f32, rect.bottom() - 1.0 - k * (rect.height() - 2.0))
+        })
+        .collect();
+    for pair in points.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        let fill = egui::epaint::Mesh {
+            indices: vec![0, 1, 2, 1, 3, 2],
+            vertices: [a, b, pos2(a.x, rect.bottom()), pos2(b.x, rect.bottom())]
+                .into_iter()
+                .map(|pos| egui::epaint::Vertex { pos, uv: egui::epaint::WHITE_UV, color: theme::IDLE.gamma_multiply(0.18) })
+                .collect(),
+            ..Default::default()
+        };
+        p.add(fill);
+    }
+    p.add(egui::Shape::line(points, Stroke::new(1.5, theme::IDLE)));
+}
+
+fn by_project_ui(ui: &mut Ui, input: &Input<'_>) {
+    let rows = stats::by_project(input.hubs, input.agents, |c| input.graph.tool_calls_per_minute_of(c, input.now), input.usage);
     egui::Sides::new().show(
         ui,
         |ui| heading(ui, t().activity_by_project),

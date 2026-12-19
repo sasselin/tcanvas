@@ -1,7 +1,7 @@
 //! The figures of the activity view: its status bar, the column on its right and the selected
 //! agent. Pure. Agents, subagents, waits and tool calls come from the graph and the `World`; tokens
-//! and cost come from the token counts of each session (`UsageBook`), filled once they are counted:
-//! until then they are `None`, and the view shows no row for them.
+//! and cost come from the token counts of each session (`UsageBook`, made by `book`), filled once
+//! they are counted: until then they are `None`, and the view shows no row for them.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -44,9 +44,24 @@ impl Usage {
     }
 }
 
-/// What the token counts say of one card's agent.
+/// A model request of the last minute.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Request {
+    /// When, on the graph's clock.
+    pub at: f64,
+    pub tokens: u64,
+    /// The subagent that made it (`None`: the agent itself).
+    pub subagent: Option<String>,
+}
+
+/// What the token counts say of one card's agent (or of a session of the day without a terminal).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AgentUsage {
+    /// Its project (`None`: a closed session found in none).
+    pub project: Option<ProjectId>,
+    /// Which coding agent counted it, when known.
+    pub kind: Option<AgentKind>,
+    /// Its model, short (`Opus 5.5`).
     pub model: Option<String>,
     /// Since local midnight, its subagents included.
     pub today: Usage,
@@ -54,11 +69,19 @@ pub struct AgentUsage {
     pub task: Usage,
     /// This task's subagents, by id.
     pub subagents: BTreeMap<String, Usage>,
-    /// Tokens of each model request over the last minute, with its time (the graph's clock).
-    pub requests: Vec<(f64, u64)>,
+    /// Its model requests (its subagents' included) over the last minute, oldest first.
+    pub requests: Vec<Request>,
 }
 
-/// The token counts of every card's agent: empty until they are counted.
+impl AgentUsage {
+    /// Tokens of the requests in the minute before `now` (of `subagent` alone when given).
+    pub fn tokens_per_minute(&self, now: f64, subagent: Option<&str>) -> u64 {
+        self.requests.iter().filter(|r| now - r.at < super::graph::MINUTE && now >= r.at && (subagent.is_none() || r.subagent.as_deref() == subagent)).fold(0u64, |sum, r| sum.saturating_add(r.tokens))
+    }
+}
+
+/// The token counts of every card's agent (by card), and of the day's sessions without a terminal
+/// (by another key): empty until they are counted.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct UsageBook {
     pub agents: BTreeMap<CardId, AgentUsage>,
@@ -71,7 +94,30 @@ impl UsageBook {
 
     /// Tokens of the model requests over the last minute; `None` without counts.
     pub fn tokens_per_minute(&self, now: f64) -> Option<u64> {
-        (!self.is_empty()).then(|| self.agents.values().flat_map(|a| &a.requests).filter(|(t, _)| now - t < super::graph::MINUTE && now >= *t).fold(0u64, |sum, (_, n)| sum.saturating_add(*n)))
+        (!self.is_empty()).then(|| self.agents.values().fold(0u64, |sum, a| sum.saturating_add(a.tokens_per_minute(now, None))))
+    }
+
+    /// Tokens of each of the `bins` slices of the last minute before `now`, oldest first: the line
+    /// of the column.
+    pub fn per_minute_line(&self, now: f64, bins: usize) -> Vec<u64> {
+        let mut line = vec![0u64; bins];
+        if bins == 0 {
+            return line;
+        }
+        let width = super::graph::MINUTE / bins as f64;
+        for r in self.agents.values().flat_map(|a| &a.requests) {
+            let age = now - r.at;
+            if (0.0..super::graph::MINUTE).contains(&age) {
+                let i = bins - 1 - ((age / width) as usize).min(bins - 1);
+                line[i] = line[i].saturating_add(r.tokens);
+            }
+        }
+        line
+    }
+
+    /// Today in `project`.
+    pub fn project_today(&self, project: &str) -> Usage {
+        self.agents.values().filter(|u| u.project.as_deref() == Some(project)).fold(Usage::default(), |sum, u| sum.plus(u.today))
     }
 }
 
@@ -114,8 +160,8 @@ pub fn today(agents: &[AgentSeen], book: &UsageBook, now: f64) -> Option<Today> 
     let mut usage = Usage::default();
     for (card, u) in &book.agents {
         usage = usage.plus(u.today);
-        // A closed terminal's agent still counts today, of a kind no longer known.
-        let kind = agents.iter().find(|a| &a.card == card).map_or(AgentKind::Other, |a| a.kind);
+        // A closed terminal's agent still counts today, of the kind that counted it.
+        let kind = agents.iter().find(|a| &a.card == card).map(|a| a.kind).or(u.kind).unwrap_or(AgentKind::Other);
         let entry = by_kind.entry(kind).or_default();
         *entry = entry.plus(u.today);
     }
@@ -139,13 +185,12 @@ pub struct ProjectFigures {
 
 /// Every project with an agent, or counted today: the busiest first (most tokens today once they
 /// are counted, else most tool calls in the last minute), then by name.
-pub fn by_project(hubs: &[HubSeen], agents: &[AgentSeen], per_card_calls: impl Fn(&str) -> usize, book: &UsageBook, card_project: impl Fn(&str) -> Option<ProjectId>) -> Vec<ProjectFigures> {
+pub fn by_project(hubs: &[HubSeen], agents: &[AgentSeen], per_card_calls: impl Fn(&str) -> usize, book: &UsageBook) -> Vec<ProjectFigures> {
     let mut rows: Vec<ProjectFigures> = hubs
         .iter()
         .map(|h| {
             let mine: Vec<&AgentSeen> = agents.iter().filter(|a| a.project == h.project).collect();
-            let usage =
-                (!book.is_empty()).then(|| book.agents.iter().filter(|(card, _)| card_project(card).as_deref() == Some(h.project.as_str())).fold(Usage::default(), |sum, (_, u)| sum.plus(u.today)));
+            let usage = (!book.is_empty()).then(|| book.project_today(&h.project));
             ProjectFigures {
                 project: h.project.clone(),
                 name: h.name.clone(),
@@ -276,27 +321,33 @@ mod tests {
         let book = UsageBook::default();
         assert_eq!(today(&agents(), &book, 0.0), None);
         assert_eq!(task(&book, "c1"), None);
-        assert!(by_project(&hubs(), &agents(), |_| 0, &book, |_| None).iter().all(|r| r.usage.is_none()));
+        assert!(by_project(&hubs(), &agents(), |_| 0, &book).iter().all(|r| r.usage.is_none()));
     }
 
     #[test]
     fn today_adds_every_agent_by_kind() {
         let mut book = UsageBook::default();
-        book.agents.insert("c1".into(), AgentUsage { today: usage(100, 50, Some(1.5)), requests: vec![(50.0, 300), (0.0, 1000)], ..Default::default() });
-        book.agents.insert("c2".into(), AgentUsage { today: usage(10, 10, Some(0.5)), requests: vec![(55.0, 100)], ..Default::default() });
-        book.agents.insert("gone".into(), AgentUsage { today: usage(5, 5, Some(0.1)), ..Default::default() });
+        let req = |at: f64, tokens: u64| Request { at, tokens, subagent: None };
+        let api = Some("api".to_string());
+        book.agents.insert("c1".into(), AgentUsage { project: api.clone(), today: usage(100, 50, Some(1.5)), requests: vec![req(0.0, 1000), req(50.0, 300)], ..Default::default() });
+        book.agents.insert("c2".into(), AgentUsage { project: api, today: usage(10, 10, Some(0.5)), requests: vec![req(55.0, 100)], ..Default::default() });
+        book.agents.insert("gone".into(), AgentUsage { project: Some("web".into()), today: usage(5, 5, Some(0.1)), ..Default::default() });
+        book.agents.insert("day:0".into(), AgentUsage { kind: Some(AgentKind::Codex), today: usage(1, 1, Some(0.0)), ..Default::default() });
         let t = today(&agents(), &book, 60.0).expect("counted");
-        assert_eq!(t.usage.tokens(), 180);
+        assert_eq!(t.usage.tokens(), 182);
         assert!((t.usage.cost.unwrap() - 2.1).abs() < 1e-9);
         assert_eq!(
             t.by_kind.iter().map(|(k, u)| (*k, u.tokens())).collect::<Vec<_>>(),
-            vec![(AgentKind::ClaudeCode, 150), (AgentKind::Codex, 20), (AgentKind::Other, 10)],
-            "a closed terminal still counts today"
+            vec![(AgentKind::ClaudeCode, 150), (AgentKind::Codex, 22), (AgentKind::Other, 10)],
+            "a closed terminal still counts today, of the kind that counted it when known"
         );
+        assert_eq!(book.per_minute_line(60.0, 6), vec![0, 0, 0, 0, 300, 100], "oldest first, the last minute only");
+        assert_eq!(book.per_minute_line(105.0, 3), vec![400, 0, 0]);
+        assert_eq!(book.per_minute_line(60.0, 0), Vec::<u64>::new());
         assert_eq!(t.tokens_per_minute, 400, "the last minute only");
         let per_hour = cost_per_hour(&t).unwrap();
-        assert!((per_hour - 2.1 / 180.0 * 400.0 * 60.0).abs() < 1e-6);
-        let rows = by_project(&hubs(), &agents(), |_| 0, &book, |c| Some(if c == "gone" { "web".into() } else { "api".into() }));
+        assert!((per_hour - 2.1 / 182.0 * 400.0 * 60.0).abs() < 1e-6);
+        let rows = by_project(&hubs(), &agents(), |_| 0, &book);
         assert_eq!(rows.iter().map(|r| (r.name.as_str(), r.usage.map(|u| u.tokens()))).collect::<Vec<_>>(), vec![("api", Some(170)), ("web", Some(10))], "largest first");
     }
 
@@ -316,7 +367,7 @@ mod tests {
     #[test]
     fn projects_list_the_busiest_first() {
         let calls = |c: &str| if c == "c3" { 9 } else { 1 };
-        let rows = by_project(&hubs(), &agents(), calls, &UsageBook::default(), |_| None);
+        let rows = by_project(&hubs(), &agents(), calls, &UsageBook::default());
         assert_eq!(rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), vec!["web", "api"], "notes has no agent");
         assert_eq!((rows[0].agents, rows[0].running, rows[0].waiting, rows[0].tool_calls_per_minute), (2, 0, 1, 10));
         assert_eq!((rows[1].running, rows[1].waiting), (2, 0));

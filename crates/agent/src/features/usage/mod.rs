@@ -357,7 +357,7 @@ pub struct Ledger {
     written: HashSet<(String, Key, String)>,
     /// When the ledger started: requests older than a minute before are not sent as recent.
     started_ms: u64,
-    today_sent: Option<(String, Vec<DayUsage>)>,
+    today_sent: Option<(String, u64, Vec<DayUsage>)>,
 }
 
 impl Ledger {
@@ -597,9 +597,9 @@ impl Ledger {
             d.tokens.sort_by(|a, b| a.model.cmp(&b.model));
         }
         today.sort_by(|a, b| (&a.session, a.source as u8).cmp(&(&b.session, b.source as u8)));
-        let now = (day, today);
+        let now = (day, start, today);
         if self.today_sent.as_ref() != Some(&now) {
-            out.push(AgentEvent::UsageToday { day: now.0.clone(), sessions: now.1.clone() });
+            out.push(AgentEvent::UsageToday { day: now.0.clone(), since_ms: now.1, sessions: now.2.clone() });
             self.today_sent = Some(now);
         }
         out

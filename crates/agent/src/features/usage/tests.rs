@@ -302,8 +302,9 @@ fn past_midnight_yesterdays_requests_leave_today() {
     // A day later, the terminal closed: the conversation is done with, today is empty again.
     let later = midnight + 25 * 3_600_000;
     let events = tick(&mut ledger, &[], later);
-    let (day, sessions) = events.iter().find_map(|e| if let AgentEvent::UsageToday { day, sessions } = e { Some((day.clone(), sessions.clone())) } else { None }).unwrap();
-    assert_eq!((day, sessions.len()), (clock::local_day(later).0, 0));
+    let (day, since_ms, sessions) =
+        events.iter().find_map(|e| if let AgentEvent::UsageToday { day, since_ms, sessions } = e { Some((day.clone(), *since_ms, sessions.clone())) } else { None }).unwrap();
+    assert_eq!((day, since_ms, sessions.len()), (clock::local_day(later).0, clock::local_day(later).1, 0), "the day and its midnight");
     assert!(ledger.conversations.is_empty());
     let _ = fs::remove_dir_all(&root);
 }
