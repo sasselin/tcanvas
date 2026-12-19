@@ -787,6 +787,7 @@ mod tests {
         // A new agent's hello does the same.
         let id = send_creation(&mut s, &w, "r2", std::time::Instant::now());
         let hello = AgentEvent::Hello {
+            dispatch: false,
             version: "1".into(),
             hooks: protocol::Hooks::Installed,
             send_text: true,

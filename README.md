@@ -223,8 +223,10 @@ cargo build --release -p tcanvas -p tcanvas-agent
 Agent commands: `tcanvas-agent` (server mode, used by the app), `tcanvas-agent install-hooks
 [--tasks]`, `tcanvas-agent uninstall-hooks [--tasks]`, `tcanvas-agent hook <event>` (called by
 coding agent hooks), `tcanvas-agent hooks [bash|zsh]` (print the hooks without installing them),
-`tcanvas-agent kill <session>` (stop every process of a session, then the session itself), and
-`tcanvas-agent task <command>` (the current project's task list, see [Tasks](#tasks)).
+`tcanvas-agent kill <session>` (stop every process of a session, then the session itself),
+`tcanvas-agent task <command>` (the current project's task list, see [Tasks](#tasks)),
+`tcanvas-agent projects [--json]` and `tcanvas-agent install-dispatcher <folder>` (see
+[Dispatcher](#dispatcher)).
 
 ## Usage
 
@@ -521,6 +523,25 @@ moves it to active, and the end of a turn that committed, with the branch ahead 
 it to review. Nothing ever moves a task to done or canceled, and a status you set by hand stays
 until the agent's next prompt.
 
+### Dispatcher
+
+A dispatcher is one coding agent session (Claude Code) that knows every tcanvas project: tell it a
+job in plain words ("in shop, fix the invoice bug from the last email") and it finds the project,
+gathers the context with your own connectors and the project's code, writes one task there and
+starts it, as **Start** does. When something is missing it asks you instead of guessing. It starts
+work and never merges nor pushes: every result goes through your review.
+
+- The app shares its projects with WSL (`~/.local/share/tcanvas/projects.json`, only you can read
+  it); `tcanvas-agent projects` lists them.
+- Every `tcanvas-agent task` command takes `--project <name|id|folder>` to work on another
+  project's list.
+- `tcanvas-agent task start <ref> --project <p>` asks the running app to start a task (an inbox or
+  todo task with nothing to wait for). Refused when the app is not running, and limited: at most 6
+  starts an hour and 3 tasks started this way still running (not yet in review).
+- `tcanvas-agent install-dispatcher <folder>` prepares the dispatcher's own folder: the
+  `tcanvas-dispatch` skill in `<folder>/.claude/skills/` and a short `CLAUDE.md` (never in your
+  home's settings).
+
 ### "Your turn"
 
 ![The "Your turn" list at the top of the rail: a question waiting for an answer, a task to review, failed terminals, tasks ready to start](docs/screenshots/queue.png)
@@ -670,8 +691,8 @@ The end-to-end test opens a real terminal, types into it, checks the
 "waiting for input" status and the notification, **closes and reopens the app** and checks that it is the same shell, then closes
 the terminal. It also links a project to a temporary git repository, checks that a terminal from
 the project opens there and that a file written from that terminal shows up in the changes. Other
-end-to-end tests start a card with a command, send text to a session, apply a worktree recipe and
-start a task in its own worktree. They use a throwaway tmux server, throwaway git repositories and
+end-to-end tests start a card with a command, send text to a session, apply a worktree recipe,
+start a task in its own worktree, and ask the app to start one from the command line. They use a throwaway tmux server, throwaway git repositories and
 a scratch home, and never touch your sessions, repositories or settings.
 
 ## Contributing

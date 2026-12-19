@@ -393,6 +393,7 @@ fn missing_tmux_is_shown_in_the_status_bar() {
 fn missing_shell_hooks_can_be_installed_from_the_status_bar() {
     let hello = |hooks| {
         Event::Agent(AgentEvent::Hello {
+            dispatch: false,
             version: "1".into(),
             hooks,
             send_text: true,
@@ -3003,6 +3004,7 @@ fn group_with_messages(h: &mut Harness<'_, App>, messages: &[(&str, &str, bool)]
     let session = format!("tc_{id}");
     h.state_mut().dispatch(vec![
         Event::Agent(AgentEvent::Hello {
+            dispatch: false,
             version: "1".into(),
             hooks: protocol::Hooks::Installed,
             send_text: true,
@@ -3917,6 +3919,7 @@ fn shop_tasks() -> Vec<protocol::Task> {
 
 fn agent_hello(h: &mut Harness<'_, App>) {
     let hello = Event::Agent(AgentEvent::Hello {
+        dispatch: false,
         version: "1".into(),
         hooks: protocol::Hooks::Installed,
         send_text: true,
@@ -4326,6 +4329,7 @@ fn the_tasks_panel_in_english() {
     steps(&mut h, 2);
     // An older agent: said so.
     let hello = Event::Agent(AgentEvent::Hello {
+        dispatch: false,
         version: "0.1".into(),
         hooks: protocol::Hooks::Installed,
         send_text: true,
@@ -4350,6 +4354,7 @@ fn coding_agents_get_the_tasks_only_once_enabled_from_the_panel() {
     let sets = |h: &Harness<'_, App>| h.state().agent_sent().iter().filter_map(|c| if let protocol::AgentCmd::SetTaskHooks { enabled } = c { Some(*enabled) } else { None }).collect::<Vec<_>>();
     let hello = |task_hooks| {
         Event::Agent(AgentEvent::Hello {
+            dispatch: false,
             version: "1".into(),
             hooks: protocol::Hooks::Installed,
             send_text: true,
@@ -6028,6 +6033,7 @@ fn starting_tasks_needs_bash_or_zsh_and_a_safe_command() {
     start_group(&mut h);
     // The login shell is fish: Start is disabled, with the reason.
     let fish = Event::Agent(AgentEvent::Hello {
+        dispatch: false,
         version: "1".into(),
         hooks: protocol::Hooks::Installed,
         send_text: true,
@@ -6971,6 +6977,7 @@ fn an_older_agent_disables_review_and_merges_tags_and_crossed_histories_are_said
     shop_group(&mut h);
     let hello = |review| {
         Event::Agent(AgentEvent::Hello {
+            dispatch: false,
             version: "1".into(),
             hooks: protocol::Hooks::Installed,
             send_text: true,
@@ -7291,6 +7298,7 @@ fn the_merge_button_says_why_it_cannot_merge() {
     h.get_by_label("Annuler").click();
     steps(&mut h, 2);
     h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Hello {
+        dispatch: false,
         version: "1".into(),
         hooks: protocol::Hooks::Installed,
         send_text: true,
@@ -12212,6 +12220,7 @@ fn every_node_of_the_activity_view_has_its_own_name() {
 /// The agent says hello, sending the activity or not (an older one).
 fn activity_hello(h: &mut Harness<'_, App>, activity: bool) {
     let hello = Event::Agent(AgentEvent::Hello {
+        dispatch: false,
         version: "1".into(),
         hooks: protocol::Hooks::Installed,
         send_text: true,

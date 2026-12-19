@@ -1380,6 +1380,7 @@ mod tests {
 
     fn hello(tasks: bool) -> Event {
         Event::Agent(AgentEvent::Hello {
+            dispatch: false,
             version: "x".into(),
             hooks: protocol::Hooks::Installed,
             send_text: true,

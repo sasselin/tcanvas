@@ -42,8 +42,14 @@ fn marker(body: &str) -> String {
 }
 
 /// The skill's full text for the binary at `exe`, marker line included.
+#[cfg(test)]
 pub fn render(exe: &str) -> String {
-    let body = normalize(&TEMPLATE.replace("{{exe}}", exe));
+    render_from(TEMPLATE, exe)
+}
+
+/// The full text of the skill `template` (another skill of ours: the same marker and rules).
+pub fn render_from(template: &str, exe: &str) -> String {
+    let body = normalize(&template.replace("{{exe}}", exe));
     format!("{body}{}\n", marker(&body))
 }
 
@@ -70,9 +76,13 @@ fn untouched(text: &str) -> bool {
 }
 
 pub fn state_of(text: Option<&str>, exe: &str) -> SkillState {
+    state_from(TEMPLATE, text, exe)
+}
+
+fn state_from(template: &str, text: Option<&str>, exe: &str) -> SkillState {
     match text {
         None => SkillState::Missing,
-        Some(t) if normalize(t) == render(exe) => SkillState::Current,
+        Some(t) if normalize(t) == render_from(template, exe) => SkillState::Current,
         Some(t) if untouched(t) => SkillState::Outdated,
         Some(_) => SkillState::Edited,
     }
@@ -109,15 +119,20 @@ pub fn state_in(dir: &Path, exe: &str) -> SkillState {
 /// Writes the current skill into `dir` unless an edited one is there: atomically, through a
 /// symbolic link, the temporary file removed if anything fails.
 pub fn install_in(dir: &Path, exe: &str) -> io::Result<SkillChange> {
+    install_from(TEMPLATE, dir, exe)
+}
+
+/// `install_in` for the skill `template`.
+pub fn install_from(template: &str, dir: &Path, exe: &str) -> io::Result<SkillChange> {
     let file = dir.join(SKILL_FILE);
-    match state_of(read(&file)?.as_deref(), exe) {
+    match state_from(template, read(&file)?.as_deref(), exe) {
         SkillState::Current => Ok(SkillChange::Unchanged),
         SkillState::Edited => Ok(SkillChange::KeptEdited),
         SkillState::Missing | SkillState::Outdated => {
             fs::create_dir_all(dir)?;
             let target = fs::canonicalize(&file).unwrap_or(file);
             let tmp = target.with_file_name(format!(".{SKILL_FILE}.tcanvas-tmp"));
-            let written = fs::write(&tmp, render(exe)).and_then(|_| fs::rename(&tmp, &target));
+            let written = fs::write(&tmp, render_from(template, exe)).and_then(|_| fs::rename(&tmp, &target));
             if written.is_err() {
                 let _ = fs::remove_file(&tmp);
             }

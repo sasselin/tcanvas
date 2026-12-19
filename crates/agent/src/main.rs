@@ -13,7 +13,10 @@
 //! - `tcanvas-agent hooks [bash|zsh]`: prints the hooks without installing anything
 //! - `tcanvas-agent kill <session>`: stops every process of the session, then the session
 //! - `tcanvas-agent task <command>`: reads and appends to the current project's task list
-//!   (`task --help`); `task prime` is what coding agents get at the start of a session
+//!   (`task --help`); `task prime` is what coding agents get at the start of a session;
+//!   `--project <p>` works on another project's list, `task start` asks the app to start a task
+//! - `tcanvas-agent projects [--json]`: the tcanvas projects, as the app last shared them
+//! - `tcanvas-agent install-dispatcher <folder>`: the dispatcher's skill and `CLAUDE.md` in a folder
 //!
 //! In server mode, it also pastes text the app sends into a session (`AgentCmd::SendText`), and
 //! keeps the task lists of the watched folders (`features::tasks`), and sends the coding agents'
@@ -25,6 +28,7 @@ mod features {
     pub mod changes;
     pub mod cleanup;
     pub mod create;
+    pub mod dispatch;
     pub mod hooks;
     pub mod kill;
     pub mod merge;
@@ -85,8 +89,18 @@ fn main() -> std::io::Result<()> {
             let args: Vec<String> = std::env::args().skip(2).collect();
             std::process::exit(features::task_cli::main(&args));
         }
+        Some("projects") => {
+            let args: Vec<String> = std::env::args().skip(2).collect();
+            std::process::exit(features::dispatch::projects_main(&args));
+        }
+        Some("install-dispatcher") => {
+            let args: Vec<String> = std::env::args().skip(2).collect();
+            std::process::exit(features::dispatch::folder::main(&args));
+        }
         Some(other) => {
-            eprintln!("unknown command: {other}\nusage: tcanvas-agent [serve|install-hooks|uninstall-hooks|hook <event>|hooks [bash|zsh]|kill <session>|task <command>]");
+            eprintln!(
+                "unknown command: {other}\nusage: tcanvas-agent [serve|install-hooks|uninstall-hooks|hook <event>|hooks [bash|zsh]|kill <session>|task <command>|projects|install-dispatcher <folder>]"
+            );
             std::process::exit(2);
         }
     }

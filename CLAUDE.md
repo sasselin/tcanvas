@@ -27,13 +27,16 @@ Cargo workspace (`Cargo.toml`, edition 2024, resolver 3):
   worktrees (`PlanWorktree`, `CreateWorktree`, `RefreshWorktrees`, `Cleanup`, `WorktreeSizes`),
   tasks (`WatchTasks`, `EditTasks`, `AdoptTasks`, `SetTaskHooks`), `SendText`, review/merge
   (`Review`, `ReviewFiles`, `ReviewDiff`, `Merge`), and the activity (`WatchActivity` ->
-  `AgentEvent::Activity`, typed `ActivityEvent`s in `activity.rs`; `Hello::activity`). `task_command.rs` validates and expands the
+  `AgentEvent::Activity`, typed `ActivityEvent`s in `activity.rs`; `Hello::activity`), and the
+  dispatcher (`dispatch.rs`: `SetProjects`, `StartTaskRequest`/`StartTaskAnswer` with a typed
+  `StartRefusal`, `EnsureDispatcherFolder`/`DispatcherFolderReady`; `Hello::dispatch`). `task_command.rs` validates and expands the
   `{task}` placeholders of a task command (a whitelist, see "Git, home and data safety").
   `usage.rs`: token usage (`AgentEvent::Usage` per session, `UsageToday`; typed numbers, the app
   prices them).
 - `crates/agent` - binary `tcanvas-agent` (runs in WSL). Subcommands:
   `serve` (default), `install-hooks [--tasks]`, `uninstall-hooks [--tasks]`, `hook <event>`,
-  `hooks [bash|zsh]`, `kill <session>`, `task <list|show|add|note|status|dep|prime>`. Code in
+  `hooks [bash|zsh]`, `kill <session>`, `task <list|show|add|note|status|dep|start|prime>
+  [--project <p>]`, `projects [--json]`, `install-dispatcher <folder>`. Code in
   `src/features/*.rs`: serve loop, tmux access, status from tmux + /proc, `timing` (last command
   from the shell hooks' marks), shell hooks (`hooks`), coding agent hooks (`agent_hooks`), git
   changes, session kill, `activity` (the per-pane activity journal the hook writes, tailed by
@@ -43,7 +46,15 @@ Cargo workspace (`Cargo.toml`, edition 2024, resolver 3):
   `task_skill` (the `tcanvas-tasks` skill, `task_skill.md`), `usage/` (tokens of the coding agents,
   on its own thread: Claude Code transcripts and their subagents' read as they grow (`tail.rs`),
   Codex's `PostModelRequest` hook file per pane (`codex.rs`), the day's list of conversations seen
-  that lets "today" survive a restart; all under `~/.local/state/tcanvas/usage/`).
+  that lets "today" survive a restart; all under `~/.local/state/tcanvas/usage/`), and `dispatch/`
+  (the dispatcher: `mod.rs` the projects file `~/.local/share/tcanvas/projects.json`, written on
+  `SetProjects`, and `--project` resolution; `spool.rs` the start requests in
+  `~/.local/share/tcanvas/requests/` (0700; `<id>.request`/`<id>.answer`, 0600, atomic, never read
+  through a link; `serve` holds `.serve.lock` while it answers, so `task start` knows when no app is
+  there); `watch.rs` `serve`'s thread checking each request (project, task startable, one pending
+  per task, limits: 6 starts an hour and 3 running, recorded in `requests/.starts.json`) before
+  `StartTaskRequest`; `folder.rs` and `skill.md` the `tcanvas-dispatch` skill and `CLAUDE.md` of
+  the dispatcher's folder, never written into the home itself).
 - Coding agents (Claude Code, Codex, Gemini CLI, Copilot CLI, Qwen Code) report `working`,
   `ready` (turn over, a message is expected), `asking` (a permission, a choice, anything
   unknown) or `background` (turn over, but a subagent, monitor, workflow or teammate it started
@@ -197,7 +208,7 @@ Every slice ships with automated tests; a feature is not finished without them.
 - **Unit tests**: inline `#[cfg(test)] mod tests` next to the pure logic (input mapping,
   tile tree, layout, persistence, protocol round trips, agent parsing, ...).
 - **Agent integration tests** (`crates/agent/tests/live_*.rs`: tmux, changes, agent hooks,
-  activity, send, worktrees, create, recipe, cleanup, review, merge, tasks, task CLI): a real tmux server
+  activity, send, worktrees, create, recipe, cleanup, review, merge, tasks, task CLI, dispatch): a real tmux server
   on a throwaway socket via `TCANVAS_TMUX_SOCKET`, throwaway git repositories with
   `GIT_CONFIG_GLOBAL=/dev/null` and `GIT_CONFIG_NOSYSTEM=1`, and a scratch `HOME` (plus
   `TCANVAS_TEST_HOME`) wherever something writes to the home.
@@ -349,6 +360,10 @@ pull request with what was done about each (fixed, or why not).
   never written. Nothing is undone there automatically: a failed fast-forward is reported, with
   the commands to finish or go back. Nothing is ever pushed or fetched.
 - Cleanup deletes only after the user's confirmation, and never forces git (`--force`, `-D`).
+- A start asked from the command line (`task start`) is a trust boundary: the agent checks it and
+  its limits before the app sees it, and the app decides (it may refuse: `Disabled`). The
+  dispatcher's skill and `CLAUDE.md` go only into its own folder (`install-dispatcher`;
+  `EnsureDispatcherFolder` only under the home, never the home itself, never through a link).
 - Task text and command text are data: never spliced into a command line. A task reaches its
   command only as exported variables (`TCANVAS_TASK`, `TCANVAS_TASK_REF`, `TCANVAS_TASK_TITLE`,
   `TCANVAS_TASK_FILE`), and a template names them only through placeholders that are whole

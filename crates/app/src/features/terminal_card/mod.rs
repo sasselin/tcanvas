@@ -1984,6 +1984,7 @@ mod tests {
         }
         cards.handle(
             &Event::Agent(AgentEvent::Hello {
+                dispatch: false,
                 version: "1".into(),
                 hooks: protocol::Hooks::Installed,
                 send_text: true,
@@ -2202,6 +2203,7 @@ mod tests {
         assert_eq!(outcome_of(&send(&mut cards, &mut world, &id, "x", true), &id).0, Some(SendOutcome::Refused(SendRefusal::NoAgent)));
         cards.handle(
             &Event::Agent(AgentEvent::Hello {
+                dispatch: false,
                 version: "0.1".into(),
                 hooks: protocol::Hooks::Installed,
                 send_text: false,
