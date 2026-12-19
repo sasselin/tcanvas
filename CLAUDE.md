@@ -365,13 +365,18 @@ pull request with what was done about each (fixed, or why not).
   its hooks stays one only while the foreground command it was told under runs. A tool call of a
   subagent never seen starts that subagent under its agent; a task names its subagent by the id the
   agent reports (`delegated_to`), else only the one stopped and unnamed subagent it can be, never one
-  that runs. The status bar's last event is one of an agent shown, within `ACTIVE_GRACE`. Text from the journals is untrusted:
+  that runs; a task told before its subagent's start is kept for it (`pending_tasks`), and a start
+  told late keeps it. A subagent's name is its task when told (cut to `view::TITLE_CHARS` on the
+  graph and in the details, whole in its accessibility name and tooltip), its type second; else its
+  type; its rank among the same name tells them apart. The status bar's last event is one of an agent shown, within `ACTIVE_GRACE`. Text from the journals is untrusted:
   `graph::shown` writes invisible characters out and cuts it before it is drawn or named. A click
   selects only while its column shows (760 points); a terminal that opens by itself (a worktree's, a
   task's) leaves the view open; Ctrl+Shift+F, Z and the arrows wait; a drawer tab's shortcut closes
   the view and shows that tab. "Only active projects" (its header, `Settings::activity_only_active`)
   hides the projects where no agent works, waits for the user or did anything for 5 minutes
-  (`stats::active_projects`). Wires link **groups**, not terminals, from
+  (`stats::active_projects`); the hubs shown then share the whole room (`Layout::center_hubs`,
+  `layout::arrangement`: centered rows), laid out again whenever that set changes, gliding there
+  (or at once when still). Without it each hub keeps its own place. Wires link **groups**, not terminals, from
   inside the open one: in the header, the **+** after its linked projects adds a link, right-click
   on one removes it (two are shown, the others are in the menu of "+N"). A terminal always belongs to a group (`World::recover_cards`).
 - **Tiles, not a canvas**: the open project's terminals share all the room between the header, the

@@ -12089,6 +12089,42 @@ fn the_activity_view_can_show_only_the_active_projects_and_keeps_the_choice() {
 }
 
 #[test]
+fn only_the_active_projects_share_the_whole_room() {
+    let dir = temp_dir("activity-only-active-centered");
+    let mut h = harness(&dir);
+    let quiet = add_project(&mut h, "quiet", Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 500.0)));
+    let busy = add_project(&mut h, "busy", Rect::from_min_size(pos2(0.0, 4000.0), Vec2::new(1400.0, 500.0)));
+    agent_in(&mut h, &quiet, "sleeper", TermStatus::Idle);
+    agent_in(&mut h, &busy, "worker", TermStatus::Running);
+    ctrl_shift(&h, Key::A);
+    steps(&mut h, 60);
+    let hub = |h: &Harness<'_, App>, p: &str| h.get_by_label(&format!("Projet {p}")).rect().center();
+    // All shown: the first project took the middle, the other a place of its own, away from it.
+    let (middle, own) = (hub(&h, "quiet"), hub(&h, "busy"));
+    assert!((middle.x - own.x).abs() > 100.0, "{middle:?} {own:?}");
+    // Only the active one: it glides to the middle of the room, alone.
+    h.get_by_label("Projets actifs seulement").click();
+    steps(&mut h, 2);
+    let gliding = hub(&h, "busy");
+    assert!((gliding.x - own.x).abs() < (middle.x - own.x).abs() - 1.0, "on its way: {gliding:?}");
+    steps(&mut h, 120);
+    let centered = hub(&h, "busy");
+    assert!((centered.x - middle.x).abs() < 2.0, "in the middle: {centered:?}, the middle {middle:?}");
+    // All again: each back to its own place.
+    h.get_by_label("Projets actifs seulement").click();
+    steps(&mut h, 120);
+    assert!((hub(&h, "busy") - own).length() < 2.0 && (hub(&h, "quiet") - middle).length() < 2.0);
+    // Still (no animation): there at once.
+    let settings = h.state().world.settings;
+    h.state_mut().dispatch(vec![Event::SetSettings(tcanvas::features::settings::Settings { animate_activity: false, ..settings })]);
+    steps(&mut h, 2);
+    h.get_by_label("Projets actifs seulement").click();
+    steps(&mut h, 3);
+    assert!((hub(&h, "busy").x - middle.x).abs() < 2.0);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn only_active_projects_in_english() {
     let dir = temp_dir("activity-only-active-en");
     let mut h = harness_in(&dir, Lang::En);

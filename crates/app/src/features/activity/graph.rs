@@ -411,8 +411,9 @@ pub enum NodeLook {
         action: Option<Action>,
         prompt: Option<String>,
     },
-    /// `name`: its type (empty: never told); `ordinal`: its rank among its agent's subagents of that
-    /// type (1 for the first), which tells them apart.
+    /// `name`: its type (empty: never told); `task`: what it was asked, its title when told;
+    /// `ordinal`: its rank among its agent's subagents of that title (1 for the first), which tells
+    /// them apart.
     Subagent {
         kind: AgentKind,
         name: String,
@@ -585,9 +586,14 @@ impl Graph {
                 self.cap_files();
             }
             ActivityInput::SubagentStarted { card, id, kind } => {
-                // The same id again: started anew.
+                // The same id again: started anew, keeping the task that named it (its start may be
+                // told after its first tool call, or after the task that went to it).
+                let named = self.subagents.iter().find(|s| s.card == card && s.id == id).and_then(|s| s.task.clone());
                 self.subagents.retain(|s| !(s.card == card && s.id == id));
                 self.start_subagent(&card, &id, &kind, at);
+                if let (Some(task), Some(s)) = (named, self.subagents.last_mut().filter(|s| s.card == card && s.id == id)) {
+                    s.task.get_or_insert(task);
+                }
                 let track = self.agents.entry(card).or_default();
                 track.last = track.last.max(at);
             }
@@ -760,9 +766,15 @@ impl Graph {
         self.subagents.iter().filter(|s| s.stopped.is_none()).count()
     }
 
-    /// A subagent's rank among its agent's subagents of the same type (1 for the first started).
+    /// A subagent's rank among its agent's subagents of the same name (1 for the first started): the
+    /// same task, or without a task the same type.
     pub fn ordinal(&self, s: &Subagent) -> usize {
-        self.subagents.iter().filter(|o| o.card == s.card && o.kind == s.kind && (o.started, &o.id) < (s.started, &s.id)).count() + 1
+        let same = |o: &Subagent| match (&s.task, &o.task) {
+            (Some(a), Some(b)) => a == b,
+            (None, None) => o.kind == s.kind,
+            _ => false,
+        };
+        self.subagents.iter().filter(|o| o.card == s.card && same(o) && (o.started, &o.id) < (s.started, &s.id)).count() + 1
     }
 
     pub fn files(&self) -> usize {
@@ -1024,6 +1036,49 @@ mod tests {
         // Another card's subagent of the same id is another one.
         g.apply(task("c2", "Elsewhere", Some("c")), 3.0);
         assert_eq!(task_of(&g, "c"), None);
+    }
+
+    #[test]
+    fn a_subagent_ends_named_by_its_task_whatever_the_order() {
+        let agents = [agent("c1", "api")];
+        let named = |g: &Graph, id: &str| match g.scene(&[hub("api")], &agents, 5.2).node(&NodeKey::Subagent("c1".into(), id.into())).map(|n| n.look.clone()) {
+            Some(NodeLook::Subagent { task, name, ordinal, .. }) => (task, name, ordinal),
+            other => panic!("{other:?}"),
+        };
+        let mut g = Graph::default();
+        // In the background: the task's answer comes at its launch, before or after its start.
+        g.apply(task("c1", "Resolve PR 111 merge conflicts", Some("bg1")), 1.0);
+        g.apply(ActivityInput::SubagentStarted { card: "c1".into(), id: "bg1".into(), kind: "general-purpose".into() }, 1.0);
+        g.apply(ActivityInput::SubagentStarted { card: "c1".into(), id: "bg2".into(), kind: "general-purpose".into() }, 2.0);
+        g.apply(task("c1", "Review the branch", Some("bg2")), 2.0);
+        // In the foreground: its answer comes once it is over.
+        g.apply(ActivityInput::SubagentStarted { card: "c1".into(), id: "fg".into(), kind: "general-purpose".into() }, 3.0);
+        g.apply(
+            ActivityInput::Tool {
+                card: "c1".into(),
+                subagent: Some("fg".into()),
+                subagent_kind: Some("general-purpose".into()),
+                tool: "Bash".into(),
+                target: Target::Command("make".into()),
+                failed: false,
+                delegated: None,
+            },
+            3.5,
+        );
+        g.apply(ActivityInput::SubagentStopped { card: "c1".into(), id: "fg".into() }, 4.0);
+        g.apply(task("c1", "Resolve PR 111 merge conflicts", Some("fg")), 4.0);
+        // Seen first by a tool call, then named, then its start told late: still named.
+        g.apply(
+            ActivityInput::Tool { card: "c1".into(), subagent: Some("late".into()), subagent_kind: None, tool: "Read".into(), target: Target::File("a.rs".into()), failed: false, delegated: None },
+            5.0,
+        );
+        g.apply(task("c1", "Read the docs", Some("late")), 5.0);
+        g.apply(ActivityInput::SubagentStarted { card: "c1".into(), id: "late".into(), kind: "Explore".into() }, 5.1);
+        let gp = "general-purpose".to_string();
+        assert_eq!(named(&g, "bg1"), (Some("Resolve PR 111 merge conflicts".into()), gp.clone(), 1));
+        assert_eq!(named(&g, "bg2"), (Some("Review the branch".into()), gp.clone(), 1), "its rank is among the same task, not the same type");
+        assert_eq!(named(&g, "fg"), (Some("Resolve PR 111 merge conflicts".into()), gp, 2), "the same task twice: told apart by its rank");
+        assert_eq!(named(&g, "late").0.as_deref(), Some("Read the docs"));
     }
 
     #[test]
