@@ -74,6 +74,8 @@ pub struct AgentLink {
     tmux_missing: Option<(String, Instant)>,
     /// "Install" was clicked and the agent has not answered yet.
     hooks_pending: bool,
+    /// With `Hooks::Missing`: only what an update adds is missing (`Hello::hooks_outdated`).
+    hooks_outdated: bool,
     hooks_error: Option<String>,
 }
 
@@ -95,6 +97,7 @@ impl AgentLink {
             install,
             tmux_missing: None,
             hooks_pending: false,
+            hooks_outdated: false,
             hooks_error: None,
         };
         link.start();
@@ -231,11 +234,13 @@ impl AgentLink {
                 _ => out.push(Notice { text: t().agent_starting.into(), hint: t().agent_starting_hint.into(), color: theme::TEXT_DIM, action: None }),
             },
             LinkState::Connected { hooks: Hooks::Missing } => {
+                // Outdated hooks get their own words: waits are noticed already.
+                let (why, label) = if self.hooks_outdated { (t().hooks_outdated_hint, t().update_hooks) } else { (t().hooks_missing_hint, t().install_hooks) };
                 let hint = match &self.hooks_error {
-                    Some(e) => format!("{}\n\n{}", t().hooks_missing_hint, (t().hooks_failed)(e)),
-                    None => t().hooks_missing_hint.to_string(),
+                    Some(e) => format!("{why}\n\n{}", (t().hooks_failed)(e)),
+                    None => why.to_string(),
                 };
-                let action = NoticeAction { label: t().install_hooks, enabled: !self.hooks_pending, kind: NoticeKind::InstallHooks };
+                let action = NoticeAction { label, enabled: !self.hooks_pending, kind: NoticeKind::InstallHooks };
                 out.push(Notice { text: t().hooks_missing.into(), hint, color: theme::WARNING, action: Some(action) });
             }
             LinkState::Failed(why) => {
@@ -266,12 +271,14 @@ impl AgentLink {
     pub fn handle(&mut self, ev: &Event, _world: &mut World, _out: &mut Vec<Event>) {
         match ev {
             Event::ToAgent(cmd) => self.send(cmd),
-            Event::Agent(AgentEvent::Hello { hooks, .. }) => {
+            Event::Agent(AgentEvent::Hello { hooks, hooks_outdated, .. }) => {
                 self.state = LinkState::Connected { hooks: *hooks };
+                self.hooks_outdated = *hooks_outdated;
                 self.hooks_pending = false;
             }
-            Event::Agent(AgentEvent::HooksChanged { hooks }) => {
+            Event::Agent(AgentEvent::HooksChanged { hooks, hooks_outdated }) => {
                 self.hooks_pending = false;
+                self.hooks_outdated = *hooks_outdated;
                 if let LinkState::Connected { hooks: h } = &mut self.state {
                     *h = *hooks;
                 }
@@ -337,6 +344,49 @@ mod tests {
         let failed = Event::Agent(AgentEvent::Error { problem: Problem::HooksFailed { detail: "read-only".into() } });
         link.handle(&failed, &mut World::default(), &mut vec![]);
         assert!(enabled(&mut link) && link.notices()[0].hint.contains("read-only"));
+    }
+
+    /// Hooks from an older version (only the activity's events miss) say so, not that waits go
+    /// unnoticed, and their button updates them with the same install.
+    #[test]
+    fn outdated_hooks_are_offered_as_an_update() {
+        for (lang, label) in [(Lang::En, "Update"), (Lang::Fr, "Mettre à jour")] {
+            i18n::set(lang);
+            let mut link = AgentLink::new(egui::Context::default(), AgentMode::Disabled);
+            let hello = |hooks_outdated| {
+                Event::Agent(AgentEvent::Hello {
+                    version: "1".into(),
+                    hooks: Hooks::Missing,
+                    send_text: true,
+                    tasks: true,
+                    task_hooks: None,
+                    task_links: true,
+                    worktree_refresh: true,
+                    review: true,
+                    merge: true,
+                    activity: true,
+                    hooks_outdated,
+                    shell: None,
+                    usage: true,
+                })
+            };
+            link.handle(&hello(true), &mut World::default(), &mut vec![]);
+            let notice = link.notices().pop().expect("a notice");
+            assert_eq!((notice.text.as_str(), notice.hint.as_str()), (t().hooks_missing, t().hooks_outdated_hint));
+            let action = notice.action.expect("a button");
+            assert_eq!((action.label, action.kind), (label, NoticeKind::InstallHooks));
+            link.act(action.kind);
+            assert_eq!(link.sent(), [AgentCmd::InstallHooks]);
+            // Still outdated after the install (a file that could not be written): the same words.
+            link.handle(&Event::Agent(AgentEvent::HooksChanged { hooks: Hooks::Missing, hooks_outdated: true }), &mut World::default(), &mut vec![]);
+            assert_eq!(link.notices()[0].hint, t().hooks_outdated_hint);
+            // An agent from before the flag: the whole hint.
+            link.handle(&hello(false), &mut World::default(), &mut vec![]);
+            let notice = link.notices().pop().expect("a notice");
+            assert_eq!((notice.hint.as_str(), notice.action.map(|a| a.label)), (t().hooks_missing_hint, Some(t().install_hooks)));
+            link.handle(&Event::Agent(AgentEvent::HooksChanged { hooks: Hooks::Installed, hooks_outdated: false }), &mut World::default(), &mut vec![]);
+            assert!(link.notices().is_empty());
+        }
     }
 
     /// The stop is sent without its text (`Msg::Closed(None)`) and said in the language of the thread

@@ -186,9 +186,10 @@ impl From<&Row> for Part {
 
 /// Text as a diff shows it: what would not be seen, or would change how the text around it reads
 /// (control characters, bidirectional marks, most zero-width ones), is written out as `<U+202E>`.
-/// Tabs stay, and so do the joiners that emoji and some scripts need.
+/// Tabs stay, and so do the joiners that emoji and some scripts need, and the selectors of an
+/// emoji's or a text's look (`U+FE0E`, `U+FE0F`).
 pub fn shown(text: &str) -> String {
-    let written = |c: char| !matches!(c, '\t' | '\u{200c}' | '\u{200d}') && widgets::is_hidden(c);
+    let written = |c: char| !matches!(c, '\t' | '\u{200c}' | '\u{200d}' | '\u{fe0e}' | '\u{fe0f}') && widgets::is_hidden(c);
     if !text.contains(written) {
         return text.to_string();
     }
@@ -835,6 +836,8 @@ mod tests {
         assert_eq!(shown("if \u{202e}x\u{2069}\u{7} \u{1b}[0m\u{feff}\u{200b}"), "if <U+202E>x<U+2069><U+0007> <U+001B>[0m<U+FEFF><U+200B>");
         assert_eq!(shown("a\rb"), "a<U+000D>b");
         assert_eq!(shown("\u{1f468}\u{200d}\u{1f4bb}"), "\u{1f468}\u{200d}\u{1f4bb}", "one emoji, not three");
+        assert_eq!(shown("\u{26a0}\u{fe0f} ok"), "\u{26a0}\u{fe0f} ok", "an emoji's look stays");
+        assert_eq!(shown("a\u{2028}b\u{e0041}c\u{e0100}"), "a<U+2028>b<U+E0041>c<U+E0100>", "a separator, a tag, a rare selector");
     }
 
     #[test]

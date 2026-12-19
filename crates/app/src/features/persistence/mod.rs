@@ -401,6 +401,8 @@ mod tests {
             min_tile: MinTile::Large,
             language: Language::En,
             prices: Default::default(),
+            animate_activity: false,
+            activity_only_active: true,
         };
         w
     }
@@ -633,7 +635,9 @@ mod tests {
                 close_drawer_in_full_screen: false,
                 min_tile: MinTile::Medium,
                 language: Language::System,
-                prices: Default::default()
+                prices: Default::default(),
+                animate_activity: true,
+                activity_only_active: false
             }
         );
         fs::remove_dir_all(dir).unwrap();

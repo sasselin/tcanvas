@@ -412,9 +412,24 @@ pub fn visible_text(text: &str) -> String {
     text.chars().map(|c| if c.is_control() { ' ' } else { c }).filter(|c| !is_hidden(*c)).collect::<String>().trim().to_string()
 }
 
-/// A control character, or an invisible one that reorders or hides what is drawn around it.
+/// A control character, or an invisible one that reorders or hides what is drawn around it: line
+/// and paragraph separators, tags (they can spell text nobody sees) and variation selectors
+/// included.
 pub fn is_hidden(c: char) -> bool {
-    c.is_control() || matches!(c, '\u{00ad}' | '\u{061c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+    c.is_control()
+        || matches!(
+            c,
+            '\u{00ad}'
+                | '\u{061c}'
+                | '\u{180e}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{2028}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}'
+                | '\u{fe00}'..='\u{fe0f}'
+                | '\u{feff}'
+                | '\u{e0000}'..='\u{e007f}'
+                | '\u{e0100}'..='\u{e01ef}'
+        )
 }
 
 /// The mark of a priority in a row (empty for none).

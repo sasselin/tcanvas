@@ -375,7 +375,7 @@ fn install_hooks_command_follows_the_users_shell() {
     let mut agent = Agent::spawn_with(&socket, &[("HOME", home_str), ("SHELL", "/bin/bash")]);
     agent.wait_for("Hello without hooks", |ev| matches!(ev, AgentEvent::Hello { hooks: Hooks::Missing, .. }));
     agent.send(&AgentCmd::InstallHooks);
-    agent.wait_for("hooks installed", |ev| matches!(ev, AgentEvent::HooksChanged { hooks: Hooks::Installed }));
+    agent.wait_for("hooks installed", |ev| matches!(ev, AgentEvent::HooksChanged { hooks: Hooks::Installed, hooks_outdated: false }));
     assert!(std::fs::read_to_string(home.join(".bashrc")).unwrap().contains(".config/tcanvas/hooks.bash"));
     drop(agent);
 

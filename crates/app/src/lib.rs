@@ -1,6 +1,7 @@
 //! tcanvas: all your WSL terminals, as tiles, project by project.
 
 pub mod features {
+    pub mod activity;
     pub mod agent_link;
     pub mod changes;
     pub mod drawer;

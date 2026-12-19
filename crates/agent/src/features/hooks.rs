@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use protocol::{Hooks, TaskHooks};
 
-use super::agent_hooks::{self, Part};
+use super::agent_hooks::{self, AgentHooks, Part};
 use super::task_skill::SkillChange;
 
 pub const ZSH_HOOKS: &str = r#"# tcanvas: command status (installed by `tcanvas-agent install-hooks`)
@@ -126,18 +126,21 @@ pub fn state_in(home: &Path, shell: Option<Shell>) -> Hooks {
 }
 
 /// Hooks state for the current user: the shell's, plus the coding agents' (see
-/// `agent_hooks`).
-pub fn state() -> Hooks {
+/// `agent_hooks`), and whether what misses is only what an update adds (`Hello::hooks_outdated`).
+pub fn state() -> (Hooks, bool) {
     let home = home();
-    combine(state_in(&home, user_shell_path().as_deref().and_then(Shell::from_path)), agent_hooks::all_installed(&home, &agent_hooks::current_exe()))
+    combine(state_in(&home, user_shell_path().as_deref().and_then(Shell::from_path)), agent_hooks::all_state(&home, &agent_hooks::current_exe()))
 }
 
-/// `agents`: `None` when no coding agent is installed, else whether all have our hooks.
-pub fn combine(shell: Hooks, agents: Option<bool>) -> Hooks {
+/// `agents`: `None` when no coding agent is installed, else the worst of their states. Outdated
+/// agent hooks are `Missing` (an older app knows no other word) with the flag set, unless
+/// something else misses too.
+pub fn combine(shell: Hooks, agents: Option<AgentHooks>) -> (Hooks, bool) {
     match (shell, agents) {
-        (Hooks::Unsupported, None) => Hooks::Unsupported,
-        (Hooks::Missing, _) | (_, Some(false)) => Hooks::Missing,
-        _ => Hooks::Installed,
+        (Hooks::Unsupported, None) => (Hooks::Unsupported, false),
+        (Hooks::Missing, _) | (_, Some(AgentHooks::Missing)) => (Hooks::Missing, false),
+        (_, Some(AgentHooks::Outdated)) => (Hooks::Missing, true),
+        _ => (Hooks::Installed, false),
     }
 }
 
@@ -307,14 +310,19 @@ mod tests {
 
     #[test]
     fn coding_agents_count_in_the_hooks_state() {
+        use AgentHooks as A;
         use Hooks::*;
-        assert_eq!(combine(Installed, None), Installed);
-        assert_eq!(combine(Installed, Some(true)), Installed);
-        assert_eq!(combine(Installed, Some(false)), Missing, "an agent without its hooks");
-        assert_eq!(combine(Missing, Some(true)), Missing);
-        assert_eq!(combine(Unsupported, None), Unsupported);
-        assert_eq!(combine(Unsupported, Some(false)), Missing, "fish user with Claude Code");
-        assert_eq!(combine(Unsupported, Some(true)), Installed);
+        assert_eq!(combine(Installed, None), (Installed, false));
+        assert_eq!(combine(Installed, Some(A::Installed)), (Installed, false));
+        assert_eq!(combine(Installed, Some(A::Missing)), (Missing, false), "an agent without its hooks");
+        assert_eq!(combine(Missing, Some(A::Installed)), (Missing, false));
+        assert_eq!(combine(Unsupported, None), (Unsupported, false));
+        assert_eq!(combine(Unsupported, Some(A::Missing)), (Missing, false), "fish user with Claude Code");
+        assert_eq!(combine(Unsupported, Some(A::Installed)), (Installed, false));
+        // Only the activity's events miss: waits are noticed already.
+        assert_eq!(combine(Installed, Some(A::Outdated)), (Missing, true));
+        assert_eq!(combine(Unsupported, Some(A::Outdated)), (Missing, true));
+        assert_eq!(combine(Missing, Some(A::Outdated)), (Missing, false), "the shell's hooks miss: the whole hint holds");
     }
 
     #[test]

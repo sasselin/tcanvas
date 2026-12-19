@@ -215,6 +215,12 @@ pub fn footer(ui: &mut Ui, rest: impl FnOnce(&mut Ui), events: &mut Vec<Event>) 
     });
 }
 
+/// A row of the rail above its footer (and above the rows added before it), drawn by `add`.
+pub fn above_footer(ui: &mut Ui, id: &'static str, add: impl FnOnce(&mut Ui)) {
+    let frame = Frame::new().fill(theme::SURFACE).inner_margin(Margin { left: SIDE as i8, right: SIDE as i8, top: 6, bottom: 6 });
+    Panel::bottom(id).resizable(false).show_separator_line(false).frame(frame).show(ui, add);
+}
+
 /// The group menu, drawn by the slice that owns it.
 pub type GroupMenu<'a> = &'a mut dyn FnMut(&mut Ui, &Project, &mut Vec<Event>);
 

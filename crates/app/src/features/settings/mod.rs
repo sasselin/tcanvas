@@ -120,6 +120,10 @@ pub struct Settings {
     /// until then, the defaults of the running version (newer models priced as they come).
     #[serde(skip_serializing_if = "PriceTable::is_default")]
     pub prices: PriceTable,
+    /// The activity view moves (sparks, glows, a layout that settles); off, it is drawn still.
+    pub animate_activity: bool,
+    /// The activity view shows only the projects at work (#110): set from its header.
+    pub activity_only_active: bool,
 }
 
 impl Default for Settings {
@@ -132,6 +136,8 @@ impl Default for Settings {
             min_tile: MinTile::Small,
             language: Language::System,
             prices: PriceTable::default(),
+            animate_activity: true,
+            activity_only_active: false,
         }
     }
 }
@@ -160,6 +166,8 @@ impl Settings {
             min_tile: field(value, "min_tile", d.min_tile),
             language: field(value, "language", d.language),
             prices: value.get("prices").map_or(d.prices, PriceTable::from_value),
+            animate_activity: field(value, "animate_activity", d.animate_activity),
+            activity_only_active: field(value, "activity_only_active", d.activity_only_active),
         }
     }
 
@@ -331,7 +339,7 @@ impl SettingsWindow {
     }
 }
 
-/// The "General" section: the language of the interface.
+/// The "General" section: the language of the interface, the activity view's motion.
 fn general_section(ui: &mut Ui, s: &mut Settings, forced: Option<Lang>, system: Lang) {
     ui.label(widgets::strong(t().settings_language, 14.0));
     // What `TCANVAS_LANG` forces shows as chosen, and cannot be changed.
@@ -350,6 +358,9 @@ fn general_section(ui: &mut Ui, s: &mut Settings, forced: Option<Lang>, system: 
     if forced.is_some() {
         ui.add(Label::new(RichText::new(t().settings_language_forced).small().color(theme::TEXT_DIM)).wrap());
     }
+    ui.add_space(10.0);
+    ui.checkbox(&mut s.animate_activity, t().settings_animate_activity);
+    help_line(ui, t().settings_animate_activity_help);
 }
 
 /// The "Layout" section.
@@ -485,6 +496,12 @@ mod tests {
         assert_eq!(s.min_tile.cells(), (40, 10));
         assert_eq!(s.keep_percent(), 60);
         assert_eq!(s.language, Language::System, "the system's, as before the setting");
+        assert!(s.animate_activity, "the activity view moves by default");
+        let still: Settings = serde_json::from_str(r#"{"animate_activity": false}"#).unwrap();
+        assert!(!still.animate_activity && !still.is_default());
+        assert!(!s.activity_only_active, "every project shown by default");
+        let only: Settings = serde_json::from_str(r#"{"activity_only_active": true}"#).unwrap();
+        assert!(only.activity_only_active && only.animate_activity);
         assert!(s.is_default());
     }
 
@@ -552,6 +569,8 @@ mod tests {
             min_tile: MinTile::Small,
             language: Language::Fr,
             prices: Default::default(),
+            animate_activity: false,
+            activity_only_active: true,
         };
         assert_eq!(serde_json::from_str::<Settings>(&serde_json::to_string(&s).unwrap()).unwrap(), s);
         assert!(!serde_json::to_string(&s).unwrap().contains("prices"), "the default prices are not saved: the next version's apply");

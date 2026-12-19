@@ -8,7 +8,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use protocol::{AgentCmd, AgentEvent, Problem, SessionInfo, TermStatus};
 
-use super::{agent_hooks, changes, hooks, kill, merge, send as send_text, status, tasks, timing, tmux, usage};
+use super::{activity, agent_hooks, changes, hooks, kill, merge, send as send_text, status, tasks, timing, tmux, usage};
 
 const POLL: Duration = Duration::from_secs(1);
 const TAIL_LINES: usize = 3;
@@ -59,10 +59,19 @@ fn serve() -> io::Result<()> {
             stop();
         }
     });
-    let cmds = spawn_stdin_reader(watcher, sender, lists);
+    // Prunes the old journals once, then reads nothing until the app asks for the activity
+    // (`AgentCmd::WatchActivity`).
+    let activity = activity::spawn(|ev| {
+        if send(ev).is_err() {
+            stop();
+        }
+    });
+    let cmds = spawn_stdin_reader(watcher, sender, lists, activity);
+    let (hooks, hooks_outdated) = hooks::state();
     send(&AgentEvent::Hello {
         version: env!("CARGO_PKG_VERSION").into(),
-        hooks: hooks::state(),
+        hooks,
+        hooks_outdated,
         send_text: true,
         tasks: true,
         task_hooks: Some(hooks::task_state()),
@@ -70,6 +79,7 @@ fn serve() -> io::Result<()> {
         worktree_refresh: true,
         review: true,
         merge: true,
+        activity: true,
         shell: hooks::user_shell_path().map(|p| protocol::ShellKind::from_path(&p)),
         usage: true,
     })?;
@@ -95,7 +105,8 @@ fn serve() -> io::Result<()> {
                 // Forwarded straight to the changes thread by the stdin reader.
                 AgentCmd::InstallHooks => match hooks::install() {
                     Ok(done) => {
-                        send(&AgentEvent::HooksChanged { hooks: hooks::state() })?;
+                        let (hooks, hooks_outdated) = hooks::state();
+                        send(&AgentEvent::HooksChanged { hooks, hooks_outdated })?;
                         // The agents that failed, while the others were done.
                         if let Some(detail) = agent_hooks::failures(&done.agents) {
                             send(&AgentEvent::Error { problem: Problem::HooksFailed { detail } })?;
@@ -126,7 +137,8 @@ fn serve() -> io::Result<()> {
                 | AgentCmd::Review { .. }
                 | AgentCmd::ReviewFiles { .. }
                 | AgentCmd::ReviewDiff { .. }
-                | AgentCmd::Merge { .. } => {}
+                | AgentCmd::Merge { .. }
+                | AgentCmd::WatchActivity { .. } => {}
             }
         }
 
@@ -273,8 +285,8 @@ fn send(ev: &AgentEvent) -> io::Result<()> {
 
 /// Reads the app's commands. End of stdin (app closed) stops the agent.
 /// Change-tracking commands go straight to their thread (no waiting for diffs), and so do text
-/// to send (no waiting for the next poll) and task list commands.
-fn spawn_stdin_reader(watcher: Sender<changes::Cmd>, sender: Sender<send_text::Request>, lists: Sender<tasks::Cmd>) -> Receiver<AgentCmd> {
+/// to send (no waiting for the next poll), task list commands and the activity's on and off.
+fn spawn_stdin_reader(watcher: Sender<changes::Cmd>, sender: Sender<send_text::Request>, lists: Sender<tasks::Cmd>, activity: Sender<bool>) -> Receiver<AgentCmd> {
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
         for line in io::stdin().lock().lines() {
@@ -327,6 +339,9 @@ fn spawn_stdin_reader(watcher: Sender<changes::Cmd>, sender: Sender<send_text::R
                     // Measured from now, on this machine's monotonic clock.
                     let deadline = limit_ms.map(|ms| std::time::Instant::now() + Duration::from_millis(ms));
                     let _ = sender.send(send_text::Request { id, session, text, enter, deadline, only_if_ready, agent, bracketed });
+                }
+                Ok(AgentCmd::WatchActivity { on }) => {
+                    let _ = activity.send(on);
                 }
                 Ok(AgentCmd::WatchTasks { key, path }) => {
                     let _ = lists.send(tasks::Cmd::Watch { key, path });

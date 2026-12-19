@@ -8,16 +8,19 @@
 //!   session start hook running `task prime` and the tcanvas-tasks skill
 //! - `tcanvas-agent uninstall-hooks [--tasks]`: removes everything of ours from the coding
 //!   agents (or only the task integration)
-//! - `tcanvas-agent hook <event>`  : called by a coding agent's hook (working / waiting)
+//! - `tcanvas-agent hook <event>`  : called by a coding agent's hook (working / waiting, and the
+//!   pane's activity journal)
 //! - `tcanvas-agent hooks [bash|zsh]`: prints the hooks without installing anything
 //! - `tcanvas-agent kill <session>`: stops every process of the session, then the session
 //! - `tcanvas-agent task <command>`: reads and appends to the current project's task list
 //!   (`task --help`); `task prime` is what coding agents get at the start of a session
 //!
 //! In server mode, it also pastes text the app sends into a session (`AgentCmd::SendText`), and
-//! keeps the task lists of the watched folders (`features::tasks`).
+//! keeps the task lists of the watched folders (`features::tasks`), and sends the coding agents'
+//! activity while the app asks for it (`features::activity`).
 
 mod features {
+    pub mod activity;
     pub mod agent_hooks;
     pub mod changes;
     pub mod cleanup;

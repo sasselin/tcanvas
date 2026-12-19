@@ -3,11 +3,14 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod activity;
 pub mod coding_agent;
 pub mod task_command;
 pub mod usage;
 
 pub use usage::{DayUsage, ModelRequest, ModelTokens, SessionUsage, SubagentUsage, Tokens, UsageSource};
+
+pub use activity::{ActivityEvent, ActivityKind, ActivityTarget, SessionActivity};
 
 /// A branch name git accepts, by the rules of `git check-ref-format --branch` (the agent asks
 /// git itself), never one that could pass for an option or a revision.
@@ -1980,6 +1983,14 @@ pub enum AgentEvent {
         /// costs to show).
         #[serde(default)]
         usage: bool,
+        /// The agent answers `AgentCmd::WatchActivity` (missing from older agents).
+        #[serde(default)]
+        activity: bool,
+        /// With `Hooks::Missing`: what misses is only what a newer agent adds to an install of
+        /// ours (the activity's events), so waits are noticed already. A field of its own, so that
+        /// an older app still reads `hooks` (missing from older agents).
+        #[serde(default)]
+        hooks_outdated: bool,
     },
     /// A subscribed task list, on subscribing and whenever it changes.
     Tasks(Box<TaskBoard>),
@@ -2004,6 +2015,9 @@ pub enum AgentEvent {
     /// Hooks state after `AgentCmd::InstallHooks`.
     HooksChanged {
         hooks: Hooks,
+        /// As `Hello::hooks_outdated`.
+        #[serde(default)]
+        hooks_outdated: bool,
     },
     /// The task integration's state after `AgentCmd::SetTaskHooks`; `problem`
     /// (`Problem::HooksFailed`): what failed, per agent, while the others were done.
@@ -2160,6 +2174,12 @@ pub enum AgentEvent {
         path: String,
         detail: String,
     },
+    /// What the coding agents did since the last batch, per session, while
+    /// `AgentCmd::WatchActivity` is on: one message per tick of the agent's reading (four per
+    /// second at most), only when something happened.
+    Activity {
+        sessions: Vec<SessionActivity>,
+    },
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
@@ -2167,6 +2187,12 @@ pub enum AgentEvent {
 pub enum AgentCmd {
     Kill {
         session: String,
+    },
+    /// Start (`on`) or stop sending `AgentEvent::Activity`. Each `on: true` (even while already
+    /// on) starts over: the agent sends the latest events of each journal again (up to 200 each,
+    /// whatever their age: the app keeps what it wants), then the new ones.
+    WatchActivity {
+        on: bool,
     },
     /// Watch the modified files of `path` (restarted if already watched with another path).
     Watch {
@@ -2986,13 +3012,17 @@ mod tests {
                 worktree_refresh: true,
                 review: true,
                 merge: true,
+                activity: true,
+                hooks_outdated: hooks == Hooks::Missing,
                 shell: None,
                 usage: true,
             };
             assert_eq!(decode::<AgentEvent>(&encode(&ev)).unwrap(), ev);
-            let ev = AgentEvent::HooksChanged { hooks };
+            let ev = AgentEvent::HooksChanged { hooks, hooks_outdated: hooks == Hooks::Missing };
             assert_eq!(decode::<AgentEvent>(&encode(&ev)).unwrap(), ev);
         }
+        // An older agent's answer: not outdated.
+        assert_eq!(decode::<AgentEvent>(r#"{"type":"HooksChanged","hooks":"Missing"}"#).unwrap(), AgentEvent::HooksChanged { hooks: Hooks::Missing, hooks_outdated: false });
         let ev = AgentEvent::Error { problem: Problem::HooksFailed { detail: "read-only".into() } };
         assert_eq!(decode::<AgentEvent>(&encode(&ev)).unwrap(), ev);
         for task_hooks in [TaskHooks::Installed, TaskHooks::Missing, TaskHooks::Unsupported] {

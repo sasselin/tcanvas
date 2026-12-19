@@ -814,6 +814,23 @@ impl TerminalCards {
     /// Draws the open project's tiles: each terminal on screen fills its tile, and its terminal grid
     /// follows the tile's size (tmux resizes with it). `screens`: the open project's, laid out once
     /// for the frame (`tiles::frame`).
+    /// While the activity view takes the room of the tiles: no terminal is drawn nor arranged; they
+    /// keep running, and what is typed still goes to the one with the keyboard (none, as a rule).
+    pub fn hidden(&mut self, ui: &Ui, world: &mut World) {
+        let cell = base_cell(ui.ctx());
+        world.cell = cell;
+        self.ensure_runtimes(world, cell);
+        let focused = world.focused.clone();
+        if self.write_keys(focused.as_deref())
+            && let Some(id) = &focused
+        {
+            world.engage(id);
+        }
+        for c in &mut world.cards {
+            c.screen = None;
+        }
+    }
+
     pub fn ui(&mut self, ui: &mut Ui, world: &mut World, screens: &[crate::features::tiles::OnScreen], dimmed: &dyn Fn(&World, &Card) -> bool, events: &mut Vec<Event>) {
         let cell = base_cell(ui.ctx());
         world.cell = cell;
@@ -1462,13 +1479,17 @@ impl TerminalCards {
         // screen it answers: this terminal opened by itself (its worktree is ready), or `App::frame`
         // would have closed the reply. Then a tab it became stays behind the one shown (`World`'s
         // `add_card` and `add_card_at`).
-        if world.replying_to.is_none() {
+        // Nor while the activity view is open, for one that opened by itself: the view stays.
+        if world.replying_to.is_none() && (by_hand || !world.activity_open) {
             out.push(Event::GoToCard(id));
         }
     }
 
     pub fn handle(&mut self, ev: &Event, world: &mut World, out: &mut Vec<Event>) {
         match ev {
+            // The activity view opens over the tiles (or leaves them): a drag or a terminal waiting
+            // for its place is given up, as with Escape.
+            Event::ToggleActivity => self.arrange.cancel(),
             Event::NewCard { project, command, setup, cwd } => {
                 let start = Start::new(setup.as_deref(), command.as_deref());
                 let place = Self::place_of_new_card(world, project.as_deref(), cwd.as_ref());
@@ -1972,6 +1993,8 @@ mod tests {
                 worktree_refresh: true,
                 review: true,
                 merge: true,
+                activity: false,
+                hooks_outdated: false,
                 shell: None,
                 usage: false,
             }),
@@ -2188,6 +2211,8 @@ mod tests {
                 worktree_refresh: true,
                 review: true,
                 merge: true,
+                activity: false,
+                hooks_outdated: false,
                 shell: None,
                 usage: false,
             }),

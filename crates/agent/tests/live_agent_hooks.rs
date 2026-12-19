@@ -17,8 +17,13 @@ struct Server {
 }
 
 impl Server {
+    /// A scratch home for what the hooks write outside tmux (the activity journals): the server
+    /// gets it when the first call starts it, and every pane after.
+    fn home(&self) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("{}-home", self.socket))
+    }
     fn tmux(&self, args: &[&str]) -> String {
-        let out = Command::new("tmux").arg("-L").arg(&self.socket).args(args).output().unwrap();
+        let out = Command::new("tmux").arg("-L").arg(&self.socket).args(args).env("TCANVAS_TEST_HOME", self.home()).output().unwrap();
         assert!(out.status.success(), "tmux {args:?} failed");
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
@@ -36,6 +41,7 @@ impl Server {
 impl Drop for Server {
     fn drop(&mut self) {
         let _ = Command::new("tmux").arg("-L").arg(&self.socket).arg("kill-server").status();
+        let _ = std::fs::remove_dir_all(self.home());
         use std::os::unix::fs::MetadataExt;
         let uid = std::fs::metadata("/proc/self").map(|m| m.uid()).unwrap_or(0);
         let tmp = std::env::var("TMUX_TMPDIR").unwrap_or_else(|_| "/tmp".into());

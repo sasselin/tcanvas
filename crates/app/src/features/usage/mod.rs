@@ -304,6 +304,8 @@ mod tests {
             worktree_refresh: true,
             review: true,
             merge: true,
+            activity: true,
+            hooks_outdated: false,
             usage: true,
         }));
         slice.poll(&mut w);
