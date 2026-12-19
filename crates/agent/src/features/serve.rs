@@ -8,7 +8,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use protocol::{AgentCmd, AgentEvent, Problem, SessionInfo, TermStatus};
 
-use super::{activity, agent_hooks, changes, hooks, kill, merge, send as send_text, status, tasks, timing, tmux};
+use super::{activity, agent_hooks, changes, hooks, kill, merge, send as send_text, status, tasks, timing, tmux, usage};
 
 const POLL: Duration = Duration::from_secs(1);
 const TAIL_LINES: usize = 3;
@@ -81,7 +81,14 @@ fn serve() -> io::Result<()> {
         merge: true,
         activity: true,
         shell: hooks::user_shell_path().map(|p| protocol::ShellKind::from_path(&p)),
+        usage: true,
     })?;
+    // After the hello: its events come after it.
+    let usage_tx = usage::spawn(|ev| {
+        if send(ev).is_err() {
+            stop();
+        }
+    });
     // Merges the previous agent was running when it stopped: said, never undone here.
     for ev in merge::interrupted() {
         send(&ev)?;
@@ -161,6 +168,8 @@ fn serve() -> io::Result<()> {
             tracked.remove(&session);
             send(&AgentEvent::Gone { session })?;
         }
+        // The usage thread follows the sessions' coding agents (it reads their transcripts).
+        let _ = usage_tx.try_send(tracked.values().filter_map(|t| t.last_sent.as_ref()).map(usage::Live::of).collect());
         if let Ok(mut shared) = sessions.lock() {
             *shared = Some(tracked.values().filter_map(|t| t.last_sent.clone()).collect());
         }

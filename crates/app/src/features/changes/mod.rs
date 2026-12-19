@@ -1033,6 +1033,7 @@ mod tests {
                 activity: false,
                 hooks_outdated: false,
                 shell: None,
+                usage: false,
             }),
             &mut world(),
             &mut vec![],
@@ -1281,6 +1282,7 @@ mod tests {
             activity: false,
             hooks_outdated: false,
             shell: None,
+            usage: false,
         })
     }
 
@@ -1506,6 +1508,7 @@ mod tests {
                 activity: false,
                 hooks_outdated: false,
                 shell: None,
+                usage: false,
             }),
             &mut w,
             &mut vec![],

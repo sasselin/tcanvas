@@ -29,6 +29,8 @@ Cargo workspace (`Cargo.toml`, edition 2024, resolver 3):
   (`Review`, `ReviewFiles`, `ReviewDiff`, `Merge`), and the activity (`WatchActivity` ->
   `AgentEvent::Activity`, typed `ActivityEvent`s in `activity.rs`; `Hello::activity`). `task_command.rs` validates and expands the
   `{task}` placeholders of a task command (a whitelist, see "Git, home and data safety").
+  `usage.rs`: token usage (`AgentEvent::Usage` per session, `UsageToday`; typed numbers, the app
+  prices them).
 - `crates/agent` - binary `tcanvas-agent` (runs in WSL). Subcommands:
   `serve` (default), `install-hooks [--tasks]`, `uninstall-hooks [--tasks]`, `hook <event>`,
   `hooks [bash|zsh]`, `kill <session>`, `task <list|show|add|note|status|dep|prime>`. Code in
@@ -38,7 +40,10 @@ Cargo workspace (`Cargo.toml`, edition 2024, resolver 3):
   `serve` while the app watches), `send` (text pasted through tmux), `worktrees` (lists), `create` (new
   worktree), `recipe` (`.tcanvas.toml`), `cleanup`, `review`, `merge`, `tasks` (the task store,
   `~/.local/share/tcanvas/tasks/`, flock + atomic writes), `task_cli` (`tcanvas-agent task`) and
-  `task_skill` (the `tcanvas-tasks` skill, `task_skill.md`).
+  `task_skill` (the `tcanvas-tasks` skill, `task_skill.md`), `usage/` (tokens of the coding agents,
+  on its own thread: Claude Code transcripts and their subagents' read as they grow (`tail.rs`),
+  Codex's `PostModelRequest` hook file per pane (`codex.rs`), the day's list of conversations seen
+  that lets "today" survive a restart; all under `~/.local/state/tcanvas/usage/`).
 - Coding agents (Claude Code, Codex, Gemini CLI, Copilot CLI, Qwen Code) report `working`,
   `ready` (turn over, a message is expected), `asking` (a permission, a choice, anything
   unknown) or `background` (turn over, but a subagent, monitor, workflow or teammate it started
@@ -57,7 +62,8 @@ Cargo workspace (`Cargo.toml`, edition 2024, resolver 3):
   keyboard from before the wait is no look, nor is typing in a palette or a popup over it.
   `Card::status()` then says `Idle`, its word "agent ready" (`Card::status_word`, also on its rail
   row); `asking` is never settled that way. A turn over with background work running is shown "in
-  background", and drops the alert of the wait before it (`Card::set_info`). An Enter
+  background", and drops the alert of the wait before it (`Card::set_info`). Codex's `PostModelRequest` hook never touches the mark: it only appends the
+  request's tokens to its pane's file (`usage::codex`, capped, a failure ignored). An Enter
   on a permission prompt usually means "Yes": when in doubt the mark is `asking`, and
   `SendText { only_if_ready }` checks it again before the paste and before the Enter, and refuses
   several lines where they could be several Enters (`send.rs`, `takes_lines`: depends on the tmux
@@ -105,6 +111,9 @@ Cargo workspace (`Cargo.toml`, edition 2024, resolver 3):
   `rows.rs` (those lines on screen), `list.rs` (files and commits); command
   templates and quick messages in `projects`.
   A slice owns its state, UI, logic and its unit tests.
+- `usage` prices what the agent reports (`settings::prices`, the table of Settings > Costs) into
+  `World::card_usage` (read by `terminal_card`: the title bar's chip) and `World::project_usage`
+  (drawn by `usage` in the header). Costs are an API-equivalent estimate, never called a bill.
 - `crates/app/src/shell/` - shared plumbing only: `App`/`Config` (`mod.rs`, global
   shortcuts), `world.rs` (shared data read by every slice), `event.rs` (event bus: the
   only way a slice acts on another), `i18n.rs`, `theme.rs`, `fonts.rs`, `widgets.rs`,
@@ -134,6 +143,7 @@ Cargo workspace (`Cargo.toml`, edition 2024, resolver 3):
     notifications), `review_unsupported` and
     `reviewed_worktrees` (by changes, read by the branch menu), `settings` (by settings, read by
     `World`'s tile placement), `room` and `cell` (measured each frame by the shell and terminal_card).
+  - `World`: `card_usage` and `project_usage` (by usage, read by terminal_card and the header).
   - `ToggleActivity` (rail, Ctrl+Shift+A, the view's header -> activity, the only slice that sets
     `World::activity_open`); going to a terminal, a project or a panel of the tiles closes the view.
   - `GoToCard` (queue, jump, rail, notifications, tasks, worktrees, a new terminal: opens its project,
@@ -429,7 +439,7 @@ pull request with what was done about each (fixed, or why not).
   Ctrl+Shift+1 to 9 must not move. Below 1000 points of window width it shows collapsed without
   touching the saved choice (`World::rail_collapsed`).
 - One header, 52 points high, holds all that is about the open project: name and menu, branch
-  button, folder, links, Layout (`tiles/menu.rs`), new terminal (`App::header_ui` sets the order, `projects/header.rs` `fit`
+  button, folder, the project's tokens and cost (`usage`; first to give way), links, Layout (`tiles/menu.rs`), new terminal (`App::header_ui` sets the order, `projects/header.rs` `fit`
   shares the room: what shrinks first, and what never goes, is decided and tested there). Nothing is
   drawn over the tiles except what rearranging shows (a dragged terminal's preview and the name
   that follows the pointer, the zones of "Choose each time"), the grips of the lines between tiles,
@@ -513,4 +523,6 @@ pull request with what was done about each (fixed, or why not).
   of the header (`tiles/header.rs`) gives way in `projects::header::fit`, its button never.
 - Text size per terminal (`Tiles::text_sizes`, 60..220 %): Ctrl+wheel over a terminal (nothing else
   uses Ctrl+wheel) or its title bar's menu (`Event::TextSize`); its title bar shows it when not 100 %,
-  its room kept before the tabs are laid out (`size_chip`): names elide first.
+  its room kept before the tabs are laid out (`size_chip`): names elide first. The coding agent's
+  usage chip (model, tokens, cost) sits left of it the same way, but says its cost alone, then goes,
+  before the tabs lose a readable name (`usage_chip`).

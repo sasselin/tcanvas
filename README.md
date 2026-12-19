@@ -59,6 +59,11 @@ also keeps the **worktrees** your agents work in, a **task list** they can read 
   A terminal whose session ended offers **Restart** or **Remove**.
 - **Coding agents at a glance**: with the hooks installed, a coding agent's card shows its last
   prompt in its title bar, and says when the agent waits for you.
+- **Model, tokens and cost**: a Claude Code or Codex card shows its model, the tokens of its
+  conversation (its subagents included) and what they would cost through the API; the header shows
+  the project's total. It is an **API-equivalent estimate**: a subscription pays none of it. The
+  prices are a table in **Settings > Costs** (a row per model family, editable, with defaults).
+  Hover the card's chip for the tokens by kind, this task's and today's.
 - **Commands and messages**: per project, commands that open a terminal running them,
   and quick messages typed into a terminal from its menu.
 - **Worktrees**: the header's branch menu lists the open repository's worktrees and the terminals
@@ -90,6 +95,8 @@ also keeps the **worktrees** your agents work in, a **task list** they can read 
 ![The Layout menu of the header: main + stack, columns, rows, grid, main on top, even all sizes, and the layout settings](docs/screenshots/menu.png)
 
 ![The Settings window: where a new terminal goes, the room the split terminal keeps, larger text in full screen, the smallest tile](docs/screenshots/settings.png)
+
+![Settings > Costs: the price table behind the estimated costs, per model family](docs/screenshots/settings-costs.png)
 
 ![Linking a folder to a new project: the WSL folder browser, git repositories marked](docs/screenshots/folder.png)
 
@@ -168,6 +175,12 @@ tcanvas-agent uninstall-hooks    # removes the coding agent hooks
   tcanvas the hook exits at once and does nothing. Without these hooks, a known coding agent
   is shown as waiting after a few seconds without screen output. They also give a card its
   agent's last prompt, and let a started task's status follow its agent.
+- **Tokens and cost** come from the same hooks: Claude Code's transcript (and its subagents'),
+  named by its hook, is read as it grows; Codex reports each model request to a
+  `PostModelRequest` hook, which writes its tokens to `~/.local/state/tcanvas/usage/codex/`.
+  Codex asks once to trust the changed hooks file after an update adds this hook. Today's totals
+  survive a restart: the conversations seen in tcanvas's terminals are listed per day in
+  `~/.local/state/tcanvas/usage/` (kept a week). Only tcanvas's own terminals are counted.
 - The same hooks keep a short **activity journal** per terminal
   (`~/.local/state/tcanvas/activity/`): each prompt you submit (not its text, only the folder),
   each tool call that ended (its name, whether it failed when the agent says so, and a short
@@ -178,7 +191,7 @@ tcanvas-agent uninstall-hooks    # removes the coding agent hooks
   `API_KEY=...`, `--password ...`, long tokens) is masked as `***`. Each journal is capped in
   size; when the agent starts and whenever the app starts watching, journals untouched for two
   days are removed. An install from an older version shows "hooks" again: **Update** adds the
-  subagent events (Codex asks once to approve the changed hooks).
+  subagent events and Codex's `PostModelRequest` (Codex asks once to approve the changed hooks).
 
 The **task integration** is a separate opt-in: **Enable** in the Tasks panel, or
 `tcanvas-agent install-hooks --tasks` (`uninstall-hooks --tasks` removes it). For each coding
@@ -587,11 +600,11 @@ The workspace is organized in **vertical slices**:
 crates/protocol   app ⇄ agent messages (serde, one JSON line per message)
 crates/agent      features/{serve, tmux, status, timing, hooks, agent_hooks, activity, kill, send, changes,
                             worktrees, create, recipe, cleanup, review, merge,
-                            tasks, task_cli, task_skill}
+                            tasks, task_cli, task_skill, usage}
 crates/app        shell/ (world, event bus, i18n, agent launch, theme, fonts, widgets, version)
                   features/{tiles, terminal_card, projects, spaces, changes, wires, worktrees,
                             tasks, drawer, queue, filters, jump, shortcuts, notifications, agent_link,
-                            persistence, settings, updates}
+                            persistence, settings, updates, usage}
 ```
 
 Slices never call each other: they read the `World` and emit `Event`s that the `shell`

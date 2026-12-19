@@ -1392,6 +1392,7 @@ mod tests {
             activity: false,
             hooks_outdated: false,
             shell: None,
+            usage: false,
         })
     }
 

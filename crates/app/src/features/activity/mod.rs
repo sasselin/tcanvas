@@ -294,7 +294,7 @@ impl Activity {
                 }
                 let mut only = world.settings.activity_only_active;
                 if ui.checkbox(&mut only, t().activity_only_active).on_hover_text(t().activity_only_active_hint).changed() {
-                    events.push(Event::SetSettings(Settings { activity_only_active: only, ..world.settings }));
+                    events.push(Event::SetSettings(Settings { activity_only_active: only, ..world.settings.clone() }));
                 }
             });
         });

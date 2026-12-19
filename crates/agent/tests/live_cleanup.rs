@@ -70,8 +70,15 @@ impl Agent {
     }
 
     fn spawn_with(socket: &str, env: &[(&str, String)]) -> Self {
-        let mut child =
-            Command::new(AGENT).env("TCANVAS_TMUX_SOCKET", socket).envs(GIT_ENV).envs(env.iter().map(|(k, v)| (*k, v.as_str()))).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let mut child = Command::new(AGENT)
+            .env("TCANVAS_TEST_HOME", std::env::temp_dir().join(format!("tcanvas-test-home-{}", std::process::id())))
+            .env("TCANVAS_TMUX_SOCKET", socket)
+            .envs(GIT_ENV)
+            .envs(env.iter().map(|(k, v)| (*k, v.as_str())))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
         let stdin = child.stdin.take().unwrap();
         let stdout = child.stdout.take().unwrap();
         let (tx, events) = mpsc::channel();

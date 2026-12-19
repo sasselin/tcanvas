@@ -367,6 +367,7 @@ mod tests {
                     activity: true,
                     hooks_outdated,
                     shell: None,
+                    usage: true,
                 })
             };
             link.handle(&hello(true), &mut World::default(), &mut vec![]);
