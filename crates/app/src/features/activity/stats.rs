@@ -265,7 +265,7 @@ mod tests {
         g.apply(ActivityInput::SubagentStarted { card: "c1".into(), id: "b".into(), kind: "Explore".into() }, 0.0);
         g.apply(ActivityInput::SubagentStopped { card: "c1".into(), id: "b".into() }, 1.0);
         for t in [0.0, 20.0, 70.0] {
-            g.apply(ActivityInput::Tool { failed: false, subagent_kind: None, card: "c1".into(), subagent: None, tool: "Bash".into(), target: Target::Command("ls".into()) }, t);
+            g.apply(ActivityInput::Tool { delegated: None, failed: false, subagent_kind: None, card: "c1".into(), subagent: None, tool: "Bash".into(), target: Target::Command("ls".into()) }, t);
         }
         let f = figures(&agents(), &g, &UsageBook::default(), 70.0);
         assert_eq!(f, Figures { running: 2, subagents: 1, waiting: 1, tool_calls_per_minute: 2, tokens_per_minute: None });

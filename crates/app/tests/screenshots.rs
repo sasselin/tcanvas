@@ -13,7 +13,9 @@ use protocol::{
     AgentCmd, AgentEvent, Author, ChangeKind, ChangeSet, CommitInfo, Extra, FileChange, Priority, ReviewFiles, ReviewState, ReviewSummary, SessionInfo, Task, TaskBoard, TaskList, TaskNote,
     TaskStatus, TermStatus, Worktree, WorktreeList,
 };
+use tcanvas::features::activity::graph::{ActivityInput, Target};
 use tcanvas::features::agent_link::AgentMode;
+use tcanvas::features::settings::Settings;
 use tcanvas::features::terminal_card::Launcher;
 use tcanvas::features::tiles::{Preset, Tiles};
 use tcanvas::shell::event::Event;
@@ -592,6 +594,11 @@ fn demo_projects(h: &mut Harness<'_, App>, api_terminals: bool) {
 
 fn save(h: &mut Harness<'_, App>, name: &str) {
     steps(h, 60);
+    render(h, name);
+}
+
+/// Renders what is on screen now into `<name>.png`.
+fn render(h: &mut Harness<'_, App>, name: &str) {
     let image = h.render().expect("wgpu render (is a GPU adapter available?)");
     let first = image.get_pixel(0, 0);
     assert!(image.pixels().any(|p| p != first), "{name}: uniform image");
@@ -1580,6 +1587,104 @@ fn demo() {
     reshow(&mut h);
     rec.play(&mut h, 1.5);
     eprintln!("wrote {} frames to {}", rec.frame, rec.dir.display());
+}
+
+/// The coding agent of `id` runs with `status`, its last prompt `prompt`.
+fn agent_prompt(h: &mut Harness<'_, App>, id: &str, status: TermStatus, prompt: &str) {
+    let mut info = h.state().world.card(id).and_then(|c| c.info.clone()).expect("a status");
+    (info.status, info.last_prompt) = (status, Some(prompt.into()));
+    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Session(info))]);
+}
+
+/// A tool call of `card`'s agent (or of its subagent `sub`) on a file, a command or a search.
+fn call(card: &str, sub: Option<&str>, tool: &str, target: Target) -> ActivityInput {
+    ActivityInput::Tool { card: card.into(), subagent: sub.map(String::from), subagent_kind: None, tool: tool.into(), target, failed: false, delegated: None }
+}
+
+fn file(path: &str) -> Target {
+    Target::File(path.into())
+}
+
+#[test]
+#[ignore = "renders README screenshots; run ./scripts/screenshots.sh"]
+fn activity() {
+    let mut h = harness("activity");
+    demo_canvas(&mut h);
+    // The shop's API waits for an answer (amber), its front end and the infra are at work, the blog is quiet.
+    expects_message(&mut h, "t0", "Add rate limiting to the login route");
+    agent_prompt(&mut h, "t3", TermStatus::Running, "Show the taxes in the cart total");
+    report(&mut h, "t10", TermStatus::Running, Some("claude"));
+    agent_prompt(&mut h, "t10", TermStatus::Running, "Move the database to a private subnet");
+    steps(&mut h, 2);
+    let feed = |h: &mut Harness<'_, App>, inputs: Vec<ActivityInput>| {
+        for input in inputs {
+            h.state_mut().activity.feed(input);
+        }
+    };
+    let started = |card: &str, id: &str, kind: &str| ActivityInput::SubagentStarted { card: card.into(), id: id.into(), kind: kind.into() };
+    let task = |card: &str, id: &str, text: &str| ActivityInput::Tool {
+        card: card.into(),
+        subagent: None,
+        subagent_kind: None,
+        tool: "Task".into(),
+        target: Target::Text(text.into()),
+        failed: false,
+        delegated: Some(id.into()),
+    };
+    feed(
+        &mut h,
+        vec![
+            call("t0", None, "Read", file("src/routes/auth.rs")),
+            call("t0", None, "Write", file("src/middleware/rate_limit.rs")),
+            call("t0", None, "Edit", file("src/routes/auth.rs")),
+            call("t0", None, "Edit", file("Cargo.toml")),
+            ActivityInput::Prompt { card: "t3".into() },
+            started("t3", "w1", "Explore"),
+            task("t3", "w1", "Find where the cart total is computed"),
+            started("t3", "w2", "Explore"),
+            task("t3", "w2", "List the tax rules per region"),
+            started("t3", "w3", "Plan"),
+            task("t3", "w3", "Plan the tax line in the cart"),
+            call("t3", Some("w1"), "Read", file("src/hooks/useCart.ts")),
+            call("t3", Some("w1"), "Grep", Target::Search("cartTotal".into())),
+            call("t3", Some("w2"), "Read", file("src/lib/tax/rates.ts")),
+            call("t3", Some("w2"), "Read", file("src/lib/tax/regions.ts")),
+            call("t3", Some("w3"), "Read", file("src/components/CartSummary.tsx")),
+            ActivityInput::Prompt { card: "t10".into() },
+            started("t10", "i1", "general-purpose"),
+            task("t10", "i1", "Check which services reach the database"),
+            call("t10", Some("i1"), "Read", file("modules/rds/main.tf")),
+            call("t10", None, "Edit", file("modules/vpc/subnets.tf")),
+            call("t10", None, "Bash", Target::Command("terraform validate".into())),
+            call("t6", None, "Edit", file("content/posts/rust-errors.md")),
+        ],
+    );
+    // Only the active projects: the two where no agent works are left out (the status bar says so).
+    let settings = h.state().world.settings;
+    h.state_mut().dispatch(vec![Event::SetSettings(Settings { activity_only_active: true, ..settings })]);
+    ctrl_shift(&h, Key::A);
+    // The graph settles, then one agent is selected: its details show on the right.
+    steps(&mut h, 90);
+    h.get_by_label_contains("Claude Code agent, shop-web").click();
+    steps(&mut h, 2);
+    h.event(egui::Event::PointerGone);
+    steps(&mut h, 30);
+    // What happens as the picture is taken: files touched, a command that fails.
+    feed(
+        &mut h,
+        vec![
+            call("t3", None, "Edit", file("src/components/CartSummary.tsx")),
+            call("t3", Some("w1"), "Read", file("src/pages/checkout.tsx")),
+            call("t3", Some("w2"), "WebFetch", Target::Web("developer.mozilla.org".into())),
+            call("t10", Some("i1"), "Read", file("modules/ecs/service.tf")),
+            ActivityInput::Tool { card: "t3".into(), subagent: None, subagent_kind: None, tool: "Bash".into(), target: Target::Command("npm run typecheck".into()), failed: true, delegated: None },
+        ],
+    );
+    steps(&mut h, 8);
+    assert!(h.state().world.activity_open);
+    assert!(h.state().activity.selected().is_some(), "an agent selected: its column shows");
+    assert_eq!(h.state().activity.graph().running_subagents(), 4);
+    render(&mut h, "activity");
 }
 
 /// Keeps the fixtures honest in the normal test run, without rendering.

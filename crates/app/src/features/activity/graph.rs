@@ -120,14 +120,15 @@ pub enum Target {
 /// (`AgentEvent::Activity`, read by `intake`); statuses never come this way: they are the `World`'s.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ActivityInput {
-    /// The card's pane runs this coding agent (its hooks said so): shown even when its command line
-    /// does not tell.
-    Agent { card: CardId, kind: AgentKind },
+    /// The card's pane runs this coding agent (its hooks said so) as `command` (its foreground
+    /// command then): shown even when its command line does not tell, while that command runs.
+    Agent { card: CardId, kind: AgentKind, command: Option<String> },
     /// The user submitted a prompt to the card's agent.
     Prompt { card: CardId },
     /// A tool call of the card's agent, or of one of its subagents (`subagent`: its id, and its type
-    /// when told: a subagent never seen starts with it). `failed`: the call failed.
-    Tool { card: CardId, subagent: Option<String>, subagent_kind: Option<String>, tool: String, target: Target, failed: bool },
+    /// when told: a subagent never seen starts with it). `failed`: the call failed. `delegated`: for a
+    /// delegated task, the subagent it went to, when the agent says.
+    Tool { card: CardId, subagent: Option<String>, subagent_kind: Option<String>, tool: String, target: Target, failed: bool, delegated: Option<String> },
     /// The card's agent started a subagent (`kind`: its type, `Explore`, `general-purpose`...).
     SubagentStarted { card: CardId, id: String, kind: String },
     /// That subagent is over: its result goes back to its parent.
@@ -246,16 +247,21 @@ pub fn hubs_of(world: &World) -> Vec<HubSeen> {
     world.projects.iter().map(|p| HubSeen { project: p.id.clone(), name: p.name.clone() }).collect()
 }
 
+/// What the hooks told of a card: its coding agent, and the foreground command it ran as.
+pub type Told = BTreeMap<CardId, (AgentKind, Option<String>)>;
+
 /// The cards that run a coding agent: told by their command line, or by their hooks (`told`).
-pub fn agents_of(world: &World, told: &BTreeMap<CardId, AgentKind>) -> Vec<AgentSeen> {
+pub fn agents_of(world: &World, told: &Told) -> Vec<AgentSeen> {
     world
         .cards
         .iter()
         .filter_map(|c| {
             let project = c.project.clone()?;
             let by_command = c.info.as_ref().and_then(|i| i.command.as_deref()).and_then(AgentKind::of_command);
-            // Told by its hooks, while a command runs in the foreground (back to the shell: gone).
-            let by_hooks = told.get(&c.id).copied().filter(|_| c.info.as_ref().is_some_and(|i| i.command.is_some()));
+            // Told by its hooks, while the command they were told under still runs in the foreground
+            // (back to the shell, or another program: gone).
+            let command = c.info.as_ref().and_then(|i| i.command.as_ref());
+            let by_hooks = told.get(&c.id).filter(|(_, told)| command.is_some() && told.as_ref() == command).map(|(kind, _)| *kind);
             let kind = by_command.or(by_hooks)?;
             let state = AgentState::of(c)?;
             Some(AgentSeen { card: c.id.clone(), project, kind, state, prompt: c.info.as_ref().and_then(|i| i.last_prompt.clone()) })
@@ -284,14 +290,21 @@ impl NodeKey {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 struct AgentTrack {
     action: Option<Action>,
-    /// When its action was done, on the graph's clock.
+    /// When its action was done, on the graph's clock (negative: before the view's clock started;
+    /// `-inf`: never).
     action_at: f64,
     tool_calls: u32,
-    /// Its last prompt, tool call or subagent, on the graph's clock (`Graph::busy_since`).
+    /// Its last prompt, tool call or subagent, on the graph's clock (`-inf`: never).
     last: f64,
+}
+
+impl Default for AgentTrack {
+    fn default() -> Self {
+        AgentTrack { action: None, action_at: f64::NEG_INFINITY, tool_calls: 0, last: f64::NEG_INFINITY }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -361,13 +374,18 @@ pub const MAX_SUBAGENTS: usize = 120;
 /// Motions and tool call times kept at most (whatever reads them, or not).
 const MAX_MOTIONS: usize = 400;
 const MAX_TOOL_TIMES: usize = 4_000;
-/// Last events kept: the status bar falls back on an older one when the newest one's card is gone.
-const LAST_EVENTS: usize = 8;
+/// Last events kept: the status bar falls back on an older one when the newest one's card is gone
+/// or not shown.
+const LAST_EVENTS: usize = 16;
+/// Tasks kept for subagents not seen yet (a task's answer may come before its subagent's start).
+const PENDING_TASKS: usize = 64;
 
 /// What the view learned of the agents' activity.
 #[derive(Clone, Debug, Default)]
 pub struct Graph {
-    told: BTreeMap<CardId, AgentKind>,
+    told: Told,
+    /// Tasks whose subagent (card, id) was not seen yet.
+    pending_tasks: VecDeque<(CardId, String, String)>,
     agents: BTreeMap<CardId, AgentTrack>,
     subagents: Vec<Subagent>,
     files: Vec<FileStar>,
@@ -460,8 +478,8 @@ pub const AGENT_TO_SUBAGENT: f32 = 70.0;
 pub const TO_FILE: f32 = 64.0;
 
 impl Graph {
-    /// The kinds the hooks told, by card.
-    pub fn told(&self) -> &BTreeMap<CardId, AgentKind> {
+    /// The kinds the hooks told, by card, with the command they were told under.
+    pub fn told(&self) -> &Told {
         &self.told
     }
 
@@ -476,8 +494,10 @@ impl Graph {
         let at = if at.is_finite() { at } else { self.latest };
         self.latest = self.latest.max(at);
         match input {
-            ActivityInput::Agent { card, kind } => {
-                if self.told.insert(card, kind) != Some(kind) {
+            ActivityInput::Agent { card, kind, command } => {
+                let told = (kind, command);
+                if self.told.get(&card) != Some(&told) {
+                    self.told.insert(card, told);
                     self.revision += 1;
                 }
             }
@@ -492,7 +512,7 @@ impl Graph {
                     self.motions.push((Motion::Prompt { from: NodeKey::Hub(String::new()), to: NodeKey::Agent(card) }, at));
                 }
             }
-            ActivityInput::Tool { card, subagent, subagent_kind, tool, target, failed } => {
+            ActivityInput::Tool { card, subagent, subagent_kind, tool, target, failed, delegated } => {
                 let action = Action { tool, target: target.clone(), failed };
                 let from = match subagent {
                     Some(id) => {
@@ -524,12 +544,9 @@ impl Graph {
                 let track = self.agents.entry(card.clone()).or_default();
                 track.tool_calls = track.tool_calls.saturating_add(1);
                 track.last = track.last.max(at);
-                // A delegated task's description names the subagent it went to, when only one can be.
+                // A delegated task's description names the subagent it went to.
                 if let (Target::Text(text), NodeKey::Agent(_)) = (&target, &from) {
-                    let mut unnamed = self.subagents.iter_mut().filter(|s| s.card == card && s.task.is_none());
-                    if let (Some(s), None) = (unnamed.next(), unnamed.next()) {
-                        s.task = Some(shown(text, PROMPT_CHARS));
-                    }
+                    self.name_subagent(&card, delegated.as_deref(), text);
                 }
                 let by = match &from {
                     NodeKey::Subagent(_, id) => Some(id.clone()),
@@ -571,7 +588,8 @@ impl Graph {
                 // The same id again: started anew.
                 self.subagents.retain(|s| !(s.card == card && s.id == id));
                 self.start_subagent(&card, &id, &kind, at);
-                self.agents.entry(card).or_default().last = at;
+                let track = self.agents.entry(card).or_default();
+                track.last = track.last.max(at);
             }
             ActivityInput::SubagentStopped { card, id } => {
                 if let Some(s) = self.subagents.iter_mut().find(|s| s.card == card && s.id == id && s.stopped.is_none()) {
@@ -588,9 +606,36 @@ impl Graph {
         self.forget_moves();
     }
 
+    /// Names a subagent after the task it was given. By its id when the agent says which one it
+    /// went to (one not seen yet takes it when it shows up); without it, the answer of a task comes
+    /// once its subagent stopped: the one stopped and unnamed, when only one is. A subagent that
+    /// runs is never named by a guess.
+    fn name_subagent(&mut self, card: &str, id: Option<&str>, text: &str) {
+        let task = shown(text, PROMPT_CHARS);
+        match id {
+            Some(id) => match self.subagents.iter_mut().find(|s| s.card == card && s.id == id) {
+                Some(s) => s.task = Some(task),
+                None => {
+                    self.pending_tasks.retain(|(c, i, _)| !(c == card && i == id));
+                    self.pending_tasks.push_back((card.into(), id.into(), task));
+                    if self.pending_tasks.len() > PENDING_TASKS {
+                        self.pending_tasks.pop_front();
+                    }
+                }
+            },
+            None => {
+                let mut unnamed = self.subagents.iter_mut().filter(|s| s.card == card && s.task.is_none() && s.stopped.is_some());
+                if let (Some(s), None) = (unnamed.next(), unnamed.next()) {
+                    s.task = Some(task);
+                }
+            }
+        }
+    }
+
     /// A new subagent at the end of the list, within the caps.
     fn start_subagent(&mut self, card: &str, id: &str, kind: &str, at: f64) {
-        self.subagents.push(Subagent { card: card.into(), id: id.into(), kind: shown(kind, KIND_CHARS), task: None, started: at, stopped: None, seen: at, action: None, tool_calls: 0 });
+        let task = self.pending_tasks.iter().position(|(c, i, _)| c == card && i == id).and_then(|n| self.pending_tasks.remove(n)).map(|(_, _, t)| t);
+        self.subagents.push(Subagent { card: card.into(), id: id.into(), kind: shown(kind, KIND_CHARS), task, started: at, stopped: None, seen: at, action: None, tool_calls: 0 });
         self.revision += 1;
         // Over a cap: the one seen longest ago goes, a stopped one first (never the new one).
         loop {
@@ -646,6 +691,7 @@ impl Graph {
         self.files.retain(|f| alive(&f.card) && now - f.touched < FILE_LIFE);
         self.agents.retain(|c, _| alive(c));
         self.told.retain(|c, _| alive(c));
+        self.pending_tasks.retain(|(c, _, _)| alive(c));
         self.motions.retain(|(m, born)| now - born < m.life());
         self.tool_times.retain(|(_, c)| alive(c));
         while self.tool_times.front().is_some_and(|(t, _)| now - t >= MINUTE) {
@@ -671,15 +717,25 @@ impl Graph {
         self.last.back()
     }
 
+    /// The newest last event that `keep` keeps.
+    pub fn last_event_where(&self, keep: impl Fn(&LastEvent) -> bool) -> Option<&LastEvent> {
+        self.last.iter().rev().find(|l| keep(l))
+    }
+
     /// When the card's agent last did something (a prompt, a tool call, a subagent), on the graph's
     /// clock.
     pub fn last_seen(&self, card: &str) -> Option<f64> {
-        self.agents.get(card).map(|a| a.last)
+        self.agents.get(card).map(|a| a.last).filter(|t| t.is_finite())
+    }
+
+    /// Something travels now (a spark, a ring, a result, a prompt): drawn at full rate.
+    pub fn in_motion(&self, now: f64) -> bool {
+        self.motions.iter().any(|(m, born)| now - born < m.life())
     }
 
     /// Something moves now, or will (a spark, a ring, a file that glows, a subagent that fades).
     pub fn moving(&self, now: f64) -> bool {
-        self.motions.iter().any(|(m, born)| now - born < m.life())
+        self.in_motion(now)
             || self.files.iter().any(|f| now - f.touched < FILE_GLOW || (FILE_LIFE - FILE_FADE..FILE_LIFE).contains(&(now - f.touched)))
             || self.subagents.iter().any(|s| s.stopped.is_some_and(|at| now - at < SUBAGENT_FADE))
     }
@@ -802,7 +858,7 @@ mod tests {
     }
 
     fn tool(card: &str, subagent: Option<&str>, path: &str) -> ActivityInput {
-        ActivityInput::Tool { failed: false, subagent_kind: None, card: card.into(), subagent: subagent.map(String::from), tool: "Edit".into(), target: Target::File(path.into()) }
+        ActivityInput::Tool { delegated: None, failed: false, subagent_kind: None, card: card.into(), subagent: subagent.map(String::from), tool: "Edit".into(), target: Target::File(path.into()) }
     }
 
     fn started(card: &str, id: &str) -> ActivityInput {
@@ -890,7 +946,15 @@ mod tests {
         for n in 0..7 {
             let id = format!("s{n}");
             g.apply(
-                ActivityInput::Tool { card: "c1".into(), subagent: Some(id), subagent_kind: Some("Explore".into()), tool: "Read".into(), target: Target::File(format!("f{n}.rs")), failed: false },
+                ActivityInput::Tool {
+                    delegated: None,
+                    card: "c1".into(),
+                    subagent: Some(id),
+                    subagent_kind: Some("Explore".into()),
+                    tool: "Read".into(),
+                    target: Target::File(format!("f{n}.rs")),
+                    failed: false,
+                },
                 0.0,
             );
         }
@@ -916,7 +980,11 @@ mod tests {
         let mut g = Graph::default();
         g.record(started("c1", "a"), 10.0, false);
         g.record(tool("c1", Some("a"), "a.rs"), 11.0, false);
-        g.record(ActivityInput::Tool { card: "c1".into(), subagent: None, subagent_kind: None, tool: "Bash".into(), target: Target::Command("make".into()), failed: true }, 12.0, false);
+        g.record(
+            ActivityInput::Tool { delegated: None, card: "c1".into(), subagent: None, subagent_kind: None, tool: "Bash".into(), target: Target::Command("make".into()), failed: true },
+            12.0,
+            false,
+        );
         g.record(ActivityInput::Prompt { card: "c1".into() }, 9.0, false);
         let s = g.scene(&[hub("api")], &[agent("c1", "api")], 12.1);
         assert!(s.motions.is_empty(), "nothing replayed");
@@ -925,26 +993,75 @@ mod tests {
         assert!(action.failed && action.words() == "Bash make");
         assert_eq!(g.last_seen("c1"), Some(12.0));
         // Live, a failed call rings red.
-        g.apply(ActivityInput::Tool { card: "c1".into(), subagent: None, subagent_kind: None, tool: "Bash".into(), target: Target::Command("make".into()), failed: true }, 13.0);
+        g.apply(ActivityInput::Tool { delegated: None, card: "c1".into(), subagent: None, subagent_kind: None, tool: "Bash".into(), target: Target::Command("make".into()), failed: true }, 13.0);
         let s = g.scene(&[hub("api")], &[agent("c1", "api")], 13.1);
         assert!(s.motions.iter().any(|(m, _)| *m == Motion::Ring { at: NodeKey::Agent("c1".into()), failed: true }));
         assert!(g.moving(13.1) && !g.moving(13.0 + FILE_LIFE));
     }
 
+    fn task(card: &str, text: &str, to: Option<&str>) -> ActivityInput {
+        ActivityInput::Tool { card: card.into(), subagent: None, subagent_kind: None, tool: "Task".into(), target: Target::Text(text.into()), failed: false, delegated: to.map(String::from) }
+    }
+
+    fn task_of<'a>(g: &'a Graph, id: &str) -> Option<&'a str> {
+        g.subagents.iter().find(|s| s.id == id).and_then(|s| s.task.as_deref())
+    }
+
     #[test]
-    fn a_task_description_names_the_one_subagent_it_can_be() {
+    fn a_task_names_the_subagent_it_went_to() {
         let mut g = Graph::default();
-        let task = |g: &mut Graph, t: f64| {
-            g.apply(ActivityInput::Tool { card: "c1".into(), subagent: None, subagent_kind: None, tool: "Task".into(), target: Target::Text("Find \u{202E}the PDF".into()), failed: false }, t)
-        };
+        // Parallel subagents: each task's answer says which one it went to, in any order.
+        for id in ["a", "b", "c"] {
+            g.apply(started("c1", id), 0.0);
+        }
+        g.apply(task("c1", "Find \u{202E}the PDF", Some("b")), 1.0);
+        g.apply(task("c1", "Check the totals", Some("a")), 1.0);
+        assert_eq!((task_of(&g, "a"), task_of(&g, "b"), task_of(&g, "c")), (Some("Check the totals"), Some("Find <U+202E>the PDF"), None));
+        // Launched in the background: its answer may come before its start.
+        g.apply(task("c1", "Read the docs", Some("d")), 2.0);
+        g.apply(started("c1", "d"), 2.1);
+        assert_eq!(task_of(&g, "d"), Some("Read the docs"));
+        // Another card's subagent of the same id is another one.
+        g.apply(task("c2", "Elsewhere", Some("c")), 3.0);
+        assert_eq!(task_of(&g, "c"), None);
+    }
+
+    #[test]
+    fn without_its_id_a_task_names_only_the_one_stopped_subagent_it_can_be() {
+        let mut g = Graph::default();
         g.apply(started("c1", "a"), 0.0);
-        task(&mut g, 1.0);
-        assert_eq!(g.live_subagents("c1").next().and_then(|s| s.task.as_deref()), Some("Find <U+202E>the PDF"));
-        // Two unnamed: which one is unknown, neither is named.
-        g.apply(started("c1", "b"), 2.0);
-        g.apply(started("c1", "c"), 2.0);
-        task(&mut g, 3.0);
-        assert!(g.live_subagents("c1").filter(|s| s.id != "a").all(|s| s.task.is_none()));
+        // Its answer comes once its subagent stopped; one that still runs is never named by a guess.
+        g.apply(task("c1", "Too early", None), 0.5);
+        assert_eq!(task_of(&g, "a"), None);
+        g.apply(ActivityInput::SubagentStopped { card: "c1".into(), id: "a".into() }, 1.0);
+        g.apply(started("c1", "b"), 1.0);
+        g.apply(task("c1", "Find the PDF", None), 1.1);
+        assert_eq!((task_of(&g, "a"), task_of(&g, "b")), (Some("Find the PDF"), None), "the stopped one, never the one that runs");
+        // Two stopped and unnamed: which one is unknown, neither is named.
+        g.apply(started("c1", "x"), 2.0);
+        for id in ["b", "x"] {
+            g.apply(ActivityInput::SubagentStopped { card: "c1".into(), id: id.into() }, 3.0);
+        }
+        g.apply(task("c1", "Which one", None), 3.1);
+        assert_eq!((task_of(&g, "b"), task_of(&g, "x")), (None, None));
+    }
+
+    #[test]
+    fn a_backfill_from_before_the_view_started_keeps_its_times() {
+        // Right after the app started (its clock near 0), a tool call of twenty minutes ago.
+        let mut g = Graph::default();
+        let bash = ActivityInput::Tool { card: "c1".into(), subagent: None, subagent_kind: None, tool: "Bash".into(), target: Target::Command("make".into()), failed: false, delegated: None };
+        g.record(bash, 1.0 - 20.0 * 60.0, false);
+        assert_eq!(g.action("c1").map(Action::words).as_deref(), Some("Bash make"), "its last action is kept");
+        assert_eq!(g.last_seen("c1"), Some(1.0 - 20.0 * 60.0));
+        let active = super::super::stats::active_projects(&[agent("c1", "api")].map(|a| AgentSeen { state: AgentState::Idle, ..a }), |c| g.last_seen(c), 1.0);
+        assert!(active.is_empty(), "twenty minutes ago is not active");
+        // An older prompt does not clear it; a subagent from before does not make it look recent.
+        g.record(ActivityInput::Prompt { card: "c1".into() }, -2000.0, false);
+        g.record(started("c1", "s"), -1500.0, false);
+        assert!(g.action("c1").is_some());
+        assert_eq!(g.last_seen("c1"), Some(1.0 - 20.0 * 60.0));
+        assert_eq!(Graph::default().last_seen("c1"), None);
     }
 
     #[test]
@@ -1005,7 +1122,10 @@ mod tests {
     fn tool_calls_without_a_file_ring_around_their_agent_and_count_per_minute() {
         let mut g = Graph::default();
         let bash = |t: f64, g: &mut Graph| {
-            g.apply(ActivityInput::Tool { failed: false, subagent_kind: None, card: "c1".into(), subagent: None, tool: "Bash".into(), target: Target::Command("cargo test".into()) }, t)
+            g.apply(
+                ActivityInput::Tool { delegated: None, failed: false, subagent_kind: None, card: "c1".into(), subagent: None, tool: "Bash".into(), target: Target::Command("cargo test".into()) },
+                t,
+            )
         };
         bash(0.0, &mut g);
         bash(30.0, &mut g);
@@ -1040,7 +1160,7 @@ mod tests {
     #[test]
     fn what_belongs_to_a_closed_terminal_is_forgotten() {
         let mut g = Graph::default();
-        g.apply(ActivityInput::Agent { card: "c1".into(), kind: AgentKind::Codex }, 0.0);
+        g.apply(ActivityInput::Agent { card: "c1".into(), kind: AgentKind::Codex, command: None }, 0.0);
         g.apply(started("c1", "a1"), 0.0);
         g.apply(tool("c1", None, "a.rs"), 0.0);
         let rev = g.revision;
@@ -1054,8 +1174,8 @@ mod tests {
         let mut g = Graph::default();
         let (hubs, agents) = ([hub("api")], [agent("c1", "api")]);
         // An empty path is no file: a ring around the agent, no file node.
-        g.apply(ActivityInput::Tool { failed: false, subagent_kind: None, card: "c1".into(), subagent: None, tool: String::new(), target: Target::File(String::new()) }, 0.0);
-        g.apply(ActivityInput::Tool { failed: false, subagent_kind: None, card: "c1".into(), subagent: None, tool: "Edit".into(), target: Target::File("dir/".into()) }, 0.1);
+        g.apply(ActivityInput::Tool { delegated: None, failed: false, subagent_kind: None, card: "c1".into(), subagent: None, tool: String::new(), target: Target::File(String::new()) }, 0.0);
+        g.apply(ActivityInput::Tool { delegated: None, failed: false, subagent_kind: None, card: "c1".into(), subagent: None, tool: "Edit".into(), target: Target::File("dir/".into()) }, 0.1);
         assert_eq!(g.tool_calls("c1"), 2);
         let s = g.scene(&hubs, &agents, 0.2);
         assert_eq!(s.nodes.iter().filter(|n| matches!(n.key, NodeKey::File(..))).count(), 1, "only the non-empty path");
@@ -1086,6 +1206,15 @@ mod tests {
     /// Text from the agents' journal is untrusted: every word of it drawn next to a node, in the
     /// status bar and in accessibility names goes through `Action::words`.
     #[test]
+    fn separators_tags_and_variation_selectors_are_written_out() {
+        assert_eq!(shown("a\u{2028}b\u{2029}c", 50), "a<U+2028>b<U+2029>c");
+        // Tag characters can spell a hidden text ("hi").
+        assert_eq!(shown("ok\u{E0068}\u{E0069}\u{E007F}", 50), "ok<U+E0068><U+E0069><U+E007F>");
+        assert_eq!(shown("x\u{FE00}y\u{FE0F}z\u{E0100}w\u{E01EF}", 80), "x<U+FE00>y<U+FE0F>z<U+E0100>w<U+E01EF>");
+        assert_eq!(shown("caf\u{e9} \u{1F600}", 50), "caf\u{e9} \u{1F600}", "what is seen stays");
+    }
+
+    #[test]
     fn untrusted_tool_names_and_targets_are_cut_and_shown_safely() {
         let a = Action::new(&"T".repeat(10_000), Target::Command("rm \u{202E}fdp.exe".into()));
         let words = a.words();
@@ -1111,7 +1240,10 @@ mod tests {
         let mut g = Graph::default();
         // An hour of a busy agent, the view closed (nothing calls `prune`).
         for n in 0..36_000 {
-            g.apply(ActivityInput::Tool { failed: false, subagent_kind: None, card: "c1".into(), subagent: None, tool: "Bash".into(), target: Target::Command("ls".into()) }, n as f64 * 0.1);
+            g.apply(
+                ActivityInput::Tool { delegated: None, failed: false, subagent_kind: None, card: "c1".into(), subagent: None, tool: "Bash".into(), target: Target::Command("ls".into()) },
+                n as f64 * 0.1,
+            );
         }
         assert!(g.motions.len() < 1_000 && g.tool_times.len() < 1_000, "{} motions, {} times", g.motions.len(), g.tool_times.len());
     }
@@ -1164,7 +1296,15 @@ mod tests {
         let agents = agents_of(&w, &BTreeMap::new());
         assert_eq!(agents.len(), 1, "the shell is no agent");
         assert_eq!((agents[0].kind, agents[0].prompt.as_deref()), (AgentKind::ClaudeCode, Some("Add the taxes")));
-        let told = BTreeMap::from([("sh".to_string(), AgentKind::Codex)]);
+        let told = BTreeMap::from([("sh".to_string(), (AgentKind::Codex, None))]);
         assert_eq!(agents_of(&w, &told).len(), 1, "told by hooks, but back to its shell");
+        // Told under a command that tells nothing: an agent while that command runs, not after.
+        let sh = w.cards.iter_mut().find(|c| c.id == "sh").unwrap();
+        sh.set_info(SessionInfo { command: Some("node agent.js".into()), last_prompt: None, ..info(TermStatus::Running, None, false) });
+        let told = BTreeMap::from([("sh".to_string(), (AgentKind::Codex, Some("node agent.js".to_string())))]);
+        assert_eq!(agents_of(&w, &told).iter().find(|a| a.card == "sh").map(|a| a.kind), Some(AgentKind::Codex));
+        let sh = w.cards.iter_mut().find(|c| c.id == "sh").unwrap();
+        sh.set_info(SessionInfo { command: Some("vim notes.md".into()), last_prompt: None, ..info(TermStatus::Running, None, false) });
+        assert_eq!(agents_of(&w, &told).len(), 1, "another program in the same terminal is no agent");
     }
 }

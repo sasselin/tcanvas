@@ -83,7 +83,15 @@ pub fn input(card: &str, e: &ActivityEvent) -> Option<ActivityInput> {
                 Some(ActivityTarget::Text { text }) => Target::Text(text.clone()),
                 Some(ActivityTarget::Unknown) | None => Target::None,
             };
-            Some(ActivityInput::Tool { card, subagent: e.subagent.clone(), subagent_kind: e.subagent_type.clone(), tool: e.tool.clone().unwrap_or_default(), target, failed: e.failed == Some(true) })
+            Some(ActivityInput::Tool {
+                card,
+                subagent: e.subagent.clone(),
+                subagent_kind: e.subagent_type.clone(),
+                tool: e.tool.clone().unwrap_or_default(),
+                target,
+                failed: e.failed == Some(true),
+                delegated: e.delegated_to.clone(),
+            })
         }
         ActivityKind::SubagentStart => Some(ActivityInput::SubagentStarted { card, id: e.subagent.clone()?, kind: e.subagent_type.clone().unwrap_or_default() }),
         ActivityKind::SubagentStop => Some(ActivityInput::SubagentStopped { card, id: e.subagent.clone()? }),
@@ -98,7 +106,7 @@ mod tests {
     const NOW: u64 = 1_766_000_000_000;
 
     fn event(at_ms: u64, kind: ActivityKind) -> ActivityEvent {
-        ActivityEvent { at_ms, kind, agent_session: Some("s".into()), subagent: None, subagent_type: None, cwd: None, tool: None, tool_use_id: None, target: None, failed: None }
+        ActivityEvent { at_ms, kind, agent_session: Some("s".into()), subagent: None, subagent_type: None, cwd: None, tool: None, tool_use_id: None, target: None, failed: None, delegated_to: None }
     }
 
     fn tool(at_ms: u64, id: &str, target: ActivityTarget) -> ActivityEvent {
@@ -153,6 +161,7 @@ mod tests {
         assert_eq!(
             input("c", &failed),
             Some(ActivityInput::Tool {
+                delegated: None,
                 card: "c".into(),
                 subagent: Some("a1".into()),
                 subagent_kind: Some("Explore".into()),

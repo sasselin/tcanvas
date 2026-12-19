@@ -171,6 +171,10 @@ pub fn event_of(event: &str, value: Option<&Value>, at_ms: u64) -> Option<Activi
         _ => None,
     };
     let failed = if is_tool { obj.and_then(|o| ["tool_response", "toolResponse", "toolResult"].iter().find_map(|n| o.get(*n))).and_then(failed_of) } else { None };
+    let delegated = match (&tool, obj) {
+        (Some(tool), Some(o)) => delegated_to(tool, o),
+        _ => None,
+    };
     let cwd = matches!(kind, ActivityKind::Prompt | ActivityKind::SubagentStart).then(|| field(&["cwd"]).and_then(|c| short_path(c, None))).flatten();
     let event = ActivityEvent {
         at_ms,
@@ -183,8 +187,19 @@ pub fn event_of(event: &str, value: Option<&Value>, at_ms: u64) -> Option<Activi
         tool_use_id: if is_tool { id(&["tool_use_id", "toolUseId"], NAME_MAX_BYTES) } else { None },
         target,
         failed,
+        delegated_to: delegated,
     };
     Some(event.sanitize())
+}
+
+/// The subagent a delegated task (`Task`, `Agent`) went to: the `agentId` of the tool's answer
+/// (Claude Code gives it whether the subagent ran to its end or was launched in the background).
+fn delegated_to(tool: &str, payload: &serde_json::Map<String, Value>) -> Option<String> {
+    if !["Task", "Agent"].contains(&tool) {
+        return None;
+    }
+    let response = ["tool_response", "toolResponse", "toolResult"].iter().find_map(|n| payload.get(*n))?;
+    ["agentId", "agent_id"].iter().find_map(|n| response.get(*n).and_then(Value::as_str)).map(str::trim).filter(|s| !s.is_empty() && s.len() <= AGENT_ID_MAX_BYTES).map(String::from)
 }
 
 /// Whether a tool call failed, from what the tool answered, when it says so: an error flag
@@ -843,6 +858,28 @@ mod tests {
     }
 
     #[test]
+    fn a_delegated_task_names_the_subagent_it_went_to() {
+        let task = |response: Value| {
+            let payload =
+                json!({"session_id": "4f1c", "hook_event_name": "PostToolUse", "tool_name": "Task", "tool_input": {"description": "Find callers", "prompt": "private"}, "tool_response": response});
+            event_of("PostToolUse", Some(&payload), 1).unwrap()
+        };
+        // In the background (answered at once) or to its end: Claude Code names it either way.
+        let e = task(json!({"status": "async_launched", "agentId": "a2443dd0c69f190b1", "isAsync": true, "prompt": "private"}));
+        assert_eq!((e.delegated_to.as_deref(), e.subagent.as_deref()), (Some("a2443dd0c69f190b1"), None));
+        assert_eq!(task(json!({"status": "completed", "agentId": "a9", "content": [{"type": "text", "text": "private"}]})).delegated_to.as_deref(), Some("a9"));
+        let line = serde_json::to_string(&task(json!({"agentId": "a9", "prompt": "private"}))).unwrap();
+        assert!(!line.contains("private"), "{line}");
+        // Unnamed, too long, invisible, or another tool: none.
+        assert_eq!(task(json!({"status": "completed"})).delegated_to, None);
+        assert_eq!(task(json!({"agentId": "a".repeat(AGENT_ID_MAX_BYTES + 1)})).delegated_to, None);
+        assert_eq!(task(json!({"agentId": "a\u{202e}b"})).delegated_to, None);
+        assert_eq!(task(json!("plain text")).delegated_to, None);
+        let bash = json!({"tool_name": "Bash", "tool_input": {"command": "ls"}, "tool_response": {"agentId": "a9"}});
+        assert_eq!(event_of("PostToolUse", Some(&bash), 1).unwrap().delegated_to, None);
+    }
+
+    #[test]
     fn claude_code_tool_calls_with_and_without_a_subagent() {
         let main = json!({
             "session_id": "4f1c", "transcript_path": "/home/me/.claude/projects/x/4f1c.jsonl", "cwd": "/home/me/api", "hook_event_name": "PostToolUse",
@@ -863,6 +900,7 @@ mod tests {
                 tool_use_id: Some("toolu_01ABC".into()),
                 target: Some(ActivityTarget::File { path: "src/pdf.rs".into() }),
                 failed: Some(false),
+                delegated_to: None,
             }
         );
         let line = serde_json::to_string(&e).unwrap();
@@ -1072,6 +1110,7 @@ mod tests {
             tool_use_id: None,
             target: Some(ActivityTarget::Command { line: "x".repeat(60) }),
             failed: None,
+            delegated_to: None,
         }
     }
 
@@ -1415,8 +1454,21 @@ mod tests {
         let dir = scratch("longest");
         let path = dir.0.join("tcanvas-1/0.jsonl");
         append(&path, &e).expect("the longest event is written");
+        // A delegated task's, with the subagent it went to.
+        let task = json!({
+            "session_id": quotes(SESSION_ID_MAX_BYTES),
+            "agent_id": quotes(AGENT_ID_MAX_BYTES),
+            "agent_type": quotes(NAME_MAX_BYTES),
+            "tool_name": "Task",
+            "tool_use_id": quotes(NAME_MAX_BYTES),
+            "tool_input": {"description": "\u{1F600}\"".repeat(400)},
+            "tool_response": {"agentId": quotes(AGENT_ID_MAX_BYTES)},
+        });
+        let t = event_of("PostToolUse", Some(&task), u64::MAX).unwrap();
+        assert!(t.delegated_to.is_some() && t.target.is_some());
+        append(&path, &t).expect("the longest task is written");
         let (events, _) = read_journal(&path, None);
-        assert_eq!(events, vec![e], "and read back");
+        assert_eq!(events, vec![e, t], "and read back");
     }
 
     #[test]

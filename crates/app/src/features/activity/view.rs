@@ -906,6 +906,12 @@ fn selected_ui(ui: &mut Ui, world: &World, a: &AgentSeen, input: &Input<'_>, out
     });
 }
 
+/// The status bar's last event: the newest of an agent shown, recent enough to be news
+/// (`stats::ACTIVE_GRACE`).
+pub fn last_shown<'a>(graph: &'a Graph, agents: &[AgentSeen], now: f64) -> Option<&'a graph::LastEvent> {
+    graph.last_event_where(|l| now - l.at < stats::ACTIVE_GRACE && agents.iter().any(|a| a.card == l.card))
+}
+
 /// The status bar's figures while the view is open: agents at work, subagents, waits, tool calls
 /// and tokens per minute; the last event on the right.
 /// `source`: the agents' activity is told (else no subagent nor tool call can be counted: they do
@@ -939,7 +945,7 @@ pub fn status_ui(ui: &mut Ui, world: &World, graph: &Graph, usage: &UsageBook, a
     if hidden > 0 {
         part(None, (t().activity_hidden)(hidden), theme::TEXT_DIM, &mut x);
     }
-    if let Some(last) = graph.last_event() {
+    if let Some(last) = last_shown(graph, agents, now) {
         let project = world.card(&last.card).and_then(|c| world.project_of(c)).map(|p| p.name.clone()).unwrap_or_default();
         let text = format!("{} › {}", super::graph::shown(&project, 40), action_words(&last.action));
         let room = rect.max.x - x;
@@ -955,6 +961,20 @@ pub fn status_ui(ui: &mut Ui, world: &World, graph: &Graph, usage: &UsageBook, a
 mod tests {
     use super::*;
     use crate::shell::i18n::{self, Lang};
+
+    #[test]
+    fn the_last_event_is_one_of_an_agent_shown_and_recent() {
+        use super::super::graph::{ActivityInput, Target};
+        let seen = |card: &str| AgentSeen { card: card.into(), project: "api".into(), kind: AgentKind::ClaudeCode, state: AgentState::Idle, prompt: None };
+        let call =
+            |card: &str| ActivityInput::Tool { card: card.into(), subagent: None, subagent_kind: None, tool: "Bash".into(), target: Target::Command("make".into()), failed: false, delegated: None };
+        let mut g = Graph::default();
+        g.apply(call("shown"), 10.0);
+        g.apply(call("hidden"), 20.0);
+        assert_eq!(last_shown(&g, &[seen("shown")], 30.0).map(|l| l.card.as_str()), Some("shown"), "the newest one's project is hidden");
+        assert_eq!(last_shown(&g, &[seen("shown"), seen("hidden")], 30.0).map(|l| l.card.as_str()), Some("hidden"));
+        assert!(last_shown(&g, &[seen("shown")], 10.0 + stats::ACTIVE_GRACE).is_none(), "too old to be news");
+    }
 
     #[test]
     fn glows_add_light_and_never_cover() {

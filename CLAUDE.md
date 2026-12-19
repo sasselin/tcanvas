@@ -194,7 +194,7 @@ Every slice ships with automated tests; a feature is not finished without them.
 - **Headless UI tests** (`crates/app/tests/ui.rs`): `egui_kittest` harness around the real
   `App`, with launcher and agent disabled through `Config` and a temp config dir.
 - **End to end** (`crates/app/tests/e2e_*.rs`: `tmux`, `command`, `send_text`, `recipe`,
-  `task_start`, `reply`): real PTY + real tmux (throwaway socket) + real `tcanvas-agent`. On Linux they
+  `task_start`, `reply`, `activity`): real PTY + real tmux (throwaway socket) + real `tcanvas-agent`. On Linux they
   build the agent themselves; on Windows they need `TCANVAS_E2E_AGENT` (set by
   `scripts/test-windows.sh`) and are skipped without it.
 - `crates/app/tests/english_only.rs`: the language rule above.
@@ -212,6 +212,8 @@ Every slice ships with automated tests; a feature is not finished without them.
   - `TCANVAS_MERGE_CEILING_SECS`, `TCANVAS_WRITE_LIMIT_SECS`: time limits of the merge's and the
     cleanup's git commands.
   - `TCANVAS_SCREENSHOTS_DIR`, `TCANVAS_DEMO_FRAMES` (screenshot scenes): output folders.
+  - `TCANVAS_TIMING` (app UI tests): also checks the frame time of the busy activity view, which
+    is only printed otherwise (a loaded machine makes any limit flaky).
 
 ## Verification (before saying "done")
 
@@ -287,6 +289,9 @@ pull request with what was done about each (fixed, or why not).
   Agent answers a scene needs (worktree lists, plans, reviews) are dispatched by hand after
   reading the command the app sent (`agent_sent()`). Some images are kept current without being
   in the README (`new-worktree.png`, `cleanup.png`).
+- The `activity` scene (`activity.png`) shows the activity view with several projects' agents, their
+  subagents, files glowing, a failed command, a wait and one agent's details; what moves is fed by
+  hand (`Activity::feed`) just before the picture, since the view's clock is the wall clock.
 - The `mockup` scene renders the content of the interface's mockups (issue #79) at their size, one
   pixel per point, into `mockup-*.png` (ignored by git): compare them with the mockups side by side.
 - The WSL GPU driver crashes in headless rendering: the script uses Mesa's lavapipe
@@ -349,12 +354,18 @@ pull request with what was done about each (fixed, or why not).
   closes it). It takes the room of the tiles and the drawer, its figures replace the status bar's (the
   problems and the gear stay); the terminals keep running behind it, none drawn nor resized. Its
   colors keep their meaning (amber only for a wait from `Card::status`/`wait_seen`/`in_background`,
-  never decided by the view), an agent's kind is a shape, and it animates (`request_repaint`) only
-  while open, visible, "Animate the activity view" is on and something moves (an agent at work or
-  waiting, a spark, a layout settling); otherwise one frame a second. It asks the agent for the activity
+  never decided by the view), an agent's kind is a shape. It draws at full rate (`request_repaint`)
+  only while open, visible, focused, "Animate the activity view" is on and something travels (a spark,
+  a layout settling); about 30 frames a second while glows only breathe (an agent at work or waiting)
+  or fade; otherwise one frame a second (`repaint_delay`). It asks the agent for the activity
   (`WatchActivity { on: true }`) only while open, again when the agent says hello, and `on: false` when
-  it closes; what answers an opening only builds the graph (no spark replayed). A tool call of a subagent
-  never seen starts that subagent under its agent. Text from the journals is untrusted:
+  it closes. Each event is old or live by its own time, whatever message it comes in: one stamped
+  before the last ask (`watched_ms`, minus `LIVE_SLACK_MS`) only builds the graph at its own time
+  (negative before the view's clock started: never "now"), one after moves. A card told an agent by
+  its hooks stays one only while the foreground command it was told under runs. A tool call of a
+  subagent never seen starts that subagent under its agent; a task names its subagent by the id the
+  agent reports (`delegated_to`), else only the one stopped and unnamed subagent it can be, never one
+  that runs. The status bar's last event is one of an agent shown, within `ACTIVE_GRACE`. Text from the journals is untrusted:
   `graph::shown` writes invisible characters out and cuts it before it is drawn or named. A click
   selects only while its column shows (760 points); a terminal that opens by itself (a worktree's, a
   task's) leaves the view open; Ctrl+Shift+F, Z and the arrows wait; a drawer tab's shortcut closes

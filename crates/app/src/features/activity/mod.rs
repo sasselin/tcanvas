@@ -34,9 +34,14 @@ use intake::Intake;
 use layout::Layout;
 use stats::UsageBook;
 
-/// How often a still view (or one where nothing moves) is drawn again: fades, the grace of an
-/// active project, the figures per minute.
+/// How often a still view (or one where nothing moves, or a window without the focus) is drawn
+/// again: fades, the grace of an active project, the figures per minute.
 const QUIET_REPAINT: Duration = Duration::from_secs(1);
+/// How often a view where only glows breathe or fade is drawn again (about 30 frames a second).
+const BREATH_REPAINT: Duration = Duration::from_millis(33);
+/// An event sent at most this long before the view asked for the activity is still taken as live:
+/// the clocks of WSL and Windows may differ a little.
+const LIVE_SLACK_MS: u64 = 500;
 
 /// The activity slice: what it learned, where its nodes are, what is selected.
 pub struct Activity {
@@ -56,9 +61,9 @@ pub struct Activity {
     source: Option<bool>,
     /// Some activity was told (by the agent, or by hand in tests and scenes).
     told: bool,
-    /// The next `AgentEvent::Activity` answers a `WatchActivity { on: true }`: what it holds
-    /// happened before, it builds the graph without moving.
-    backfill: bool,
+    /// When the view last asked the agent for the activity (Unix time, milliseconds): an event
+    /// from before (the agent's backfill, a journal read late) builds the graph without moving.
+    watched_ms: Option<u64>,
     /// Where the toasts go while the view is open (`None`: where they always go).
     toast_room: Option<Rect>,
 }
@@ -76,7 +81,7 @@ impl Default for Activity {
             laid_out: None,
             source: None,
             told: false,
-            backfill: false,
+            watched_ms: None,
             toast_room: None,
         }
     }
@@ -123,24 +128,34 @@ impl Activity {
         self.told || self.source == Some(true)
     }
 
-    /// What the agent sent of the sessions' work, mapped to their cards (the view's clock): what
-    /// answers the view's opening only builds the graph, what comes next moves.
+    /// What the agent sent of the sessions' work, mapped to their cards (the view's clock). Each
+    /// event on its own: one from before the view asked for the activity (`watched_ms`) only builds
+    /// the graph, at its own time; one from after happens now, and moves.
     fn take(&mut self, world: &World, sessions: &[SessionActivity]) {
         let (now, now_ms) = (self.now(), unix_ms());
-        let backfill = std::mem::take(&mut self.backfill);
+        let since = self.watched_ms.map(|w| w.saturating_sub(LIVE_SLACK_MS));
         for s in sessions {
             // Only tcanvas's own terminals.
             let Some(card) = world.card_by_session(&s.session) else { continue };
+            let command = card.info.as_ref().and_then(|i| i.command.clone());
             let card = card.id.clone();
             let taken = self.intake.take(&card, &s.session, &s.events, now_ms);
-            if !taken.is_empty() && !self.graph.told().contains_key(&card) {
-                // Its hooks speak: a coding agent, even when its command line does not tell which.
-                self.graph.apply(ActivityInput::Agent { card: card.clone(), kind: graph::AgentKind::Other }, now);
+            let told = self.graph.told().get(&card).map(|(_, c)| c);
+            if !taken.is_empty() && told != Some(&command) {
+                // Its hooks speak: a coding agent, even when its command line does not tell which,
+                // for as long as this command runs.
+                let kind = self.graph.told().get(&card).map_or(graph::AgentKind::Other, |(k, _)| *k);
+                self.graph.apply(ActivityInput::Agent { card: card.clone(), kind, command }, now);
             }
             for (input, at_ms) in taken {
-                // Live, its time is now (the clocks of WSL and Windows may differ).
-                let at = if backfill { now - now_ms.saturating_sub(at_ms) as f64 / 1000.0 } else { now };
-                self.graph.record(input, at, !backfill);
+                if since.is_some_and(|since| at_ms < since) {
+                    // Before the view asked: at its own time (before the view's clock started, it is
+                    // negative), without moving.
+                    self.graph.record(input, now - now_ms.saturating_sub(at_ms) as f64 / 1000.0, false);
+                } else {
+                    // Live, its time is now (the clocks of WSL and Windows may differ).
+                    self.graph.record(input, now, true);
+                }
             }
         }
         self.told = true;
@@ -150,7 +165,7 @@ impl Activity {
     fn watch(&mut self, out: &mut Vec<Event>) {
         if self.source == Some(true) {
             out.push(Event::ToAgent(AgentCmd::WatchActivity { on: true }));
-            self.backfill = true;
+            self.watched_ms = Some(unix_ms());
         }
     }
 
@@ -325,12 +340,15 @@ impl Activity {
             self.selected = None;
         }
         events.extend(out.events);
-        // Frames only while something moves: an agent's glow breathes while it works or waits.
-        let lively = out.moving || self.graph.moving(now) || agents.iter().any(|a| a.state.running() || a.state.waiting());
-        if animate && visible && lively {
-            ui.ctx().request_repaint();
-        } else {
-            ui.ctx().request_repaint_after(QUIET_REPAINT);
+        // Frames only while something moves: at full rate while something travels or the layout
+        // settles, at about 30 a second while glows only breathe (an agent at work or waiting) or
+        // fade, seldom without the focus.
+        let focused = ui.ctx().input(|i| i.viewport().focused != Some(false));
+        let breathing = self.graph.moving(now) || agents.iter().any(|a| a.state.running() || a.state.waiting());
+        let delay = repaint_delay(animate && visible && focused, out.moving || self.graph.in_motion(now), breathing);
+        match delay {
+            None => ui.ctx().request_repaint(),
+            Some(d) => ui.ctx().request_repaint_after(d),
         }
     }
 
@@ -339,5 +357,28 @@ impl Activity {
         let now = self.now();
         let (_, agents, hidden) = self.shown(world, now);
         view::status_ui(ui, world, &self.graph, &self.usage, &agents, now, rect, self.has_source(), hidden);
+    }
+}
+
+/// When the view is drawn again (`None`: at once). `lively`: animated, seen and focused; `moves`:
+/// something travels or the layout settles; `breathing`: only glows change.
+fn repaint_delay(lively: bool, moves: bool, breathing: bool) -> Option<Duration> {
+    match (lively, moves, breathing) {
+        (true, true, _) => None,
+        (true, false, true) => Some(BREATH_REPAINT),
+        _ => Some(QUIET_REPAINT),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_view_is_drawn_at_full_rate_only_while_something_travels() {
+        assert_eq!(repaint_delay(true, true, true), None, "a spark, a settling layout");
+        assert_eq!(repaint_delay(true, false, true), Some(BREATH_REPAINT), "glows breathing alone");
+        assert_eq!(repaint_delay(true, false, false), Some(QUIET_REPAINT), "still");
+        assert_eq!(repaint_delay(false, true, true), Some(QUIET_REPAINT), "not focused, hidden, or not animated");
     }
 }

@@ -27,6 +27,12 @@ profile=$(wslpath "$profile_win" 2>/dev/null || true)
 [ -n "$profile" ] && [ -d "$profile" ] || fail "the Windows profile folder '$profile_win' is not reachable from WSL; the running app is left alone"
 exe_win="$profile_win\\tcanvas\\tcanvas.exe"
 dest=$profile/tcanvas
+# The same paths inside PowerShell's single quotes, where a quote is written twice.
+ps_quote() {
+    printf '%s' "$1" | sed "s/'/''/g"
+}
+exe_ps=$(ps_quote "$exe_win")
+dir_ps=$(ps_quote "$profile_win\\tcanvas")
 
 # Build first: if it fails, the running app is left untouched.
 echo "→ build"
@@ -40,7 +46,7 @@ cp target/x86_64-pc-windows-gnu/release/tcanvas.exe "$dest/tcanvas.exe"
 printf '→ installed: %s\n' "$exe_win"
 
 if [ "$start" = 1 ]; then
-    if "$ps" -NoProfile -Command "\$ErrorActionPreference = 'Stop'; Start-Process -FilePath '$exe_win' -WorkingDirectory '$profile_win\\tcanvas'" </dev/null >/dev/null; then
+    if "$ps" -NoProfile -Command "\$ErrorActionPreference = 'Stop'; Start-Process -FilePath '$exe_ps' -WorkingDirectory '$dir_ps'" </dev/null >/dev/null; then
         echo "→ started"
     else
         fail "could not start $exe_win (installed, not running)"
