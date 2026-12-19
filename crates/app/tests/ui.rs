@@ -193,6 +193,7 @@ fn card_with_prompt(h: &mut Harness<'_, App>, prompt: &str) -> String {
         agent_prompt_head: None,
         agent_turn_head: None,
         waiting_for: None,
+        background: false,
         message_to: None,
     };
     h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Session(info))]);
@@ -239,6 +240,7 @@ fn the_header_shows_the_last_prompt_elided_with_the_full_text_on_hover() {
         agent_prompt_head: None,
         agent_turn_head: None,
         waiting_for: None,
+        background: false,
         message_to: None,
     };
     h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Session(info))]);
@@ -357,6 +359,7 @@ fn agent_status_changes_raise_a_clickable_toast() {
         agent_prompt_head: None,
         agent_turn_head: None,
         waiting_for: None,
+        background: false,
         message_to: None,
     };
     h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Session(info(TermStatus::Running)))]);
@@ -443,6 +446,7 @@ fn unknown_canvas_sessions_are_adopted() {
         agent_prompt_head: None,
         agent_turn_head: None,
         waiting_for: None,
+        background: false,
         message_to: None,
     };
     h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Session(info))]);
@@ -1231,6 +1235,7 @@ fn set_status(h: &mut Harness<'_, App>, id: &str, status: TermStatus) {
         agent_prompt_head: None,
         agent_turn_head: None,
         waiting_for: None,
+        background: false,
         message_to: None,
     };
     h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Session(info))]);
@@ -3011,6 +3016,7 @@ fn group_with_messages(h: &mut Harness<'_, App>, messages: &[(&str, &str, bool)]
             agent_prompt_head: None,
             agent_turn_head: None,
             waiting_for: None,
+            background: false,
             message_to: None,
         })),
     ]);
@@ -4515,6 +4521,7 @@ fn orphan(session: &str) -> Event {
         agent_prompt_head: None,
         agent_turn_head: None,
         waiting_for: None,
+        background: false,
         message_to: None,
     }))
 }
@@ -5683,6 +5690,7 @@ fn session_info(session: &str, status: TermStatus, prompts: u64, turns: u64) -> 
         agent_prompt_head: (prompts > 0).then(|| "a".repeat(40)),
         agent_turn_head: (turns > 0).then(|| "b".repeat(40)),
         waiting_for: None,
+        background: false,
         message_to: None,
     }))
 }
@@ -7234,6 +7242,7 @@ fn the_merge_button_says_why_it_cannot_merge() {
         agent_prompt_head: None,
         agent_turn_head: None,
         waiting_for: None,
+        background: false,
         message_to: None,
     };
     h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Session(info.clone()))]);
@@ -8992,11 +9001,322 @@ fn ctrl_shift_j_leaves_a_reply_for_the_next_row() {
     // No flight on the way: what is typed next goes there at once, and nowhere else.
     let written = |id: &str| String::from_utf8_lossy(&h.state().cards.written(id)).to_string();
     assert_eq!((written(&blog), written(&near)), ("xy".to_string(), String::new()));
+    // Looked at: its turn is settled, it left the list; the other one stays.
+    let order: Vec<_> = h.state().world.queue.iter().filter_map(|r| r.card.clone()).collect();
+    assert_eq!(order, std::slice::from_ref(&near));
     // A new terminal asked for from the field gets it too.
-    open_reply(&mut h, "blog");
+    open_reply(&mut h, "shop");
     ctrl_shift(&h, Key::N);
     steps(&mut h, 45);
     assert_eq!(h.state().world.focused, h.state().world.cards.last().map(|c| c.id.clone()));
+}
+
+/// The terminals listed in "Your turn", in order.
+fn queue_cards(h: &Harness<'_, App>) -> Vec<String> {
+    h.state().world.queue.iter().filter_map(|r| r.card.clone()).collect()
+}
+
+/// Seen is settled: a turn over leaves "Your turn" once its terminal got the keyboard, shows calm,
+/// and comes back when the next turn ends. A question stays until answered.
+#[test]
+fn a_turn_over_looked_at_leaves_your_turn_until_the_next_one() {
+    let dir = temp_dir("seen-turn");
+    let mut h = harness(&dir);
+    let (shell, blog, near) = reply_scene(&mut h);
+    agent_info(&mut h, &near, |i| i.agent_turn_mark = Some("t1".into()));
+    steps(&mut h, 3);
+    assert_eq!(queue_cards(&h), [near.clone(), blog.clone()]);
+    assert!(h.query_by_label("1 en attente").is_some(), "the chip counts the open project's");
+    let body = screen_of(&h, &near).center();
+    click_at(&mut h, body);
+    steps(&mut h, 3);
+    assert_eq!(h.state().world.focused.as_deref(), Some(near.as_str()));
+    assert_eq!(queue_cards(&h), std::slice::from_ref(&blog), "looked at: settled");
+    assert!(h.query_by_label("1 en attente").is_none(), "no longer counted among the waiting");
+    assert!(h.query_by_label("2 inactif").is_some(), "but with the idle ones, beside the shell");
+    assert!(h.query_by_label("Terminal writer, agent prêt").is_some(), "still findable, calm");
+    assert!(!h.state().world.cards.iter().find(|c| c.id == near).unwrap().attention);
+    // Elsewhere, then its next turn ends: a new wait, after the one listed before it (rows are
+    // ordered by the second they came in: make that one older than this test's second).
+    h.state_mut().dispatch(vec![Event::FocusCard(shell.clone())]);
+    h.state_mut().queue.backdate(&blog, 5);
+    agent_info(&mut h, &near, |i| i.agent_turn_mark = Some("t2".into()));
+    steps(&mut h, 3);
+    assert_eq!(queue_cards(&h), [blog.clone(), near.clone()]);
+    assert!(h.query_by_label("Terminal writer, attend saisie").is_some());
+    // A question is not settled by a look.
+    asks(&mut h, &blog);
+    h.state_mut().dispatch(vec![Event::GoToCard(blog.clone())]);
+    steps(&mut h, 3);
+    assert_eq!(h.state().world.focused.as_deref(), Some(blog.as_str()));
+    assert!(queue_cards(&h).contains(&blog), "the agent is stuck until answered");
+}
+
+/// A turn that ends in the terminal that already has the keyboard is not seen by that alone: the
+/// user may be reading another tile, or be away. A key typed there, or the keyboard given to it
+/// again, settles it; a key typed in the palette over it does not.
+#[test]
+fn a_turn_ending_in_the_terminal_with_the_keyboard_waits_until_the_user_acts_there() {
+    let dir = temp_dir("seen-by-acting");
+    let mut h = harness(&dir);
+    let (shell, blog, near) = reply_scene(&mut h);
+    h.state_mut().dispatch(vec![Event::FocusCard(near.clone())]);
+    steps(&mut h, 3);
+    assert_eq!(queue_cards(&h), std::slice::from_ref(&blog), "its wait then: the keyboard arrived during it");
+    let next_turn = |h: &mut Harness<'_, App>, turn: &str| {
+        agent_state(h, &near, None);
+        agent_info(h, &near, |i| i.agent_turn_mark = Some(turn.into()));
+        agent_state(h, &near, Some(WaitingFor::Message));
+        steps(h, 3);
+    };
+    next_turn(&mut h, "t9");
+    assert_eq!(h.state().world.focused.as_deref(), Some(near.as_str()), "still in it");
+    assert!(queue_cards(&h).contains(&near), "keeping the keyboard is no look");
+    assert!(h.query_by_label("Terminal writer, attend saisie").is_some());
+    // The palette over it takes what is typed: still not looked at.
+    ctrl_shift(&h, Key::P);
+    steps(&mut h, 2);
+    h.event(egui::Event::Text("zz".into()));
+    steps(&mut h, 2);
+    h.key_press(Key::Escape);
+    steps(&mut h, 3);
+    assert!(queue_cards(&h).contains(&near), "typed in the palette, not in the terminal");
+    // A key typed in it: settled.
+    h.event(egui::Event::Text("x".into()));
+    steps(&mut h, 3);
+    assert_eq!(queue_cards(&h), std::slice::from_ref(&blog));
+    assert!(h.query_by_label("Terminal writer, agent prêt").is_some());
+    // The next turn: shown again, until the keyboard comes back to it.
+    next_turn(&mut h, "t10");
+    assert!(queue_cards(&h).contains(&near));
+    h.state_mut().dispatch(vec![Event::FocusCard(shell.clone())]);
+    steps(&mut h, 2);
+    assert!(queue_cards(&h).contains(&near), "the keyboard elsewhere");
+    h.state_mut().dispatch(vec![Event::FocusCard(near.clone())]);
+    steps(&mut h, 3);
+    assert_eq!(queue_cards(&h), [blog]);
+}
+
+/// A click in the terminal that has the keyboard is a look too.
+#[test]
+fn a_click_in_the_terminal_with_the_keyboard_settles_its_turn() {
+    let dir = temp_dir("seen-by-click");
+    let mut h = harness(&dir);
+    let (_, blog, near) = reply_scene(&mut h);
+    h.state_mut().dispatch(vec![Event::FocusCard(near.clone())]);
+    steps(&mut h, 3);
+    agent_state(&mut h, &near, None);
+    agent_info(&mut h, &near, |i| i.agent_turn_mark = Some("t9".into()));
+    agent_state(&mut h, &near, Some(WaitingFor::Message));
+    steps(&mut h, 3);
+    assert!(queue_cards(&h).contains(&near));
+    let body = screen_of(&h, &near).center();
+    click_at(&mut h, body);
+    steps(&mut h, 3);
+    assert_eq!(queue_cards(&h), [blog]);
+}
+
+/// Background work after a turn: running, said so, not waiting for anyone.
+#[test]
+fn an_agent_with_background_work_shows_as_such_and_waits_for_nobody() {
+    let dir = temp_dir("background");
+    let mut h = harness_in(&dir, Lang::En);
+    let (_, blog, near) = reply_scene(&mut h);
+    agent_info(&mut h, &near, |i| (i.status, i.waiting_for, i.message_to, i.background) = (TermStatus::Running, None, None, true));
+    steps(&mut h, 3);
+    assert_eq!(queue_cards(&h), [blog]);
+    // Its turn over, its work running behind: no bell, not even one left by the wait before it
+    // (`Card::set_info` drops it).
+    assert!(h.query_by_label_contains("Terminal writer, in background").is_some());
+    assert!(h.query_by_label_contains("shop, in background").is_some(), "listed with the agents at work");
+    assert!(h.query_by_label("1 waiting").is_none());
+    assert!(h.query_by_label("1 active").is_some(), "counted as running");
+}
+
+/// The same in French.
+#[test]
+fn background_work_is_named_in_french_too() {
+    let dir = temp_dir("background-fr");
+    let mut h = harness(&dir);
+    let (_, _, near) = reply_scene(&mut h);
+    agent_info(&mut h, &near, |i| (i.status, i.waiting_for, i.message_to, i.background) = (TermStatus::Running, None, None, true));
+    steps(&mut h, 3);
+    assert!(h.query_by_label_contains("Terminal writer, en arrière-plan").is_some());
+}
+
+/// Looks at `near`'s terminal (a click in it), then gives the keyboard back to `shell`.
+fn look_at(h: &mut Harness<'_, App>, near: &str, shell: &str) {
+    let body = screen_of(h, near).center();
+    click_at(h, body);
+    steps(h, 3);
+    assert_eq!(h.state().world.focused.as_deref(), Some(near));
+    h.state_mut().dispatch(vec![Event::FocusCard(shell.to_string())]);
+    steps(h, 3);
+}
+
+fn attention(h: &Harness<'_, App>, id: &str) -> bool {
+    h.state().world.card(id).unwrap().attention
+}
+
+/// The seen state in English, on the tile, in the rail and in "Your turn" (where it is not).
+#[test]
+fn a_turn_over_looked_at_is_named_in_english() {
+    let dir = temp_dir("seen-english");
+    let mut h = harness_in(&dir, Lang::En);
+    let (shell, blog, near) = reply_scene(&mut h);
+    agent_info(&mut h, &near, |i| i.agent_turn_mark = Some("t1".into()));
+    steps(&mut h, 3);
+    assert!(h.query_by_label("Terminal writer, waiting for input").is_some());
+    look_at(&mut h, &near, &shell);
+    assert!(h.query_by_label("Terminal writer, agent ready").is_some());
+    assert_eq!(queue_cards(&h), [blog]);
+    assert!(h.query_by_label("1 waiting").is_none(), "only the other project's agent waits");
+}
+
+/// Background work that ends in a plain turn end: back in "Your turn", with an alert, as a new wait.
+#[test]
+fn background_work_then_a_turn_end_is_a_new_wait_with_its_alert() {
+    let dir = temp_dir("background-ready");
+    let mut h = harness(&dir);
+    let (shell, blog, near) = reply_scene(&mut h);
+    agent_info(&mut h, &near, |i| i.agent_turn_mark = Some("t1".into()));
+    look_at(&mut h, &near, &shell);
+    assert_eq!(queue_cards(&h), std::slice::from_ref(&blog));
+    // A prompt from its finished work, a turn end with work behind, then the end of it all.
+    agent_info(&mut h, &near, |i| (i.status, i.waiting_for, i.message_to, i.background) = (TermStatus::Running, None, None, true));
+    agent_info(&mut h, &near, |i| i.agent_turn_mark = Some("t2".into()));
+    steps(&mut h, 3);
+    assert!(h.query_by_label_contains("Terminal writer, en arrière-plan").is_some());
+    assert!(!attention(&h, &near), "a background turn end calls nobody");
+    h.state_mut().queue.backdate(&blog, 5);
+    agent_info(&mut h, &near, |i| {
+        (i.status, i.waiting_for, i.message_to, i.background, i.agent_turn_mark) = (TermStatus::WaitingInput, Some(WaitingFor::Message), Some("10 11 s".into()), false, Some("t3".into()))
+    });
+    steps(&mut h, 3);
+    assert_eq!(queue_cards(&h), [blog, near.clone()]);
+    assert!(h.query_by_label("Terminal writer, attend saisie").is_some());
+    assert!(attention(&h, &near), "the alert of a new wait");
+}
+
+/// A question stays a question whatever the user looked at: looked at while it shows, it is still
+/// listed once the user left, and the wait for a message that follows in the same turn is a new one.
+#[test]
+fn a_question_looked_at_is_never_settled() {
+    let dir = temp_dir("seen-choice");
+    let mut h = harness(&dir);
+    let (shell, blog, near) = reply_scene(&mut h);
+    agent_info(&mut h, &near, |i| i.agent_turn_mark = Some("t1".into()));
+    asks(&mut h, &near);
+    look_at(&mut h, &near, &shell);
+    assert!(queue_cards(&h).contains(&near));
+    assert!(h.query_by_label("Terminal writer, attend saisie").is_some());
+    assert_eq!(h.state().world.card(&near).unwrap().seen, None);
+    // Answered elsewhere (a background subagent's permission): back to its wait for a message,
+    // same turn, never looked at.
+    agent_state(&mut h, &near, Some(WaitingFor::Message));
+    steps(&mut h, 3);
+    assert!(queue_cards(&h).contains(&near) && queue_cards(&h).contains(&blog));
+}
+
+/// While a reply to a terminal is open, giving that terminal the keyboard settles nothing, nor
+/// does another of its turns ending meanwhile.
+#[test]
+fn a_wait_is_not_seen_while_its_reply_is_open() {
+    let dir = temp_dir("seen-reply");
+    let mut h = harness(&dir);
+    let (_, _, near) = reply_scene(&mut h);
+    agent_info(&mut h, &near, |i| i.agent_turn_mark = Some("t1".into()));
+    steps(&mut h, 3);
+    open_reply(&mut h, "shop");
+    assert_eq!(h.state().world.replying_to.as_deref(), Some(near.as_str()));
+    let body = screen_of(&h, &near).center();
+    click_at(&mut h, body);
+    steps(&mut h, 3);
+    assert_eq!(h.state().world.focused.as_deref(), Some(near.as_str()));
+    assert_eq!(h.state().world.replying_to.as_deref(), Some(near.as_str()), "the reply stays open");
+    assert!(!h.state().world.card(&near).unwrap().wait_seen(), "being answered");
+    assert!(queue_cards(&h).contains(&near));
+    // Another of its turns ends meanwhile: not seen either.
+    agent_info(&mut h, &near, |i| i.agent_turn_mark = Some("t2".into()));
+    steps(&mut h, 3);
+    assert!(!h.state().world.card(&near).unwrap().wait_seen());
+    assert!(queue_cards(&h).contains(&near));
+}
+
+/// A reply opened for one terminal borrows the keyboard: the terminal that had it is not looked at
+/// any more, and a turn of its own that ends meanwhile is a wait like any other.
+#[test]
+fn a_turn_ending_while_a_reply_borrows_the_keyboard_is_not_seen() {
+    let dir = temp_dir("seen-borrowed");
+    let mut h = harness(&dir);
+    let (_, blog, near) = reply_scene(&mut h);
+    h.state_mut().dispatch(vec![Event::FocusCard(near.clone())]);
+    steps(&mut h, 3);
+    agent_state(&mut h, &near, None);
+    steps(&mut h, 3);
+    open_reply(&mut h, "blog");
+    assert_eq!(h.state().world.replying_to.as_deref(), Some(blog.as_str()));
+    assert_eq!(h.state().world.focused, None, "the field has the keyboard");
+    agent_info(&mut h, &near, |i| i.agent_turn_mark = Some("t5".into()));
+    agent_state(&mut h, &near, Some(WaitingFor::Message));
+    steps(&mut h, 3);
+    assert!(!h.state().world.card(&near).unwrap().wait_seen());
+    assert!(queue_cards(&h).contains(&near));
+}
+
+/// A narrow window (the rail collapsed, no terminal rows in it): the wait looked at leaves "Your
+/// turn" and the amber of its project's row, and its terminal keeps its word.
+#[test]
+fn a_turn_over_looked_at_in_a_narrow_window() {
+    let dir = temp_dir("seen-narrow");
+    let mut h = harness(&dir);
+    h.set_size(Vec2::new(640.0, 700.0));
+    let (shell, _, near) = reply_scene(&mut h);
+    agent_info(&mut h, &near, |i| i.agent_turn_mark = Some("t1".into()));
+    steps(&mut h, 3);
+    assert!(h.query_by_label("Ouvrir le projet shop, attend saisie").is_some());
+    look_at(&mut h, &near, &shell);
+    assert!(!queue_cards(&h).contains(&near));
+    assert!(h.query_by_label("Ouvrir le projet shop").is_some(), "calm, still listed: the open project");
+    assert!(h.query_by_label("Ouvrir le projet blog, attend saisie").is_some(), "the other one still calls");
+    assert_eq!(h.state().world.card(&near).unwrap().status_word(), Some("agent prêt"));
+}
+
+/// Two turn ends in a row, the agent seen at work in neither (a turn shorter than the status
+/// loop's beat): the second one is a new wait, back in "Your turn" and with its alert, like any
+/// new wait (#106: "a new turn is a new wait").
+#[test]
+fn a_second_turn_end_in_a_row_calls_again() {
+    let dir = temp_dir("seen-two-turns");
+    let mut h = harness(&dir);
+    let (shell, blog, near) = reply_scene(&mut h);
+    agent_info(&mut h, &near, |i| i.agent_turn_mark = Some("t1".into()));
+    look_at(&mut h, &near, &shell);
+    assert!(!attention(&h, &near));
+    let toasts = h.state().pending_toasts();
+    h.state_mut().queue.backdate(&blog, 5);
+    agent_info(&mut h, &near, |i| i.agent_turn_mark = Some("t2".into()));
+    steps(&mut h, 3);
+    assert_eq!(queue_cards(&h), [blog, near.clone()], "listed again");
+    assert!(attention(&h, &near), "called again");
+    assert_eq!(h.state().pending_toasts(), toasts + 1);
+}
+
+/// A turn over that was looked at, then a question in the same turn (a background subagent asks a
+/// permission): calm becomes amber, and the user must be called (#106: "a background subagent asks a
+/// permission: yes, yes").
+#[test]
+fn a_question_after_a_seen_wait_calls_the_user() {
+    let dir = temp_dir("seen-then-asks");
+    let mut h = harness(&dir);
+    let (shell, _, near) = reply_scene(&mut h);
+    agent_info(&mut h, &near, |i| i.agent_turn_mark = Some("t1".into()));
+    look_at(&mut h, &near, &shell);
+    assert!(h.query_by_label("Terminal writer, agent prêt").is_some());
+    asks(&mut h, &near);
+    steps(&mut h, 3);
+    assert!(queue_cards(&h).contains(&near));
+    assert!(attention(&h, &near), "a stuck agent calls");
 }
 
 #[test]
@@ -9024,6 +9344,30 @@ fn a_task_in_review_offers_the_reply_in_its_menu() {
     type_text(&mut h, "!");
     assert_eq!(reply_field(&h).as_deref(), Some("also test!"));
     nothing_typed(&h, "review");
+}
+
+/// A task in review whose agent's turn was already looked at (it shows idle): its agent still
+/// expects a message, and the row's menu still offers to answer it.
+#[test]
+fn a_task_in_review_looked_at_still_offers_the_reply() {
+    let dir = temp_dir("reply-review-seen");
+    let mut h = harness(&dir);
+    let (_, _, near) = reply_scene(&mut h);
+    let mut review = agent_task("rl", "q7m", "Rate limit", protocol::TaskStatus::Review);
+    review.session = Some(session(&near));
+    h.state_mut().world.projects[0].cwd = Some("/home/me/shop".into());
+    h.state_mut().dispatch(vec![task_board("p-shop", vec![review])]);
+    h.state_mut().dispatch(vec![Event::FocusCard(near.clone())]);
+    steps(&mut h, 3);
+    let card = h.state().world.card(&near).unwrap();
+    assert!(card.wait_seen(), "looked at");
+    assert_eq!(card.status(), Some(TermStatus::Idle));
+    let row = queue_row(&h, "#q7m Rate limit, shop").rect().left_center() + Vec2::new(60.0, 0.0);
+    right_click_at(&mut h, row);
+    h.get_by_label("Répondre à son agent").click();
+    steps(&mut h, 4);
+    type_text(&mut h, "ok");
+    assert_eq!(reply_field(&h).as_deref(), Some("ok"));
 }
 
 /// Text typed in the same frame as the Enter: what comes before it is sent, what comes after is not.

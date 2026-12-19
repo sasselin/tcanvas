@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver};
 
 use egui::{Align2, Id, Rect, RichText, Sense, vec2};
-use protocol::{AgentEvent, SessionInfo, TermStatus};
+use protocol::{AgentEvent, SessionInfo, TermStatus, WaitingFor};
 
 use crate::shell::event::{Event, Notice, alert};
 use crate::shell::fonts;
@@ -25,15 +25,37 @@ const TOAST_SECS: f64 = 15.0;
 const COPIED_SECS: f64 = 2.0;
 const MAX_TOASTS: usize = 5;
 
+/// What was last observed of a session, to tell a new wait from the same one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Seen {
+    pub status: TermStatus,
+    /// The coding agent's last turn end (`SessionInfo::agent_turn_mark`).
+    pub turn: Option<String>,
+    pub waiting_for: Option<WaitingFor>,
+}
+
+impl Seen {
+    pub fn of(info: &SessionInfo) -> Self {
+        Self { status: info.status, turn: info.agent_turn_mark.clone(), waiting_for: info.waiting_for }
+    }
+}
+
 /// Status transition → possible notification. `prev == None`: first observation
-/// (startup, reconnection), nothing is reported.
-pub fn decide(prev: Option<TermStatus>, info: &SessionInfo) -> Option<Notice> {
+/// (startup, reconnection), nothing is reported. A wait is new when the status becomes
+/// `WaitingInput`, and also, waiting all along, when another turn ended (the turn mark moved: a wait
+/// seen before must not hide it) or when a question came after a wait for a message.
+pub fn decide(prev: Option<&Seen>, info: &SessionInfo) -> Option<Notice> {
     let prev = prev?;
-    if prev == info.status {
+    if info.status == TermStatus::WaitingInput && prev.status == TermStatus::WaitingInput {
+        let new_turn = info.agent_turn_mark.is_some() && prev.turn != info.agent_turn_mark;
+        let asked = prev.waiting_for == Some(WaitingFor::Message) && info.waiting_for != Some(WaitingFor::Message);
+        return (new_turn || asked).then_some(Notice::WaitingInput);
+    }
+    if prev.status == info.status {
         return None;
     }
     match info.status {
-        TermStatus::Idle if matches!(prev, TermStatus::Running | TermStatus::WaitingInput) => match (info.last_exit, info.last_duration_secs) {
+        TermStatus::Idle if matches!(prev.status, TermStatus::Running | TermStatus::WaitingInput) => match (info.last_exit, info.last_duration_secs) {
             (Some(0), Some(secs)) if secs >= LONG_COMMAND_SECS => Some(Notice::Finished { secs }),
             _ => None,
         },
@@ -89,7 +111,7 @@ struct Toast {
 }
 
 pub struct Notifications {
-    prev: HashMap<String, TermStatus>,
+    prev: HashMap<String, Seen>,
     toasts: Vec<Toast>,
     os: os::OsToaster,
     clicked: Receiver<ToastTarget>,
@@ -131,8 +153,8 @@ impl Notifications {
     pub fn handle(&mut self, ev: &Event, world: &mut World, out: &mut Vec<Event>) {
         match ev {
             Event::Agent(AgentEvent::Session(info)) => {
-                let prev = self.prev.insert(info.session.clone(), info.status);
-                if let (Some(n), Some(card)) = (decide(prev, info), world.card_by_session(&info.session)) {
+                let prev = self.prev.insert(info.session.clone(), Seen::of(info));
+                if let (Some(n), Some(card)) = (decide(prev.as_ref(), info), world.card_by_session(&info.session)) {
                     out.push(Event::Notify(card.id.clone(), n));
                 }
             }
@@ -140,7 +162,7 @@ impl Notifications {
                 self.prev.remove(session);
             }
             Event::PtyExited(id) => {
-                let already = world.card(id).is_some_and(|c| self.prev.get(&c.session()) == Some(&TermStatus::Dead));
+                let already = world.card(id).is_some_and(|c| self.prev.get(&c.session()).is_some_and(|p| p.status == TermStatus::Dead));
                 if !already {
                     out.push(Event::Notify(id.clone(), Notice::Stopped));
                 }
@@ -164,6 +186,11 @@ impl Notifications {
         let window_focused = world.window_focused;
         let watching = window_focused && (world.focused.as_ref() == Some(id) || world.reply_typing && world.replying_to.as_ref() == Some(id));
         let Some(card) = world.card_mut(id) else { return };
+        // A wait for a message already looked at (the same turn, back after a moment at work)
+        // calls nobody.
+        if *notice == Notice::WaitingInput && card.wait_seen() {
+            return;
+        }
         // A move, a copy, text not sent: shown even to a user watching the card (the text may
         // have been sent from elsewhere), with no alert border and no Windows toast.
         let info_only = matches!(notice, Notice::Moved(_) | Notice::Copied | Notice::NotSent(_) | Notice::NotSubmitted(_));
@@ -278,8 +305,28 @@ mod tests {
             agent_prompt_head: None,
             agent_turn_head: None,
             waiting_for: None,
+            background: false,
             message_to: None,
         }
+    }
+
+    fn was(status: TermStatus) -> Seen {
+        Seen { status, turn: None, waiting_for: None }
+    }
+
+    #[test]
+    fn a_new_wait_is_told_even_without_a_status_change_between() {
+        use protocol::WaitingFor::{Choice, Message};
+        let wait = |turn: &str, waiting_for| SessionInfo { agent_turn_mark: Some(turn.into()), waiting_for: Some(waiting_for), ..info(TermStatus::WaitingInput, None, None) };
+        let t1 = Seen::of(&wait("t1", Message));
+        assert_eq!(decide(Some(&t1), &wait("t1", Message)), None, "the same wait");
+        // Another turn ended with no `Running` seen between (a short turn, a slow poll).
+        assert_eq!(decide(Some(&t1), &wait("t2", Message)), Some(Notice::WaitingInput));
+        // A question came after a wait for a message (a background agent asks).
+        assert_eq!(decide(Some(&t1), &wait("t1", Choice)), Some(Notice::WaitingInput));
+        assert_eq!(decide(Some(&t1), &SessionInfo { waiting_for: None, ..wait("t1", Message) }), Some(Notice::WaitingInput), "unknown");
+        // A question that becomes a wait for a message is no new call.
+        assert_eq!(decide(Some(&Seen::of(&wait("t1", Choice))), &wait("t1", Message)), None);
     }
 
     #[test]
@@ -290,14 +337,14 @@ mod tests {
     #[test]
     fn transitions() {
         use TermStatus::*;
-        assert_eq!(decide(Some(WaitingInput), &info(WaitingInput, None, None)), None);
-        assert_eq!(decide(Some(Running), &info(WaitingInput, None, None)), Some(Notice::WaitingInput));
-        assert_eq!(decide(Some(Running), &info(Exited(2), Some(2), Some(1))), Some(Notice::Failed(2)));
-        assert_eq!(decide(Some(Running), &info(Exited(130), Some(130), Some(1))), None);
-        assert_eq!(decide(Some(Idle), &info(Dead, None, None)), Some(Notice::Stopped));
-        assert_eq!(decide(Some(Running), &info(Idle, Some(0), Some(45))), Some(Notice::Finished { secs: 45 }));
-        assert_eq!(decide(Some(Running), &info(Idle, Some(0), Some(3))), None);
-        assert_eq!(decide(Some(Exited(1)), &info(Idle, Some(0), Some(300))), None);
+        assert_eq!(decide(Some(&was(WaitingInput)), &info(WaitingInput, None, None)), None);
+        assert_eq!(decide(Some(&was(Running)), &info(WaitingInput, None, None)), Some(Notice::WaitingInput));
+        assert_eq!(decide(Some(&was(Running)), &info(Exited(2), Some(2), Some(1))), Some(Notice::Failed(2)));
+        assert_eq!(decide(Some(&was(Running)), &info(Exited(130), Some(130), Some(1))), None);
+        assert_eq!(decide(Some(&was(Idle)), &info(Dead, None, None)), Some(Notice::Stopped));
+        assert_eq!(decide(Some(&was(Running)), &info(Idle, Some(0), Some(45))), Some(Notice::Finished { secs: 45 }));
+        assert_eq!(decide(Some(&was(Running)), &info(Idle, Some(0), Some(3))), None);
+        assert_eq!(decide(Some(&was(Exited(1))), &info(Idle, Some(0), Some(300))), None);
     }
 
     #[test]
@@ -352,6 +399,47 @@ mod tests {
         n.acknowledge_watched(&mut w);
         assert!(!w.cards[0].attention);
         assert_eq!(n.pending(), 1, "only the copy confirmation is left");
+    }
+
+    #[test]
+    fn a_turn_over_already_looked_at_calls_nobody_until_the_next_one() {
+        let (mut w, id) = world_with_card();
+        let message = |turn: &str| SessionInfo { waiting_for: Some(protocol::WaitingFor::Message), agent_turn_mark: Some(turn.into()), ..info(TermStatus::WaitingInput, None, None) };
+        w.cards[0].set_info(message("t1"));
+        w.cards[0].see();
+        let mut n = Notifications::new(egui::Context::default(), false);
+        n.handle(&Event::Notify(id.clone(), Notice::WaitingInput), &mut w, &mut vec![]);
+        assert_eq!((w.cards[0].attention, n.pending()), (false, 0), "back after a moment at work, same turn");
+        w.cards[0].set_info(message("t2"));
+        n.handle(&Event::Notify(id, Notice::WaitingInput), &mut w, &mut vec![]);
+        assert_eq!((w.cards[0].attention, n.pending()), (true, 1), "a new turn is a new wait");
+    }
+
+    #[test]
+    fn a_turn_seen_then_another_one_with_no_work_seen_between_calls_again() {
+        use protocol::WaitingFor::{Choice, Message};
+        let (mut w, id) = world_with_card();
+        let session = w.cards[0].session();
+        let wait = |turn: &str, waiting_for| SessionInfo { session: session.clone(), agent_turn_mark: Some(turn.into()), waiting_for: Some(waiting_for), ..info(TermStatus::WaitingInput, None, None) };
+        let mut n = Notifications::new(egui::Context::default(), false);
+        let seen = |n: &mut Notifications, w: &mut World, info: SessionInfo| {
+            w.cards[0].set_info(info.clone());
+            let mut out = vec![];
+            n.handle(&Event::Agent(AgentEvent::Session(info)), w, &mut out);
+            for ev in &out {
+                n.handle(ev, w, &mut vec![]);
+            }
+            out.iter().any(|ev| matches!(ev, Event::Notify(c, Notice::WaitingInput) if *c == id))
+        };
+        assert!(!seen(&mut n, &mut w, wait("t0", Message)), "first observation");
+        assert!(!seen(&mut n, &mut w, wait("t0", Message)));
+        w.cards[0].see();
+        assert!(seen(&mut n, &mut w, wait("t1", Message)), "the next turn, no running seen between");
+        assert!(w.cards[0].attention);
+        w.cards[0].attention = false;
+        w.cards[0].see();
+        assert!(seen(&mut n, &mut w, wait("t1", Choice)), "a question after a wait seen");
+        assert!(w.cards[0].attention);
     }
 
     #[test]

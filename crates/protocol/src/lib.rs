@@ -909,6 +909,13 @@ pub struct SessionInfo {
     /// check it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message_to: Option<String>,
+    /// The coding agent in the foreground ended its turn but still has background work that is
+    /// active (a subagent, a monitor, a workflow, a teammate: never a plain shell command, and
+    /// never one that is idle or finished). Its status is then `Running`: the user is not
+    /// expected yet; a question of that work sets `WaitingInput` as usual (`false`: none, or an
+    /// older agent).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub background: bool,
     /// Foreground command (full command line), if a command is running.
     pub command: Option<String>,
     pub cwd: Option<String>,
@@ -2366,6 +2373,7 @@ mod tests {
             agent_prompt_head: None,
             agent_turn_head: None,
             waiting_for: None,
+            background: false,
             message_to: None,
         });
         let line = encode(&ev);
@@ -2391,6 +2399,7 @@ mod tests {
             agent_prompt_head: None,
             agent_turn_head: None,
             waiting_for: None,
+            background: false,
             message_to: None,
         });
         assert_eq!(decode::<AgentEvent>(&encode(&ev)).unwrap(), ev);
@@ -2431,6 +2440,7 @@ mod tests {
             agent_prompt_head: None,
             agent_turn_head: None,
             waiting_for: None,
+            background: false,
             message_to: None,
         };
         let old: OldSessionInfo = decode(&encode(&new)).unwrap();

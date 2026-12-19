@@ -285,6 +285,10 @@ fn an_idle_notification_never_hides_a_pending_choice() {
     write("turn", r#"{"session_id":"turn","background_tasks":[]}"#);
     write("behind", r#"{"session_id":"behind","background_tasks":[{"id":"0","type":"shell","status":"running"},{"id":"1","type":"subagent","status":"running"}]}"#);
     write("shell", r#"{"session_id":"shell","background_tasks":[{"id":"0","type":"shell","status":"running"}]}"#);
+    write("idler", r#"{"session_id":"idler","background_tasks":[{"id":"0","type":"shell","status":"running"},{"id":"1","type":"teammate","status":"idle"}]}"#);
+    write("odd", r#"{"session_id":"odd","background_tasks":[{"id":"1","type":"subagent","status":"blocked"}]}"#);
+    write("subask", r#"{"session_id":"subask","agent_id":"a1b2","agent_type":"general-purpose","tool_name":"Bash"}"#);
+    write("subtool", r#"{"session_id":"subtool","agent_id":"a1b2","agent_type":"general-purpose","tool_name":"Bash"}"#);
     write("plain", r#"{"session_id":"plain"}"#);
     // A stand-in agent: each line it gets is a hook it runs.
     std::fs::write(
@@ -310,7 +314,7 @@ fn an_idle_notification_never_hides_a_pending_choice() {
     let run = |event: &str, file: &str, want: Option<WaitingFor>| {
         server.type_line(session, &format!("{event} {file}"));
         let status = if want.is_some() { TermStatus::WaitingInput } else { TermStatus::Running };
-        agent.wait_status(session, &format!("{event} {file}: {want:?}"), |i| i.agent_session_id.as_deref() == Some(file) && i.waiting_for == want && i.status == status);
+        agent.wait_status(session, &format!("{event} {file}: {want:?}"), |i| i.agent_session_id.as_deref() == Some(file) && i.waiting_for == want && i.status == status && !i.background);
     };
     let (message, choice) = (Some(WaitingFor::Message), Some(WaitingFor::Choice));
     run("Stop", "turn", message);
@@ -318,18 +322,58 @@ fn an_idle_notification_never_hides_a_pending_choice() {
     run("PermissionRequest", "ask", choice);
     run("Notification", "idle", choice);
     let token = |s: &Server| s.tmux(&["display", "-p", "-t", session, "#{@tc_agent_turn_mark}"]);
+    // Work still running behind a turn end never hides a pending question.
     let before = token(&server);
     run("Stop", "behind", choice);
     assert_ne!(token(&server), before, "the turn end is still counted");
-    // A subagent's question, hidden by a tool of the main agent, whose turn then ends: the
-    // question may still be on screen, whatever the subagent does next.
+    // Otherwise the agent is running in the background: nothing is expected from the user, and
+    // nothing may be typed to it.
+    let background = |what: &str, file: &str| {
+        agent.wait_status(session, what, |i| i.agent_session_id.as_deref() == Some(file) && i.status == TermStatus::Running && i.background && i.waiting_for.is_none() && i.message_to.is_none())
+    };
+    run("UserPromptSubmit", "turn", None);
+    let before = token(&server);
+    server.type_line(session, "Stop behind");
+    background("a turn end with a subagent running", "behind");
+    assert_ne!(token(&server), before, "counted as a turn end");
+    assert!(server.mark(session).starts_with("background "), "{}", server.mark(session));
+    server.type_line(session, "Notification idle");
+    background("an idle notification changes nothing", "idle");
+    // A question of that work, then the agent woken when the work is over.
+    run("PermissionRequest", "ask", choice);
+    run("UserPromptSubmit", "turn", None);
+    run("Stop", "turn", message);
+    // A subagent's question, hidden by a tool of the main agent, whose turn then ends with the
+    // subagent still running: the question may still be on screen.
+    run("UserPromptSubmit", "turn", None);
+    run("PermissionRequest", "subask", choice);
+    run("PostToolUse", "turn", None);
+    run("Stop", "behind", choice);
+    // That subagent's next tool: its question was answered, the next turn end is background.
+    run("PostToolUse", "subtool", None);
+    server.type_line(session, "Stop behind");
+    background("a subagent's question answered", "behind");
+    // A question of the main agent, answered when its own tool is over.
     run("UserPromptSubmit", "turn", None);
     run("PermissionRequest", "ask", choice);
     run("PostToolUse", "turn", None);
-    run("Stop", "behind", choice);
-    run("Notification", "idle", choice);
+    server.type_line(session, "Stop behind");
+    background("a question of the main agent answered", "behind");
     run("PostToolUse", "turn", None);
     run("Notification", "idle", choice);
+    // A subagent's question is settled by a prompt the user submits.
+    run("PermissionRequest", "subask", choice);
+    run("UserPromptSubmit", "turn", None);
+    server.type_line(session, "Stop behind");
+    background("a question settled by a prompt", "behind");
+    // Only idle work behind: a turn end, unless a question is pending.
+    run("UserPromptSubmit", "turn", None);
+    run("Stop", "idler", message);
+    run("PermissionRequest", "ask", choice);
+    run("Stop", "idler", choice);
+    // Work in a state not known: maybe a question, never `ready`.
+    run("UserPromptSubmit", "turn", None);
+    run("Stop", "odd", choice);
     // A command in the background asks nothing, and no agent is left to: a turn end again.
     run("Stop", "shell", message);
     // An agent that says nothing of its background tasks: a pending question stays.
@@ -351,6 +395,86 @@ fn an_idle_notification_never_hides_a_pending_choice() {
     server.type_line(session, "Stop plain");
     agent.wait_status(session, "kept", |i| i.agent_session_id.as_deref() == Some("plain") && i.waiting_for == choice);
     assert_eq!(server.mark(session), old);
+}
+
+/// Background work, then a turn end with nothing active behind: a plain wait for a message again,
+/// whatever the payload says of what is left (nothing, idle work, commands, nothing at all), and
+/// each turn end moves the turn mark the app tells waits apart with.
+#[test]
+fn background_work_ends_in_a_wait_for_a_message() {
+    if !has("tmux") || !has("bash") {
+        eprintln!("tmux or bash missing: test skipped");
+        return;
+    }
+    let server = Server { socket: format!("tcanvas-agentbg-{}", std::process::id()) };
+    let session = "tc_bg";
+    server.tmux(&["-f", "/dev/null", "new-session", "-d", "-s", session, "-x", "100", "-y", "20", "bash --norc --noprofile -i"]);
+    let dir = TempDir(std::env::temp_dir().join(format!("tcanvas-agentbg-{}", std::process::id())));
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let write = |name: &str, json: &str| std::fs::write(dir.0.join(name), json).unwrap();
+    write("work", r#"{"session_id":"work"}"#);
+    write("idle", r#"{"session_id":"idle","notification_type":"idle_prompt"}"#);
+    write("ask", r#"{"session_id":"ask","notification_type":"permission_prompt"}"#);
+    write("turn", r#"{"session_id":"turn","background_tasks":[]}"#);
+    write("behind", r#"{"session_id":"behind","background_tasks":[{"id":"1","type":"monitor","status":"Running"}]}"#);
+    write("later", r#"{"session_id":"later","background_tasks":[{"id":"1","type":"workflow","status":"pending"},{"id":"2","type":"shell"}]}"#);
+    write("idler", r#"{"session_id":"idler","background_tasks":[{"id":"1","type":"teammate","status":"idle"},{"id":"2","type":"subagent","status":"completed"}]}"#);
+    write("shell", r#"{"session_id":"shell","background_tasks":[{"id":"0","type":"shell","status":"running"}]}"#);
+    write("plain", r#"{"session_id":"plain"}"#);
+    std::fs::write(dir.0.join("agent.sh"), format!("cd {}\nwhile read event file; do {AGENT} hook $event <$file >/dev/null; done\n", dir.0.display())).unwrap();
+    server.type_line(session, &format!("sh {}", dir.0.join("agent.sh").display()));
+
+    let mut child = Command::new(AGENT).env("TCANVAS_TMUX_SOCKET", &server.socket).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let _stdin = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let (tx, events) = mpsc::channel();
+    thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            let _ = tx.send(protocol::decode(&line).expect("valid JSON line"));
+        }
+    });
+    let agent = Agent { child, events };
+    let token = |s: &Server| s.tmux(&["display", "-p", "-t", session, "#{@tc_agent_turn_mark}"]);
+    let ready = |file: &str| {
+        let before = token(&server);
+        server.type_line(session, &format!("Stop {file}"));
+        agent.wait_status(session, &format!("Stop {file}: a wait for a message"), |i| {
+            i.agent_session_id.as_deref() == Some(file) && i.status == TermStatus::WaitingInput && i.waiting_for == Some(WaitingFor::Message) && !i.background && i.message_to.is_some()
+        });
+        assert_ne!(token(&server), before, "Stop {file}: a new turn mark");
+    };
+    let background = |file: &str| {
+        let before = token(&server);
+        server.type_line(session, &format!("Stop {file}"));
+        agent.wait_status(session, &format!("Stop {file}: in background"), |i| {
+            i.agent_session_id.as_deref() == Some(file) && i.status == TermStatus::Running && i.background && i.waiting_for.is_none() && i.message_to.is_none()
+        });
+        assert_ne!(token(&server), before, "Stop {file}: a new turn mark");
+        assert!(server.mark(session).starts_with("background "), "{}", server.mark(session));
+    };
+    server.type_line(session, "UserPromptSubmit work");
+    agent.wait_status(session, "working", |i| i.agent_session_id.as_deref() == Some("work") && i.status == TermStatus::Running && !i.background);
+    // Background, then the next turn end without a prompt in between: each payload says what is left.
+    for left in ["turn", "idler", "shell", "plain"] {
+        background("behind");
+        ready(left);
+    }
+    // Two turn ends in background in a row: still background, each one counted.
+    background("behind");
+    background("later");
+    // An idle notification while in background, then a question of that work, then the agent
+    // woken by the end of the work.
+    server.type_line(session, "Notification idle");
+    agent.wait_status(session, "idle: still in background", |i| i.agent_session_id.as_deref() == Some("idle") && i.background && i.status == TermStatus::Running);
+    server.type_line(session, "Notification ask");
+    agent.wait_status(session, "a question of the work", |i| i.agent_session_id.as_deref() == Some("ask") && !i.background && i.waiting_for == Some(WaitingFor::Choice));
+    server.type_line(session, "UserPromptSubmit work");
+    agent.wait_status(session, "woken", |i| i.agent_session_id.as_deref() == Some("work") && i.status == TermStatus::Running && !i.background);
+    ready("turn");
+    // Back at the shell with a background mark left over: no agent, no background.
+    background("behind");
+    server.tmux(&["send-keys", "-t", session, "C-c"]);
+    agent.wait_status(session, "the shell, without its agent", |i| i.status != TermStatus::Running && !i.background && i.waiting_for.is_none());
 }
 
 /// An agent in a terminal of its own inside the pane (`script`, then the agent): its status is

@@ -2,11 +2,15 @@
 //! they wait for the user, through their own lifecycle hooks.
 //!
 //! - Sink: `tcanvas-agent hook <event>` runs from any agent's hook. It sets the tmux pane
-//!   option `@tc_agent` to `<working|ready|asking> <pid,pid,...>` (the hook's ancestors, so the
+//!   option `@tc_agent` to `<working|ready|asking|background> <pid,pid,...>` (the hook's ancestors, so the
 //!   status loop can check that the mark belongs to the process in the foreground), or unsets
 //!   it when the session ends. `ready` (the turn is over, a message is expected) is only ever
 //!   written when that is sure: text and Enter may be sent to such a pane, and an Enter on a
 //!   permission prompt usually means "Yes". Anything else that needs the user is `asking`.
+//!   `background` is a turn that is over while work the agent started still runs behind it
+//!   (a subagent, a monitor...): nobody is asked anything yet, and nothing may be typed to it.
+//!   Who has a question pending is kept apart (`QUESTION_OPTION`), so that a tool of the main
+//!   agent that replaces a subagent's `asking` never turns its question into `background`.
 //!   From the JSON payload on stdin it also keeps the agent's session id, transcript path and
 //!   last prompt in pane options next to the mark (hex encoded, tagged with the same pids), set
 //!   in the same `tmux` call. It only acts inside the tcanvas tmux server, prints `{}` (a valid
@@ -47,6 +51,10 @@ pub enum AgentState {
     Ready,
     /// It asks for a permission or a choice, or for something unknown.
     Asking,
+    /// Its turn is over, but work it started still runs behind it (a subagent, a monitor, a
+    /// workflow, a teammate: never a plain shell command). It will come back by itself: the user
+    /// is not expected, and no message is offered either (it is not `Ready`).
+    Background,
 }
 
 /// What a hook event does to the mark.
@@ -56,7 +64,10 @@ pub enum MarkChange {
     Set(AgentState),
     /// `Ready`, unless the mark says the agent is asking: decided by tmux, in the hook's own call.
     ReadyUnlessAsking,
-    /// `Asking`, unless the mark already says `ready` (it stays as it is): decided by tmux too.
+    /// `Background`, unless the mark says the agent is asking: decided by tmux too.
+    BackgroundUnlessAsking,
+    /// `Asking`, unless the mark already says `ready` or `background` (it stays as it is):
+    /// decided by tmux too.
     AskingUnlessReady,
 }
 
@@ -74,24 +85,34 @@ pub const PANE_OPTION: &str = "@tc_agent";
 /// an event of ours). An Enter on a question may approve it, while a message that is not offered
 /// costs little: in doubt, `Asking`.
 ///
-/// - A turn end is `Ready` when the agent says that no agent of its own still runs. With one, a
-///   question of that agent may be on screen, and the mark cannot tell: a tool of the main agent
-///   may have replaced its `Asking` since. With a payload that says nothing of them, a pending
-///   `Asking` stays, even when it was a permission the user refused: no message is offered then,
-///   until the next prompt, tool or question answered.
-/// - `idle_prompt` (nothing typed since the turn ended) only confirms `Ready`: after a turn that
-///   was interrupted, or an agent left running behind, it does not tell what is on screen.
+/// - A turn end is `Ready` when the agent says that nothing but shell commands still runs behind
+///   it (they ask for no permission).
+/// - With work of another kind that is active (`Behind::Active`) it is `Background`: that work
+///   will report by itself. Its questions come as `PermissionRequest` or `Notification`
+///   (`Asking`); a pending one stays at the turn end, even when a tool of the main agent replaced
+///   the mark since (`QUESTION_OPTION`, decided by tmux in the hook's own call).
+/// - With work of another kind that is surely finished or idle, or with a payload that says
+///   nothing of it, a pending `Asking` stays, even when it was a permission the user refused: no
+///   message is offered then, until the next prompt, tool or question answered.
+/// - Any entry whose status is not known to be active, finished or idle (missing, new, not a
+///   string), an entry that is not an object, or a list that is not one: `Asking`, as before
+///   #106. A `ready` mark lets text and Enter through, so only what is sure is `Ready`.
+/// - `idle_prompt` (nothing typed since the turn ended) only confirms `Ready` or `Background`:
+///   after a turn that was interrupted it does not tell what is on screen.
 /// - Any other notification, or a payload that did not read, is a question.
+/// - `session_crons` (scheduled wakeups, a `/loop`) is left out on purpose: whether it alone means
+///   `Background` or `Ready` is an open point of #107, settled by what real sessions show.
 pub fn state_of(event: &str, payload: Option<&Value>) -> Option<MarkChange> {
     use AgentState::{Asking, Ready, Working};
     Some(match event.to_ascii_lowercase().as_str() {
         "userpromptsubmit" | "userpromptsubmitted" | "beforeagent" | "posttooluse" | "aftertool" => MarkChange::Set(Working),
         "stop" | "agentstop" | "afteragent" => match payload {
             None => MarkChange::Set(Asking),
-            Some(p) => match p.get("background_tasks") {
-                None => MarkChange::ReadyUnlessAsking,
-                Some(tasks) if only_shell_tasks(tasks) => MarkChange::Set(Ready),
-                Some(_) => MarkChange::Set(Asking),
+            Some(p) => match p.get("background_tasks").map(behind) {
+                None | Some(Behind::Inactive) => MarkChange::ReadyUnlessAsking,
+                Some(Behind::Nothing) => MarkChange::Set(Ready),
+                Some(Behind::Active) => MarkChange::BackgroundUnlessAsking,
+                Some(Behind::Unknown) => MarkChange::Set(Asking),
             },
         },
         "notification" if notification_type(payload) == Some("idle_prompt") => MarkChange::AskingUnlessReady,
@@ -106,10 +127,47 @@ fn notification_type(payload: Option<&Value>) -> Option<&str> {
     payload?.get("notification_type")?.as_str()
 }
 
-/// `background_tasks` of a turn end (Claude Code, Qwen Code), what still runs behind it: nothing,
-/// or only commands, which ask for no permission.
-fn only_shell_tasks(tasks: &Value) -> bool {
-    tasks.as_array().is_some_and(|all| all.iter().all(|t| t.get("type").and_then(Value::as_str) == Some("shell")))
+/// What still runs behind a turn end, by its `background_tasks` (Claude Code, Qwen Code).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Behind {
+    /// No entry, or only shell commands (whatever their status): they ask for no permission.
+    Nothing,
+    /// Entries of another kind (subagent, monitor, workflow, teammate, cloud session, MCP task,
+    /// an unknown kind), all of them known, at least one active.
+    Active,
+    /// Entries of another kind, all of them surely finished or idle.
+    Inactive,
+    /// An entry whose status is not known (missing, new, not a string), an entry that is not an
+    /// object, or `background_tasks` that is not a list: it may be showing a question.
+    Unknown,
+}
+
+/// Statuses of a background task, compared without case. Only these are trusted: any other
+/// status makes the turn end `Asking` (a wrong `ready` may have an Enter approve a question).
+/// Claude Code documents `running` only; the lists are settled from real payloads in #107.
+const ACTIVE_STATUSES: [&str; 2] = ["running", "pending"];
+const INACTIVE_STATUSES: [&str; 8] = ["completed", "failed", "killed", "stopped", "cancelled", "canceled", "idle", "done"];
+
+fn behind(tasks: &Value) -> Behind {
+    let Some(all) = tasks.as_array() else { return Behind::Unknown };
+    let is = |list: &[&str], status: &str| list.iter().any(|known| status.trim().eq_ignore_ascii_case(known));
+    let (mut active, mut inactive) = (false, false);
+    for task in all {
+        let Some(task) = task.as_object() else { return Behind::Unknown };
+        if task.get("type").and_then(Value::as_str).is_some_and(|t| t.trim().eq_ignore_ascii_case("shell")) {
+            continue;
+        }
+        match task.get("status").and_then(Value::as_str) {
+            Some(s) if is(&ACTIVE_STATUSES, s) => active = true,
+            Some(s) if is(&INACTIVE_STATUSES, s) => inactive = true,
+            _ => return Behind::Unknown,
+        }
+    }
+    match (active, inactive) {
+        (true, _) => Behind::Active,
+        (false, true) => Behind::Inactive,
+        (false, false) => Behind::Nothing,
+    }
 }
 
 pub fn format_mark(state: AgentState, pids: &[u32]) -> String {
@@ -117,6 +175,7 @@ pub fn format_mark(state: AgentState, pids: &[u32]) -> String {
         AgentState::Working => "working",
         AgentState::Ready => "ready",
         AgentState::Asking => "asking",
+        AgentState::Background => "background",
     };
     let pids: Vec<String> = pids.iter().map(u32::to_string).collect();
     format!("{word} {}", pids.join(","))
@@ -129,6 +188,7 @@ pub fn parse_mark(value: &str) -> Option<AgentMark> {
         "ready" => AgentState::Ready,
         // `waiting`: written by a version that did not tell the two apart.
         "asking" | "waiting" => AgentState::Asking,
+        "background" => AgentState::Background,
         _ => return None,
     };
     Some(AgentMark { state, pids: pids.split(',').filter_map(|p| p.parse().ok()).collect() })
@@ -146,7 +206,7 @@ pub fn trusted_mark<'a>(mark: Option<&'a AgentMark>, fg: Option<&Foreground>) ->
 /// prompt would run the message.
 pub fn waiting_for(mark: Option<&AgentMark>, fg: Option<&Foreground>) -> Option<WaitingFor> {
     match trusted_mark(mark, fg)?.state {
-        AgentState::Working => None,
+        AgentState::Working | AgentState::Background => None,
         AgentState::Asking => Some(WaitingFor::Choice),
         AgentState::Ready => fg.filter(|f| !f.cmdline.trim().is_empty() && !status::is_prompt_shell(&f.cmdline)).map(|_| WaitingFor::Message),
     }
@@ -236,6 +296,60 @@ pub struct Payload {
     pub transcript: Option<String>,
     /// Only on prompt-submit events, when the user typed it; already one line and truncated.
     pub prompt: Option<String>,
+    /// What the event tells of the questions pending in the pane (`QUESTION_OPTION`).
+    pub question: Option<QuestionChange>,
+}
+
+/// Pane option listing who has a question pending: `-<token>-` per agent (`asker_token`), set
+/// by a permission request or an attention notification and kept until that very agent moves on
+/// (a tool of it is over, so it was answered) or the user submits a prompt. A tool of the main
+/// agent that replaces the `asking` mark meanwhile does not hide a subagent's question: a turn
+/// end with work still active behind it reads this list too (`NOT_ASKING_NOR_ASKED`).
+pub const QUESTION_OPTION: &str = "@tc_agent_question";
+/// Longer agent ids are not trusted: such an asker is `UNKNOWN_ASKER`.
+const AGENT_ID_MAX_BYTES: usize = 64;
+/// The asker of a payload that did not read, or whose agent id is not usable: no event ever
+/// names it again, so its question stays until the user submits a prompt.
+const UNKNOWN_ASKER: &str = "x";
+
+/// What an event does to the questions pending in the pane.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum QuestionChange {
+    /// This agent (its token) asks something.
+    Asked(String),
+    /// This agent (its token) finished a tool: whatever it asked was answered.
+    MovedOn(String),
+    /// The user submitted a prompt: nothing is pending any more.
+    Settled,
+}
+
+/// The token of the agent a payload comes from, as stored in `QUESTION_OPTION`: the hex of its
+/// `agent_id` (Claude Code names the subagent that runs the hook this way), or of `main` when the
+/// payload names none. `None` when the payload did not read or the id is not usable. Hex: nothing
+/// in an id can then reach tmux's formats, nor end a token early.
+fn asker_token(value: Option<&Value>) -> Option<String> {
+    let obj = value?.as_object()?;
+    match ["agent_id", "agentId"].iter().find_map(|n| obj.get(*n)) {
+        None | Some(Value::Null) => Some(encode_value("main")),
+        Some(id) => id.as_str().map(str::trim).filter(|id| !id.is_empty() && id.len() <= AGENT_ID_MAX_BYTES && !id.chars().any(is_hidden_char)).map(encode_value),
+    }
+}
+
+/// What an event does to the pending questions (`None`: nothing).
+fn question_of(event: &str, value: Option<&Value>) -> Option<QuestionChange> {
+    if is_prompt_event(event) {
+        // A prompt the agent submitted by itself (a finished task reporting) answers nothing.
+        let obj = value?.as_object()?;
+        let automatic = obj.get("prompt").and_then(Value::as_str).is_some_and(|p| !typed_by_user(p.trim()));
+        return (!automatic).then_some(QuestionChange::Settled);
+    }
+    match state_of(event, value)? {
+        MarkChange::Set(AgentState::Asking) if matches!(event.to_ascii_lowercase().as_str(), "notification" | "permissionrequest") => {
+            Some(QuestionChange::Asked(asker_token(value).unwrap_or_else(|| UNKNOWN_ASKER.to_string())))
+        }
+        MarkChange::Set(AgentState::Working) => asker_token(value).map(QuestionChange::MovedOn),
+        _ => None,
+    }
 }
 
 /// Events that carry the prompt the user just submitted.
@@ -342,13 +456,15 @@ pub fn read_payload(reader: impl Read) -> Option<Value> {
 /// Fields of a payload, under the names each agent uses (snake_case for Claude Code, Codex,
 /// Gemini CLI and Qwen Code; camelCase for Copilot CLI).
 pub fn payload_of(event: &str, value: Option<&Value>) -> Payload {
-    let Some(obj) = value.and_then(Value::as_object) else { return Payload::default() };
+    let question = question_of(event, value);
+    let Some(obj) = value.and_then(Value::as_object) else { return Payload { question, ..Payload::default() } };
     let field = |names: &[&str]| names.iter().find_map(|n| obj.get(*n).and_then(Value::as_str)).map(str::trim).filter(|s| !s.is_empty());
     let bounded = |max: usize| move |s: &str| Some(s.to_string()).filter(|s| s.len() <= max && !s.chars().any(is_hidden_char));
     Payload {
         session_id: field(&["session_id", "sessionId"]).and_then(bounded(SESSION_ID_MAX_BYTES)),
         transcript: field(&["transcript_path", "transcriptPath"]).and_then(bounded(TRANSCRIPT_MAX_BYTES)),
         prompt: if is_prompt_event(event) { field(&["prompt"]).filter(|p| typed_by_user(p)).and_then(one_line) } else { None },
+        question,
     }
 }
 
@@ -439,8 +555,12 @@ pub fn decode_owned(value: &str) -> Option<Owned> {
 /// True (tmux format) unless the pane's mark says its agent is asking (`waiting`: see
 /// `parse_mark`).
 const NOT_ASKING: &str = "#{?#{||:#{m:asking *,#{@tc_agent}},#{m:waiting *,#{@tc_agent}}},0,1}";
-/// True (tmux format) unless the pane's mark says its agent is ready.
-const NOT_READY: &str = "#{?#{m:ready *,#{@tc_agent}},0,1}";
+/// True (tmux format) unless the pane's mark says its agent is ready, or that its turn is over
+/// with work still running behind it: an idle notification changes neither.
+const NOT_READY: &str = "#{?#{||:#{m:ready *,#{@tc_agent}},#{m:background *,#{@tc_agent}}},0,1}";
+/// True (tmux format) unless the pane's mark says its agent is asking, or some agent of it has a
+/// question pending (`QUESTION_OPTION` not empty).
+const NOT_ASKING_NOR_ASKED: &str = "#{?#{||:#{||:#{m:asking *,#{@tc_agent}},#{m:waiting *,#{@tc_agent}}},#{@tc_agent_question}},0,1}";
 
 /// Arguments of the single `tmux` call a hook makes (commands chained with `;`):
 /// set the mark and whatever the payload brings, or unset all of it on `SessionEnd`.
@@ -448,11 +568,14 @@ pub fn tmux_args(pane: &str, change: MarkChange, owners: &Owners, payload: &Payl
     let mut args = Vec::new();
     let mut sets: Vec<(&str, Option<String>)> = Vec::new();
     let pids = &owners.all;
-    let (state, condition) = match change {
-        MarkChange::Clear => (None, None),
-        MarkChange::Set(state) => (Some(state), None),
-        MarkChange::ReadyUnlessAsking => (Some(AgentState::Ready), Some(NOT_ASKING)),
-        MarkChange::AskingUnlessReady => (Some(AgentState::Asking), Some(NOT_READY)),
+    // The mark, the condition tmux checks first, and the mark written when it is false (none:
+    // the mark stays as it is).
+    let (state, condition, otherwise) = match change {
+        MarkChange::Clear => (None, None, None),
+        MarkChange::Set(state) => (Some(state), None, None),
+        MarkChange::ReadyUnlessAsking => (Some(AgentState::Ready), Some(NOT_ASKING), None),
+        MarkChange::BackgroundUnlessAsking => (Some(AgentState::Background), Some(NOT_ASKING_NOR_ASKED), Some(AgentState::Asking)),
+        MarkChange::AskingUnlessReady => (Some(AgentState::Asking), Some(NOT_READY), None),
     };
     match state {
         Some(state) => {
@@ -462,9 +585,15 @@ pub fn tmux_args(pane: &str, change: MarkChange, owners: &Owners, payload: &Payl
                 (AgentState::Ready, None) => (format_mark(AgentState::Asking, pids), None),
                 _ => (format_mark(state, pids), condition),
             };
+            // The pane id and the marks hold nothing tmux would read otherwise in quotes.
+            let set_mark = |mark: &str| format!("set -p -t '{pane}' {PANE_OPTION} '{mark}'");
             match condition {
-                // The pane id and the mark hold nothing tmux would read otherwise in quotes.
-                Some(condition) => args.extend(["if-shell", "-F", "-t", pane, condition, &format!("set -p -t '{pane}' {PANE_OPTION} '{mark}'")].map(String::from)),
+                Some(condition) => {
+                    args.extend(["if-shell", "-F", "-t", pane, condition, &set_mark(&mark)].map(String::from));
+                    if let Some(otherwise) = otherwise {
+                        args.push(set_mark(&format_mark(otherwise, pids)));
+                    }
+                }
                 None => sets.push((PANE_OPTION, Some(mark))),
             }
             // These stay set until `SessionEnd` or the pane closes (an agent killed without its
@@ -473,8 +602,15 @@ pub fn tmux_args(pane: &str, change: MarkChange, owners: &Owners, payload: &Payl
             let fields = [(SESSION_OPTION, &payload.session_id), (TRANSCRIPT_OPTION, &payload.transcript), (PROMPT_OPTION, &payload.prompt)];
             sets.extend(fields.into_iter().filter_map(|(option, v)| v.as_deref().map(|v| (option, Some(encode_owned(pids, v))))));
         }
-        None => sets.extend([PANE_OPTION, SESSION_OPTION, TRANSCRIPT_OPTION, PROMPT_OPTION].map(|o| (o, None))),
+        None => sets.extend([PANE_OPTION, SESSION_OPTION, TRANSCRIPT_OPTION, PROMPT_OPTION, QUESTION_OPTION].map(|o| (o, None))),
     }
+    // Tokens are hex (or `UNKNOWN_ASKER`): nothing in them is read by tmux's formats or regex.
+    let questions = match (state, &payload.question) {
+        (None, _) | (_, None) => None,
+        (Some(_), Some(QuestionChange::Settled)) => Some(None),
+        (Some(_), Some(QuestionChange::Asked(token))) => Some(Some(format!("#{{s/-{token}-//:{QUESTION_OPTION}}}-{token}-"))),
+        (Some(_), Some(QuestionChange::MovedOn(token))) => Some(Some(format!("#{{s/-{token}-//:{QUESTION_OPTION}}}"))),
+    };
     for (option, value) in sets {
         if !args.is_empty() {
             args.push(";".to_string());
@@ -482,6 +618,16 @@ pub fn tmux_args(pane: &str, change: MarkChange, owners: &Owners, payload: &Payl
         match value {
             Some(v) => args.extend(["set", "-p", "-t", pane, option, &v].map(String::from)),
             None => args.extend(["set", "-p", "-u", "-t", pane, option].map(String::from)),
+        }
+    }
+    if let Some(value) = questions {
+        if !args.is_empty() {
+            args.push(";".to_string());
+        }
+        match value {
+            // `-F`: the list is changed by tmux itself, without a read first.
+            Some(format) => args.extend(["set", "-p", "-F", "-t", pane, QUESTION_OPTION, &format].map(String::from)),
+            None => args.extend(["set", "-p", "-u", "-t", pane, QUESTION_OPTION].map(String::from)),
         }
     }
     args
@@ -525,7 +671,7 @@ pub fn hook_cli(event: Option<&str>) -> io::Result<()> {
         };
         // The payload must never cost the mark: if the combined call fails, set the mark alone.
         if !run_tmux(&with_count(tmux_args(&pane, change, &owners, &payload))) && payload != Payload::default() {
-            run_tmux(&with_count(tmux_args(&pane, change, &owners, &Payload::default())));
+            run_tmux(&with_count(tmux_args(&pane, change, &owners, &Payload { question: payload.question.clone(), ..Payload::default() })));
         }
     } else {
         let _ = rx.recv_timeout(Duration::from_millis(300));
@@ -576,6 +722,8 @@ pub const ADAPTERS: &[Adapter] = &[
         dir: ".claude",
         file: ".claude/settings.json",
         format: Format::Grouped { timeout: 10 },
+        // `SubagentStop` and `TeammateIdle` could end `background` before the next turn end: not
+        // listened to until real payloads show what they tell (#107).
         events: &[("UserPromptSubmit", None), ("PostToolUse", None), ("PermissionRequest", None), ("Notification", Some(CLAUDE_ATTENTION)), ("Stop", None), ("SessionEnd", None)],
         // Plain stdout of a `SessionStart` hook is added to the context.
         session_start: Some(("SessionStart", HookForm::Plain)),
@@ -1010,7 +1158,7 @@ mod tests {
 
     #[test]
     fn a_turn_end_is_ready() {
-        for tasks in [json!([]), json!([{"id": "a", "type": "shell"}, {"id": "b", "type": "shell"}])] {
+        for tasks in [json!([]), json!([{"id": "a", "type": "shell"}, {"id": "b", "type": "shell", "status": "running"}])] {
             assert_eq!(state_of("Stop", Some(&json!({"background_tasks": tasks}))), Some(MarkChange::Set(AgentState::Ready)), "{tasks}");
         }
         // Nothing said of background agents: a pending question stays.
@@ -1019,12 +1167,93 @@ mod tests {
         }
     }
 
+    fn turn_end(tasks: Value) -> Option<MarkChange> {
+        state_of("Stop", Some(&json!({"session_id": "s", "background_tasks": tasks})))
+    }
+
     #[test]
-    fn a_turn_end_with_agents_still_running_is_asking() {
-        let asking = Some(MarkChange::Set(AgentState::Asking));
-        for tasks in [json!([{"type": "shell"}, {"type": "subagent"}]), json!([{"type": "something_new"}]), json!([{"id": "a"}]), json!(["shell"]), json!("odd"), json!(null)] {
-            assert_eq!(state_of("Stop", Some(&json!({"background_tasks": tasks}))), asking, "{tasks}");
+    fn a_turn_end_with_active_work_behind_is_background() {
+        let background = Some(MarkChange::BackgroundUnlessAsking);
+        for kind in ["subagent", "monitor", "workflow", "teammate", "cloud session", "MCP task", "something_new"] {
+            assert_eq!(turn_end(json!([{"id": "1", "type": kind, "status": "running", "description": "x"}])), background, "{kind}");
         }
+        for status in ["running", "Running", " RUNNING ", "pending"] {
+            assert_eq!(turn_end(json!([{"type": "subagent", "status": status}])), background, "{status}");
+        }
+        // One active entry is enough, whatever the others are.
+        let mixed = json!([{"type": "shell", "status": "running"}, {"type": "subagent", "status": "completed"}, {"type": "monitor", "status": "running"}]);
+        assert_eq!(turn_end(mixed), background);
+        assert_eq!(turn_end(json!([{"status": "running"}])), background, "no type: not a shell");
+        for e in ["agentStop", "AfterAgent"] {
+            assert_eq!(state_of(e, Some(&json!({"background_tasks": [{"type": "subagent", "status": "running"}]}))), background, "{e}");
+        }
+    }
+
+    #[test]
+    fn a_turn_end_with_only_idle_or_finished_work_behind_is_ready_unless_asking() {
+        let unless = Some(MarkChange::ReadyUnlessAsking);
+        for status in ["idle", "completed", "failed", "killed", "stopped", "cancelled", "canceled", "done", "Completed", " IDLE "] {
+            assert_eq!(turn_end(json!([{"type": "subagent", "status": status}])), unless, "{status}");
+        }
+        assert_eq!(turn_end(json!([{"type": "shell", "status": "running"}, {"type": "subagent", "status": "idle"}])), unless, "a running shell is no work of an agent");
+        assert_eq!(turn_end(json!([{"type": "shell", "status": "something_new"}, {"type": "teammate", "status": "done"}])), unless, "a shell is ignored, whatever its status");
+        assert_eq!(turn_end(json!([{"type": "Shell", "status": "?"}, {"type": " SHELL "}])), Some(MarkChange::Set(AgentState::Ready)), "the kind without case");
+        // `session_crons` alone is left out of the decision (#107).
+        let crons = json!({"background_tasks": [], "session_crons": [{"id": "c1", "cron": "*/5 * * * *"}]});
+        assert_eq!(state_of("Stop", Some(&crons)), Some(MarkChange::Set(AgentState::Ready)));
+    }
+
+    #[test]
+    fn odd_background_entries_are_read_one_by_one() {
+        let (background, asking) = (Some(MarkChange::BackgroundUnlessAsking), Some(MarkChange::Set(AgentState::Asking)));
+        // An entry that is not an object is not known: in doubt, a question, active entries or not.
+        let mixed = json!(["shell", 3, null, [], {"type": "subagent", "status": "running"}]);
+        assert_eq!(turn_end(mixed), asking);
+        assert_eq!(turn_end(json!([null, 3, {"running": true}])), asking);
+        // A `type` that is not the string "shell" is another kind of work.
+        assert_eq!(turn_end(json!([{"type": 5, "status": "running"}])), background);
+        assert_eq!(turn_end(json!([{"type": null, "status": "pending"}])), background);
+        // Statuses: case and surrounding blanks do not matter, anything else is not known.
+        for status in ["PENDING", "\tPending\n", "Running "] {
+            assert_eq!(turn_end(json!([{"type": "monitor", "status": status}])), background, "{status}");
+        }
+        for status in ["run", "running!", "not running", "runningg", "pending_approval", "in progress"] {
+            assert_eq!(turn_end(json!([{"type": "monitor", "status": status}])), asking, "{status}");
+        }
+        // The status of the entry itself, never one nested deeper.
+        assert_eq!(turn_end(json!([{"type": "subagent", "status": {"status": "running"}}])), asking);
+        // Extra fields change nothing.
+        assert_eq!(turn_end(json!([{"type": "subagent", "status": "running", "id": 7, "extra": [1, 2]}])), background);
+    }
+
+    #[test]
+    fn huge_background_lists_are_read_whole() {
+        let (background, unless) = (Some(MarkChange::BackgroundUnlessAsking), Some(MarkChange::ReadyUnlessAsking));
+        let shells: Vec<Value> = (0..20_000).map(|i| json!({"id": i.to_string(), "type": "shell", "status": "running"})).collect();
+        assert_eq!(turn_end(Value::Array(shells.clone())), Some(MarkChange::Set(AgentState::Ready)), "only commands");
+        let mut last_active = shells.clone();
+        last_active.push(json!({"type": "subagent", "status": "running"}));
+        assert_eq!(turn_end(Value::Array(last_active)), background, "the one active entry is the last");
+        let idle: Vec<Value> = (0..20_000).map(|_| json!({"type": "teammate", "status": "idle"})).collect();
+        assert_eq!(turn_end(Value::Array(idle)), unless);
+    }
+
+    #[test]
+    fn a_turn_end_that_does_not_read_is_asking() {
+        let asking = Some(MarkChange::Set(AgentState::Asking));
+        for tasks in [json!("odd"), json!(null), json!({"type": "subagent", "status": "running"})] {
+            assert_eq!(turn_end(tasks.clone()), asking, "{tasks}");
+        }
+        // A status not known to be active, finished or idle may be a question on screen: an
+        // Enter sent to a `ready` mark could approve it.
+        for status in [json!("something_new"), json!("waiting"), json!(""), json!(null), json!(1), json!(["running"])] {
+            assert_eq!(turn_end(json!([{"type": "subagent", "status": status}])), asking, "{status}");
+        }
+        assert_eq!(turn_end(json!([{"type": "teammate"}])), asking, "no status");
+        assert_eq!(turn_end(json!(["shell"])), asking, "not an object");
+        assert_eq!(turn_end(json!([{"type": "shell"}, 3])), asking, "not an object, next to a shell");
+        // An unknown entry wins over an active one: it may be the one asking.
+        assert_eq!(turn_end(json!([{"type": "monitor", "status": "running"}, {"type": "subagent", "status": "blocked"}])), asking);
         assert_eq!(state_of("Stop", None), asking, "payload not read");
     }
 
@@ -1047,6 +1276,28 @@ mod tests {
         }
         assert_eq!(state_of("Notification", None), asking, "payload not read");
         assert_eq!(state_of("Notification", Some(&json!({"notification_type": "idle_prompt"}))), Some(MarkChange::AskingUnlessReady));
+    }
+
+    #[test]
+    fn background_is_no_wait_and_is_never_typed_to() {
+        let fg = Foreground { pid: 42, cmdline: "claude".into() };
+        assert_eq!(waiting_for(parse_mark("background 42,7").as_ref(), Some(&fg)), None);
+        // Written with every owner (it is not `ready`), and only over what is not a question.
+        let o = Owners { all: vec![9, 8, 7], typed_to: Some(vec![9, 8]) };
+        let args = tmux_args("%3", MarkChange::BackgroundUnlessAsking, &o, &Payload::default());
+        assert_eq!(args, ["if-shell", "-F", "-t", "%3", NOT_ASKING_NOR_ASKED, "set -p -t '%3' @tc_agent 'background 9,8,7'", "set -p -t '%3' @tc_agent 'asking 9,8,7'"]);
+        let o = Owners { typed_to: None, ..o };
+        assert_eq!(tmux_args("%3", MarkChange::BackgroundUnlessAsking, &o, &Payload::default()), args, "the same when it cannot be typed to");
+        // An idle notification leaves it as it is; any other attention request is a question.
+        assert_eq!(state_of("Notification", Some(&json!({"notification_type": "idle_prompt"}))), Some(MarkChange::AskingUnlessReady));
+        assert!(NOT_READY.contains("m:background *") && NOT_READY.contains("m:ready *"));
+        assert_eq!(state_of("PermissionRequest", Some(&json!({"tool_name": "Bash"}))), Some(MarkChange::Set(AgentState::Asking)));
+        assert_eq!(state_of("Notification", Some(&json!({"notification_type": "permission_prompt"}))), Some(MarkChange::Set(AgentState::Asking)));
+        // A new prompt (the agent woken by its finished work) or a tool: working again.
+        assert_eq!(state_of("UserPromptSubmit", Some(&json!({"prompt": "<task-notification>"}))), Some(MarkChange::Set(AgentState::Working)));
+        assert_eq!(state_of("PostToolUse", None), Some(MarkChange::Set(AgentState::Working)));
+        // Still the end of a turn: the turn mark moves.
+        assert_eq!(counter_of("Stop"), Some(TURNS_OPTION));
     }
 
     #[test]
@@ -1101,7 +1352,7 @@ mod tests {
 
     #[test]
     fn marks_round_trip() {
-        for (state, text) in [(AgentState::Working, "working 42,7"), (AgentState::Ready, "ready 42,7"), (AgentState::Asking, "asking 42,7")] {
+        for (state, text) in [(AgentState::Working, "working 42,7"), (AgentState::Ready, "ready 42,7"), (AgentState::Asking, "asking 42,7"), (AgentState::Background, "background 42,7")] {
             let v = format_mark(state, &[42, 7]);
             assert_eq!(v, text);
             assert_eq!(parse_mark(&v), Some(AgentMark { state, pids: vec![42, 7] }));
@@ -1121,27 +1372,36 @@ mod tests {
         let claude = r#"{"session_id":"abc-123","transcript_path":"/home/me/.claude/projects/-home-me-api/abc-123.jsonl","cwd":"/home/me/api","hook_event_name":"UserPromptSubmit","prompt":"add the total with taxes to the PDF"}"#;
         assert_eq!(
             payload("UserPromptSubmit", claude),
-            Payload { session_id: Some("abc-123".into()), transcript: Some("/home/me/.claude/projects/-home-me-api/abc-123.jsonl".into()), prompt: Some("add the total with taxes to the PDF".into()) }
+            Payload {
+                session_id: Some("abc-123".into()),
+                transcript: Some("/home/me/.claude/projects/-home-me-api/abc-123.jsonl".into()),
+                prompt: Some("add the total with taxes to the PDF".into()),
+                question: Some(QuestionChange::Settled),
+            }
         );
         // Gemini CLI: same names, the prompt comes with BeforeAgent.
         let gemini = r#"{"session_id":"g1","transcript_path":"/tmp/g1.json","cwd":"/","hook_event_name":"BeforeAgent","timestamp":"2026-01-01T00:00:00Z","prompt":"fix the build"}"#;
         assert_eq!(payload("BeforeAgent", gemini).prompt.as_deref(), Some("fix the build"));
         // Copilot CLI: camelCase, maybe no session id at all.
         let copilot = r#"{"timestamp":1704614600000,"cwd":"/home/me","prompt":"explain this repo"}"#;
-        assert_eq!(payload("userPromptSubmitted", copilot), Payload { session_id: None, transcript: None, prompt: Some("explain this repo".into()) });
-        assert_eq!(payload("postToolUse", r#"{"sessionId":"c9","transcriptPath":"/t.jsonl"}"#), Payload { session_id: Some("c9".into()), transcript: Some("/t.jsonl".into()), prompt: None });
+        assert_eq!(payload("userPromptSubmitted", copilot), Payload { session_id: None, transcript: None, prompt: Some("explain this repo".into()), question: Some(QuestionChange::Settled) });
+        let main = Some(QuestionChange::MovedOn(encode_value("main")));
+        assert_eq!(
+            payload("postToolUse", r#"{"sessionId":"c9","transcriptPath":"/t.jsonl"}"#),
+            Payload { session_id: Some("c9".into()), transcript: Some("/t.jsonl".into()), prompt: None, question: main }
+        );
     }
 
     #[test]
     fn prompt_is_only_taken_from_prompt_events() {
         let p = payload("PostToolUse", r#"{"session_id":"s","prompt":"not a user prompt","tool_input":{"prompt":"nested"}}"#);
-        assert_eq!(p, Payload { session_id: Some("s".into()), transcript: None, prompt: None });
+        assert_eq!(p, Payload { session_id: Some("s".into()), transcript: None, prompt: None, question: Some(QuestionChange::MovedOn(encode_value("main"))) });
     }
 
     #[test]
     fn missing_or_odd_fields_give_nothing() {
         assert_eq!(payload("Stop", r#"{"hook_event_name":"Stop"}"#), Payload::default());
-        assert_eq!(payload("UserPromptSubmit", r#"{"session_id":null,"transcript_path":42,"prompt":"   \n\t "}"#), Payload::default());
+        assert_eq!(payload("UserPromptSubmit", r#"{"session_id":null,"transcript_path":42,"prompt":"   \n\t "}"#), Payload { question: Some(QuestionChange::Settled), ..Payload::default() });
         assert_eq!(payload("UserPromptSubmit", r#"["not", "an", "object"]"#), Payload::default());
         let long_id = format!(r#"{{"session_id":"{}"}}"#, "x".repeat(SESSION_ID_MAX_BYTES + 1));
         assert_eq!(payload("Stop", &long_id), Payload::default());
@@ -1155,12 +1415,19 @@ mod tests {
     #[test]
     fn the_worst_case_tmux_call_stays_far_below_tmux_limits() {
         // tmux packs the whole command line in one message of at most 16 KiB.
-        let worst = Payload { session_id: Some("x".repeat(SESSION_ID_MAX_BYTES)), transcript: Some("y".repeat(TRANSCRIPT_MAX_BYTES)), prompt: one_line(&"\u{1f600}".repeat(PROMPT_MAX_CHARS * 2)) };
+        let worst = Payload {
+            session_id: Some("x".repeat(SESSION_ID_MAX_BYTES)),
+            transcript: Some("y".repeat(TRANSCRIPT_MAX_BYTES)),
+            prompt: one_line(&"\u{1f600}".repeat(PROMPT_MAX_CHARS * 2)),
+            question: Some(QuestionChange::Asked(encode_value(&"z".repeat(AGENT_ID_MAX_BYTES)))),
+        };
         assert_eq!(payload_of("UserPromptSubmit", Some(&json!({"session_id": worst.session_id, "transcript_path": worst.transcript}))).session_id, worst.session_id, "the worst case is accepted");
         let pids = vec![u32::MAX; MAX_PIDS];
-        let args = tmux_args("%4294967295", MarkChange::ReadyUnlessAsking, &owners(&pids), &worst);
-        let size: usize = args.iter().map(|a| a.len() + 1).sum();
-        assert!(size <= 10 * 1024, "{size} bytes");
+        for change in [MarkChange::ReadyUnlessAsking, MarkChange::BackgroundUnlessAsking, MarkChange::Set(AgentState::Asking)] {
+            let args = tmux_args("%4294967295", change, &owners(&pids), &worst);
+            let size: usize = args.iter().map(|a| a.len() + 1).sum();
+            assert!(size <= 10 * 1024, "{change:?}: {size} bytes");
+        }
     }
 
     #[test]
@@ -1261,7 +1528,7 @@ mod tests {
 
     #[test]
     fn one_tmux_call_sets_the_mark_and_the_payload() {
-        let p = Payload { session_id: Some("s1".into()), transcript: None, prompt: Some("Hi".into()) };
+        let p = Payload { session_id: Some("s1".into()), transcript: None, prompt: Some("Hi".into()), question: None };
         let args = tmux_args("%3", MarkChange::Set(AgentState::Working), &owners(&[9, 8]), &p);
         assert_eq!(args.join(" "), "set -p -t %3 @tc_agent working 9,8 ; set -p -t %3 @tc_agent_session 9,8 7331 ; set -p -t %3 @tc_agent_prompt 9,8 4869");
         // Nothing new in the payload: only the mark, as before.
@@ -1274,8 +1541,44 @@ mod tests {
         // SessionEnd clears everything.
         assert_eq!(
             tmux_args("%3", MarkChange::Clear, &owners(&[]), &p).join(" "),
-            "set -p -u -t %3 @tc_agent ; set -p -u -t %3 @tc_agent_session ; set -p -u -t %3 @tc_agent_transcript ; set -p -u -t %3 @tc_agent_prompt"
+            "set -p -u -t %3 @tc_agent ; set -p -u -t %3 @tc_agent_session ; set -p -u -t %3 @tc_agent_transcript ; set -p -u -t %3 @tc_agent_prompt ; set -p -u -t %3 @tc_agent_question"
         );
+    }
+
+    #[test]
+    fn questions_are_kept_per_agent_until_that_agent_moves_on() {
+        let sub = encode_value("a1b2");
+        let main = encode_value("main");
+        let q = |event: &str, v: Value| payload_of(event, Some(&v)).question;
+        // A question of a subagent (named by its id), of the main agent, or of an agent unknown.
+        assert_eq!(q("PermissionRequest", json!({"agent_id": "a1b2", "agent_type": "Explore", "tool_name": "Bash"})), Some(QuestionChange::Asked(sub.clone())));
+        assert_eq!(q("Notification", json!({"notification_type": "permission_prompt"})), Some(QuestionChange::Asked(main.clone())));
+        assert_eq!(payload_of("PermissionRequest", None).question, Some(QuestionChange::Asked(UNKNOWN_ASKER.into())), "a payload that did not read");
+        for odd in [json!(42), json!(""), json!("a\u{202e}b"), json!("x".repeat(AGENT_ID_MAX_BYTES + 1))] {
+            assert_eq!(q("PermissionRequest", json!({"agent_id": odd})), Some(QuestionChange::Asked(UNKNOWN_ASKER.into())), "{odd}");
+            assert_eq!(q("PostToolUse", json!({"agent_id": odd})), None, "{odd}: nobody moved on");
+        }
+        assert_eq!(q("Notification", json!({"notification_type": "idle_prompt"})), None, "nothing typed since the turn end is no question");
+        // The same agent's next tool: what it asked was answered.
+        assert_eq!(q("PostToolUse", json!({"agent_id": "a1b2"})), Some(QuestionChange::MovedOn(sub.clone())));
+        assert_eq!(q("AfterTool", json!({"session_id": "s"})), Some(QuestionChange::MovedOn(main.clone())));
+        assert_eq!(payload_of("PostToolUse", None).question, None);
+        // A prompt the user submitted settles them all; one the agent submitted by itself does not.
+        assert_eq!(q("UserPromptSubmit", json!({"prompt": "go on"})), Some(QuestionChange::Settled));
+        assert_eq!(q("UserPromptSubmit", json!({"prompt": "<task-notification>\n<task-id>b1</task-id>"})), None);
+        assert_eq!(payload_of("UserPromptSubmit", None).question, None, "a prompt that did not read");
+        assert_eq!(q("Stop", json!({"background_tasks": [{"type": "subagent", "status": "running"}]})), None);
+
+        // In the hook's single tmux call, kept and changed by tmux itself.
+        let with = |question| Payload { question: Some(question), ..Payload::default() };
+        let args = tmux_args("%3", MarkChange::Set(AgentState::Asking), &owners(&[9]), &with(QuestionChange::Asked(sub.clone())));
+        assert_eq!(args.join(" "), format!("set -p -t %3 @tc_agent asking 9 ; set -p -F -t %3 @tc_agent_question #{{s/-{sub}-//:@tc_agent_question}}-{sub}-"));
+        let args = tmux_args("%3", MarkChange::Set(AgentState::Working), &owners(&[9]), &with(QuestionChange::MovedOn(sub.clone())));
+        assert_eq!(args.join(" "), format!("set -p -t %3 @tc_agent working 9 ; set -p -F -t %3 @tc_agent_question #{{s/-{sub}-//:@tc_agent_question}}"));
+        let args = tmux_args("%3", MarkChange::Set(AgentState::Working), &owners(&[9]), &with(QuestionChange::Settled));
+        assert_eq!(args.join(" "), "set -p -t %3 @tc_agent working 9 ; set -p -u -t %3 @tc_agent_question");
+        // A turn end with work active behind: background, unless something is asked.
+        assert!(NOT_ASKING_NOR_ASKED.contains("#{@tc_agent_question}") && NOT_ASKING_NOR_ASKED.contains("m:asking *"));
     }
 
     #[test]

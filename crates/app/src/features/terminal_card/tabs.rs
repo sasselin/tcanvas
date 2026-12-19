@@ -173,7 +173,7 @@ pub fn tabs_ui(ui: &mut Ui, world: &World, id: &str, tabs: &[CardId], title: Rec
         .iter()
         .zip(&names)
         .map(|(c, name)| {
-            let word = c.status().map_or(0.0, |s| widgets::text_width(ui, t().status(s), &word_font(s).0).ceil());
+            let word = c.status().zip(c.status_word()).map_or(0.0, |(s, word)| widgets::text_width(ui, word, &word_font(s).0).ceil());
             TabWant { name: widgets::text_width(ui, name, &name_font()).ceil(), word }
         })
         .collect();
@@ -193,10 +193,10 @@ pub fn tabs_ui(ui: &mut Ui, world: &World, id: &str, tabs: &[CardId], title: Rec
         let mut end = x0 + MARK + galley.size().x;
         painter.galley(pos2(x0 + MARK, y - galley.size().y / 2.0), galley, color);
         if fit.word
-            && let Some(st) = card.status()
+            && let Some((st, word)) = card.status().zip(card.status_word())
         {
             let (font, color) = word_font(st);
-            end = painter.text(pos2(end + WORD_GAP, y), Align2::LEFT_CENTER, t().status(st), font, color).max.x;
+            end = painter.text(pos2(end + WORD_GAP, y), Align2::LEFT_CENTER, word, font, color).max.x;
         }
         if several && shown {
             let line = Rect::from_min_max(pos2(x0, title.max.y - 2.0), pos2(end + END, title.max.y));

@@ -498,6 +498,7 @@ fn report(h: &mut Harness<'_, App>, id: &str, status: TermStatus, command: Optio
         agent_prompt_head: None,
         agent_turn_head: None,
         waiting_for: None,
+        background: false,
         message_to: None,
     };
     app.dispatch(vec![Event::Agent(AgentEvent::Session(info))]);
@@ -1488,6 +1489,7 @@ fn api_claude(h: &mut Harness<'_, App>, lines: Option<Vec<String>>, status: Term
         agent_prompt_head: None,
         agent_turn_head: None,
         waiting_for: None,
+        background: false,
         message_to: None,
     };
     app.dispatch(vec![Event::Agent(AgentEvent::Session(info))]);
