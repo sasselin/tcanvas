@@ -11,6 +11,7 @@ pub mod features {
     pub mod persistence;
     pub mod projects;
     pub mod queue;
+    pub mod repo_work;
     pub mod settings;
     pub mod shortcuts;
     pub mod spaces;

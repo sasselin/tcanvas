@@ -7,6 +7,7 @@ pub mod held_key;
 pub mod i18n;
 pub mod icons;
 pub mod launch;
+pub mod repo;
 pub mod theme;
 pub mod version;
 pub mod widgets;
@@ -29,6 +30,7 @@ use crate::features::notifications::Notifications;
 use crate::features::persistence::{self, Persistence};
 use crate::features::projects::{Projects, header};
 use crate::features::queue::Queue;
+use crate::features::repo_work::{self, RepoWork};
 use crate::features::settings::SettingsWindow;
 use crate::features::shortcuts::Shortcuts;
 use crate::features::shortcuts::keymap::{Shortcut, shortcut_of};
@@ -74,6 +76,7 @@ pub struct App {
     jump: Jump,
     pub queue: Queue,
     pub activity: Activity,
+    repo_work: RepoWork,
     shortcuts_help: Shortcuts,
     settings: SettingsWindow,
     notifications: Notifications,
@@ -121,6 +124,7 @@ impl App {
             jump: Jump::default(),
             queue: Queue::default(),
             activity: Activity::default(),
+            repo_work: RepoWork::default(),
             shortcuts_help: Shortcuts::default(),
             settings: SettingsWindow::default(),
             notifications: Notifications::new(ctx.clone(), config.os_toasts),
@@ -311,6 +315,8 @@ impl App {
         self.changes.poll(&mut self.world, &mut events);
         self.tasks.poll(&mut self.world, &mut events);
         self.worktrees.poll(&mut self.world);
+        self.repo_work.poll(&mut self.world);
+        self.activity.poll(&self.world, &mut events);
         self.notifications.poll(&ctx, &mut events);
         self.notifications.acknowledge_watched(&mut self.world);
         self.queue.poll(&mut self.world);
@@ -372,7 +378,8 @@ impl App {
         }
     }
 
-    /// The drawer, then the open project's tiles in the room left.
+    /// The drawer, the line that says who works in which repository, then the open project's tiles in
+    /// the room left.
     fn tiles_ui(&mut self, ui: &mut Ui, events: &mut Vec<Event>) {
         let (changes, tasks, world) = (&mut self.changes, &mut self.tasks, &self.world);
         let focus_quick_add = tasks.take_focus_request();
@@ -380,6 +387,8 @@ impl App {
             Tab::Changes => changes.body_ui(ui, world, events),
             Tab::Tasks => tasks.body_ui(ui, world, focus_quick_add, events),
         });
+
+        repo_work::strip_ui(ui, world, events);
 
         // The room left: the open project's tiles fill it.
         CentralPanel::default().frame(Frame::NONE.fill(theme::BG)).show(ui, |ui| {
@@ -482,7 +491,8 @@ impl App {
             let links = Wires::chip_widths(ui, world);
             let full_screen = tiles::header::wanted(ui, world);
             let usage = Usage::header_wanted(ui, world, &p.id);
-            let wanted = header::Wanted { branch: branch.map(|b| [b.branch, b.others, b.fixed]), full_screen, usage, ..projects.header_wanted(ui, p) };
+            let repos = worktrees.repo_widths(ui, world);
+            let wanted = header::Wanted { branch: branch.map(|b| [b.branch, b.others, b.fixed]), full_screen, usage, repos, ..projects.header_wanted(ui, p) };
             let fit = header::fit(ui.available_width(), &wanted, |room| wires::split_links(&links, room), |chips| wires::row_width(&links, chips));
             ui.horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing.x = header::GAP;
@@ -493,6 +503,9 @@ impl App {
                 if let Some(b) = branch {
                     let widths = ButtonWidths { branch: fit.branch, others: if fit.others { b.others } else { 0.0 }, ..b };
                     worktrees.menu_ui(ui, world, widths, events);
+                }
+                if let Some(repos) = fit.repos {
+                    ui.scope(|ui| worktrees.repos_ui(ui, world, repos, events));
                 }
                 if let Some(width) = fit.folder {
                     projects.folder_ui(ui, world, p, width, events);
@@ -608,6 +621,7 @@ impl App {
             self.notifications.handle(&ev, w, &mut out);
             self.queue.handle(&ev, w);
             self.activity.handle(&ev, w, &mut out);
+            self.repo_work.handle(&ev, w);
             self.updates.handle(&ev);
             self.usage.handle(&ev);
             self.shortcuts_help.handle(&ev);

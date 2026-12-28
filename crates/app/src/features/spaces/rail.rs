@@ -337,6 +337,9 @@ impl Rail {
                         for c in world.members(&p.id) {
                             block = block.union(card_row(ui, c, &world.told_apart(c), events));
                         }
+                        for key in world.repos(&p.id) {
+                            block = block.union(repo_row(ui, world, &key, events));
+                        }
                         if reveal {
                             // Its terminals too, when they all fit.
                             let all = block.height() <= ui.clip_rect().height();
@@ -481,6 +484,42 @@ const TITLE_MIN_W: f32 = 72.0;
 /// enough by their mark (and the queue lists what waits).
 fn calm_word(card: &Card) -> Option<&'static str> {
     (card.wait_seen() || card.in_background()).then(|| card.status_word()).flatten()
+}
+
+/// A repository of the open project, under its terminals: its name and its uncommitted files. A click
+/// shows them.
+fn repo_row(ui: &mut Ui, world: &World, key: &str, events: &mut Vec<Event>) -> Rect {
+    let (_, rect) = ui.allocate_space(vec2(ui.available_width(), CARD_ROW_H));
+    let resp = ui.interact(rect, Id::unique(("rail-repo", key)), Sense::click());
+    let (name, n) = (world.repo_name(key), world.change_counts.get(key).copied().unwrap_or_default());
+    let working = world.repo_work.contains_key(key).then_some(t().repo_working);
+    let label = std::iter::once((t().rail_repo_a11y)(&name, n)).chain(working.map(String::from)).collect::<Vec<_>>().join(", ");
+    let resp = widgets::named(resp, &label);
+    if ui.is_rect_visible(rect) {
+        row_background(ui, &resp, rect, false);
+        let y = rect.center().y;
+        let mut right = rect.max.x - ROW_PAD;
+        if n > 0 {
+            let count = line(ui, &format!("±{n}"), FontId::proportional(12.0), theme::TEXT_DIM, f32::INFINITY);
+            right -= count.size().x;
+            text_at(ui, right, y, count);
+            right -= ROW_PAD;
+        }
+        if world.repo_work.contains_key(key) {
+            right -= MARK;
+            widgets::status_mark(ui.painter(), pos2(right + MARK / 2.0, y), MARK, Some(TermStatus::Running));
+            right -= ROW_PAD;
+        }
+        let x = rect.min.x + 28.0 - 3.0;
+        widgets::icon_at(ui, x, y, widgets::ICON, Icon::Branch, theme::TEXT_DIM);
+        let x = x + widgets::ICON + 6.0;
+        text_at(ui, x, y, line(ui, &name, FontId::proportional(14.0), theme::TEXT_DIM, right - x));
+    }
+    let resp = resp.on_hover_text(format!("{}\n{}", world.folder_of(key).unwrap_or_default(), t().show_repo_hint));
+    if resp.clicked() {
+        events.push(Event::ViewWorktree(key.to_string(), None));
+    }
+    rect
 }
 
 /// A terminal of the open project: its status and its `title`; a click goes to it. Returns its

@@ -514,6 +514,7 @@ fn add_project(h: &mut Harness<'_, App>, name: &str, area: Rect) -> String {
         worktree_location: None,
         task_settings: Default::default(),
         merge_strategy: None,
+        hidden_repos: Vec::new(),
     });
     // As the app would on its next frame, without moving the view.
     h.state_mut().world.space.get_or_insert_with(|| id.clone());
@@ -1087,6 +1088,8 @@ fn changes(key: &str, files: &[(&str, u64)]) -> AgentEvent {
             .collect(),
         truncated: false,
         commits: vec![],
+        repos: vec![],
+        repos_omitted: 0,
     })
 }
 
@@ -6713,6 +6716,8 @@ fn folder_changes(key: &str, root: &str, branch: &str) -> Event {
         files: vec![],
         truncated: false,
         commits: vec![],
+        repos: vec![],
+        repos_omitted: 0,
     }))
 }
 
@@ -12624,4 +12629,249 @@ fn opening_the_activity_view_gives_up_a_terminal_waiting_for_its_place() {
     ctrl_shift(&h, Key::A);
     steps(&mut h, 3);
     assert_eq!(h.state().world.cards.len(), before, "no terminal made behind the view");
+}
+
+// --- A project whose folder holds several repositories ---
+
+const SHOP_API: &str = "/home/me/shop/shop-api";
+const SHOP_WEB: &str = "/home/me/shop/shop-web";
+
+fn repo_key(path: &str) -> String {
+    tcanvas::shell::repo::key("p-shop", path)
+}
+
+/// The changes of the folder `/home/me/shop`, outside git: its `repos`.
+fn shop_repos(repos: &[&str]) -> Event {
+    let AgentEvent::Changes(set) = changes("p-shop", &[]) else { unreachable!() };
+    Event::Agent(AgentEvent::Changes(protocol::ChangeSet { root: Some("/home/me/shop".into()), git: false, branch: None, repos: repos.iter().map(|r| r.to_string()).collect(), ..set }))
+}
+
+/// The worktrees of one of them: its checkout, and a linked one on `feat/login`.
+fn repo_worktrees(path: &str) -> Event {
+    let Event::Agent(AgentEvent::Worktrees(mut list)) = shop_worktrees(&repo_key(path)) else { unreachable!() };
+    list.repo = Some(path.into());
+    list.worktrees.truncate(2);
+    list.worktrees[0].path = path.into();
+    list.worktrees[1].path = format!("{path}/.claude/worktrees/login");
+    list.worktrees[1].branch = Some("feat/login".into());
+    Event::Agent(AgentEvent::Worktrees(list))
+}
+
+/// The project "shop" open on a folder of two repositories, a coding agent in it. Returns its card.
+fn shop_of_repos(h: &mut Harness<'_, App>) -> String {
+    let id = add_project(h, "shop", Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 500.0)));
+    h.state_mut().world.projects[0].cwd = Some("/home/me/shop".into());
+    let card = add_card(h, "claude", pos2(40.0, 40.0));
+    h.state_mut().dispatch(vec![Event::EnterSpace(id)]);
+    steps(h, 3);
+    h.state_mut().dispatch(vec![shop_repos(&[SHOP_API, SHOP_WEB])]);
+    steps(h, 3);
+    let key = |path: &str, file: &str| worktree_changes(&repo_key(path), path, "main", file);
+    h.state_mut().dispatch(vec![key(SHOP_API, "clients.rs"), key(SHOP_WEB, "page.svelte"), repo_worktrees(SHOP_API), repo_worktrees(SHOP_WEB)]);
+    steps(h, 3);
+    card
+}
+
+/// The button of a repository in the header.
+fn repo_button(h: &Harness<'_, App>, name: &str) -> Rect {
+    let header = header_rect(h);
+    h.query_all_by_label_contains(&format!("Dépôt {name}")).map(|n| n.rect()).find(|r| header.contains(r.center())).unwrap_or_else(|| panic!("no button for {name}"))
+}
+
+#[test]
+fn a_folder_of_repositories_shows_each_ones_branch_and_all_their_changes() {
+    let dir = temp_dir("several-repos");
+    let mut h = harness(&dir);
+    shop_of_repos(&mut h);
+    let sent = h.state().agent_sent();
+    for path in [SHOP_API, SHOP_WEB] {
+        assert!(sent.contains(&protocol::AgentCmd::Watch { key: repo_key(path), path: path.into() }), "watched on its own");
+    }
+    let (api, web) = (repo_button(&h, "shop-api"), repo_button(&h, "shop-web"));
+    assert!(api.max.x < web.min.x);
+
+    h.state_mut().dispatch(vec![Event::ShowChanges]);
+    steps(&mut h, 3);
+    for file in ["Fichier modifié clients.rs dans shop-api", "Fichier modifié page.svelte dans shop-web"] {
+        assert!(h.query_by_label(file).is_some(), "{file}");
+    }
+    // A file is asked of its own repository, and the diff says which.
+    h.get_by_label("Fichier modifié clients.rs dans shop-api").click();
+    steps(&mut h, 3);
+    assert!(h.state().agent_sent().contains(&protocol::AgentCmd::Diff { key: repo_key(SHOP_API), file: "clients.rs".into() }));
+    assert!(h.query_by_label("shop-api · Non commité").is_some());
+
+    // One alone, then all again.
+    h.get_by_label("shop-web").click();
+    steps(&mut h, 3);
+    assert!(h.query_by_label_contains("clients.rs").is_none());
+    assert!(h.query_by_label("Fichier modifié page.svelte").is_some());
+    h.get_by_label("Tous").click();
+    steps(&mut h, 3);
+    assert!(h.query_by_label("Fichier modifié clients.rs dans shop-api").is_some());
+}
+
+#[test]
+fn worktree_actions_go_to_the_repository_they_were_asked_on() {
+    use protocol::AgentCmd;
+    let dir = temp_dir("several-repos-actions");
+    let mut h = harness(&dir);
+    shop_of_repos(&mut h);
+    let at = repo_button(&h, "shop-web").center();
+    click_at(&mut h, at);
+    steps(&mut h, 3);
+    // The other repository's menu is closed: one worktree "login" on screen.
+    h.get_by_label("login").click();
+    steps(&mut h, 3);
+    let login = format!("{SHOP_WEB}/.claude/worktrees/login");
+    assert!(h.state().agent_sent().contains(&AgentCmd::Watch { key: repo_key(&login), path: login }));
+    assert_eq!(h.state().world.viewed_worktrees.keys().collect::<Vec<_>>(), [&repo_key(SHOP_WEB)]);
+
+    let at = repo_button(&h, "shop-web").center();
+    click_at(&mut h, at);
+    steps(&mut h, 3);
+    h.get_by_label("Nouveau worktree…").click();
+    steps(&mut h, 5);
+    assert!(h.query_by_label("Nouveau worktree dans shop-web").is_some());
+    let planned: Vec<String> = h.state().agent_sent().iter().filter_map(|c| if let AgentCmd::PlanWorktree { key, .. } = c { Some(key.clone()) } else { None }).collect();
+    assert!(!planned.is_empty() && planned.iter().all(|k| *k == repo_key(SHOP_WEB)), "{planned:?}");
+}
+
+#[test]
+fn a_terminal_opens_in_the_whole_folder_or_in_a_repository() {
+    let dir = temp_dir("several-repos-terminals");
+    let mut h = harness(&dir);
+    shop_of_repos(&mut h);
+    let menu = "Commandes du projet shop";
+    let folders = |h: &Harness<'_, App>| h.state().world.cards.iter().skip(1).map(|c| c.cwd.clone().unwrap_or_default()).collect::<Vec<_>>();
+    h.get_by_label(menu).click();
+    steps(&mut h, 3);
+    h.get_by_label("Tout le dossier").click();
+    steps(&mut h, 3);
+    assert_eq!(folders(&h), ["/home/me/shop"]);
+    h.get_by_label(menu).click();
+    steps(&mut h, 3);
+    h.get_by_label("Un Claude par dépôt").click();
+    steps(&mut h, 3);
+    assert_eq!(folders(&h), ["/home/me/shop", SHOP_API, SHOP_WEB]);
+    let last = h.state().world.cards.last().unwrap().id.clone();
+    assert_eq!(h.state().world.focused, Some(last), "made by hand: the keyboard goes there");
+}
+
+#[test]
+fn the_strip_tells_what_one_agent_does_in_each_repository() {
+    use protocol::{ActivityKind, ActivityTarget};
+    let dir = temp_dir("several-repos-strip");
+    let mut h = harness(&dir);
+    let card = shop_of_repos(&mut h);
+    let session = h.state().world.card(&card).unwrap().session();
+    assert!(watches(&h).is_empty());
+    activity_hello(&mut h, true);
+    steps(&mut h, 3);
+    assert_eq!(watches(&h), [true], "asked for without the view");
+    let room = h.state().room();
+    assert!(h.query_by_label_contains("Au travail dans").is_none());
+
+    let mut info =
+        SessionInfo { session: session.clone(), status: TermStatus::Running, background: true, ..h.state().world.card(&card).unwrap().info.clone().unwrap_or_else(|| told_session(&session)) };
+    info.command = Some("claude".into());
+    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Session(info))]);
+    let now = unix_ms();
+    let start = |id: &str| protocol::ActivityEvent { subagent: Some(id.into()), subagent_type: Some("general-purpose".into()), ..journal_event(now, ActivityKind::SubagentStart) };
+    let named = |id: &str, task: &str| protocol::ActivityEvent {
+        tool: Some("Agent".into()),
+        delegated_to: Some(id.into()),
+        target: Some(ActivityTarget::Text { text: task.into() }),
+        ..journal_event(now, ActivityKind::Tool)
+    };
+    let login = format!("{SHOP_WEB}/.claude/worktrees/login");
+    let events = vec![
+        protocol::ActivityEvent { cwd: Some("/home/me/shop".into()), ..journal_event(now, ActivityKind::Prompt) },
+        start("s1"),
+        named("s1", "Archive route"),
+        start("s2"),
+        named("s2", "Archive button"),
+        subagent_read(now, "s1", "general-purpose", "shop-api/src/clients.rs"),
+        subagent_read(now, "s2", "general-purpose", &format!("{login}/src/page.svelte")),
+    ];
+    send_activity(&mut h, &session, events);
+    assert!(h.query_by_label("Au travail dans shop-api : Archive route · Read clients.rs").is_some());
+    let web = "Au travail dans shop-web : Archive button · Read page.svelte";
+    assert!(h.query_by_label_contains("Dépôt shop-web").is_some_and(|n| label_of(&n).contains("un agent y travaille")));
+    assert_eq!(h.state().room(), room, "the terminals keep their size");
+    // A click shows the changes where it works: in that worktree.
+    h.get_by_label(web).click();
+    steps(&mut h, 3);
+    assert_eq!(h.state().world.viewed_worktrees.get(&repo_key(SHOP_WEB)), Some(&login));
+
+    // The view takes the activity over, and gives it back; another project does not ask for it.
+    ctrl_shift(&h, Key::A);
+    steps(&mut h, 3);
+    ctrl_shift(&h, Key::A);
+    steps(&mut h, 3);
+    assert_eq!(watches(&h), [true, true, false, true]);
+    let blog = add_project(&mut h, "blog", Rect::from_min_size(pos2(2000.0, 0.0), Vec2::new(500.0, 300.0)));
+    h.state_mut().dispatch(vec![Event::EnterSpace(blog)]);
+    steps(&mut h, 3);
+    assert_eq!(watches(&h), [true, true, false, true, false]);
+}
+
+#[test]
+fn a_hidden_repository_is_forgotten_and_stays_hidden_after_a_restart() {
+    let dir = temp_dir("several-repos-hidden");
+    let mut h = harness(&dir);
+    shop_of_repos(&mut h);
+    h.state_mut().dispatch(vec![Event::ShowRepo { project: "p-shop".into(), path: SHOP_WEB.into(), shown: false }]);
+    steps(&mut h, 3);
+    assert!(h.query_by_label_contains("shop-web").is_none());
+    assert!(h.state().agent_sent().contains(&protocol::AgentCmd::Unwatch { key: repo_key(SHOP_WEB) }));
+    h.state_mut().save_now();
+    drop(h);
+    let mut h = harness(&dir);
+    steps(&mut h, 3);
+    assert_eq!(h.state().world.projects[0].hidden_repos, [SHOP_WEB]);
+    h.state_mut().dispatch(vec![shop_repos(&[SHOP_API, SHOP_WEB])]);
+    steps(&mut h, 3);
+    assert_eq!(h.state().world.repos("p-shop"), [repo_key(SHOP_API)]);
+}
+
+#[test]
+fn many_repositories_fit_in_a_narrow_window_in_english() {
+    let dir = temp_dir("several-repos-narrow");
+    let mut h = harness_in(&dir, Lang::En);
+    shop_of_repos(&mut h);
+    let paths: Vec<String> = (0..12).map(|i| format!("/home/me/shop/service-{i:02}")).collect();
+    h.state_mut().dispatch(vec![shop_repos(&paths.iter().map(String::as_str).collect::<Vec<_>>()), Event::ShowChanges]);
+    for width in [1440.0, 1000.0, 640.0] {
+        h.set_size(Vec2::new(width, 700.0));
+        steps(&mut h, 4);
+        assert!(h.query_by_label_contains(" repositories").is_some(), "{width}: the way to the others");
+        for node in h.query_all_by_label_contains("Repository service-") {
+            assert!(node.rect().max.x <= width, "{width}: {:?}", node.rect());
+        }
+    }
+    assert!(h.query_by_label("No agent at work in these repositories").is_some() || h.state().world.repo_work.is_empty());
+}
+
+/// A session the agent has only just told.
+fn told_session(session: &str) -> SessionInfo {
+    SessionInfo {
+        session: session.into(),
+        status: TermStatus::Running,
+        command: None,
+        cwd: None,
+        last_exit: None,
+        last_duration_secs: None,
+        tail: vec![],
+        agent_session_id: None,
+        agent_transcript: None,
+        last_prompt: None,
+        agent_prompt_mark: None,
+        agent_turn_mark: None,
+        agent_prompt_head: None,
+        agent_turn_head: None,
+        waiting_for: None,
+        background: false,
+        message_to: None,
+    }
 }

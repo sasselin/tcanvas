@@ -197,6 +197,7 @@ fn a_worktree_created_with_its_recipe() {
         worktree_location: None,
         task_settings: Default::default(),
         merge_strategy: None,
+        hidden_repos: Vec::new(),
     });
     h.state_mut().dispatch(vec![Event::EnterSpace("shop".into())]);
     wait(&mut h, "the agent and the repository's worktrees", 30, |h| matches!(h.state().agent_state(), LinkState::Connected { .. }) && h.state().worktrees.list("shop").is_some());

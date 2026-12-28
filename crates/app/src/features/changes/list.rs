@@ -286,7 +286,7 @@ pub(super) fn message_ui(ui: &mut Ui, sha: &str, commit: &diff::Commit, cut: boo
 }
 
 /// "Show all n", or "Show fewer" once they are. Returns `true` if it was clicked.
-fn more_row(ui: &mut Ui, key: &str, n: usize, all: bool) -> bool {
+pub(super) fn more_row(ui: &mut Ui, key: &str, n: usize, all: bool) -> bool {
     let text = if all { t().show_fewer_files.to_string() } else { (t().show_all_files)(n) };
     let id = ui.scope_id().with(("more-files", key));
     let resp = widgets::area_button(ui, id, vec2(ui.available_width(), MORE_H), &text);

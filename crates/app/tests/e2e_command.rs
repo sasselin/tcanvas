@@ -106,6 +106,7 @@ fn command_card(h: &mut Harness<'_, App>, folder: &str, command: &str) -> String
             worktree_location: None,
             task_settings: Default::default(),
             merge_strategy: None,
+            hidden_repos: Vec::new(),
         };
         h.state_mut().world.projects.push(group);
     }

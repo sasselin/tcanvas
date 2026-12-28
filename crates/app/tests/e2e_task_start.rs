@@ -248,6 +248,7 @@ fn a_task_started_from_the_panel() {
         worktree_location: None,
         task_settings: Default::default(),
         merge_strategy: None,
+        hidden_repos: Vec::new(),
     });
     h.state_mut().dispatch(vec![Event::EnterSpace("shop".into()), Event::ToggleTasks]);
     wait(&mut h, "the agent, the repository and the task list", 90, |h| {

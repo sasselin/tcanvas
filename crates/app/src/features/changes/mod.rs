@@ -5,11 +5,13 @@
 //! (`World::viewed_worktrees`) is watched too, under its own key (`view_key`), and the tab shows it
 //! instead of the group's folder. The tab has a second mode, the review of a worktree's whole branch
 //! against its base (`review`). Both read diffs with `diff`, draw them with `rows` and list files and
-//! commits with `list`.
+//! commits with `list`. A group whose folder holds several repositories shows them together
+//! (`repos`): what is kept here is by repository key (`shell::repo`), a group's id for most.
 
 pub mod diff;
 pub mod list;
 pub mod merge;
+mod repos;
 pub mod review;
 pub mod rows;
 
@@ -19,9 +21,11 @@ use egui::{Align, Color32, CornerRadius, CursorIcon, FontId, Frame, Id, Layout, 
 use protocol::{AgentCmd, AgentEvent, ChangeKind, ChangeSet, CommitInfo, FileChange, Problem, WorktreeList};
 
 use crate::features::drawer::{Tab, status_bar::TabLabel};
+use crate::features::worktrees;
 use crate::shell::event::Event;
 use crate::shell::fonts;
 use crate::shell::i18n::t;
+use crate::shell::repo::{self, RepoKey};
 use crate::shell::theme;
 use crate::shell::widgets::{self, age_label};
 use crate::shell::world::{Project, ProjectId, World, unix_now};
@@ -113,12 +117,17 @@ impl Target {
 
 /// The newer of the last touched file and the last commit: what "Follow" shows.
 pub fn newest(set: &ChangeSet) -> Option<Target> {
+    newest_at(set).map(|(_, target)| target)
+}
+
+/// The same, with its time.
+fn newest_at(set: &ChangeSet) -> Option<(u64, Target)> {
     let file = set.files.iter().max_by_key(|f| f.mtime).map(|f| (f.mtime, Target::File(f.path.clone())));
     let commit = set.commits.first().map(|c| (c.time, Target::Commit { sha: c.sha.clone(), file: None }));
     match (file, commit) {
         // On a tie (file touched then committed in the same second), the working file wins.
-        (Some(f), Some(c)) => Some(if c.0 > f.0 { c.1 } else { f.1 }),
-        (f, c) => f.or(c).map(|x| x.1),
+        (Some(f), Some(c)) => Some(if c.0 > f.0 { c } else { f }),
+        (f, c) => f.or(c),
     }
 }
 
@@ -137,30 +146,30 @@ fn exists(set: &ChangeSet, t: &Target) -> bool {
     }
 }
 
-/// Separates the group from the worktree folder in a view key (never in a project id).
-const VIEW_SEP: char = '\u{1f}';
-
-/// Watch key of a worktree shown in place of the group's folder.
-pub fn view_key(project: &str, path: &str) -> String {
-    format!("{project}{VIEW_SEP}{path}")
+/// The watch key of the worktree `path`, shown in place of the repository `of`.
+pub fn view_key(of: &str, path: &str) -> String {
+    repo::key(repo::project_of(of), path)
 }
 
-/// Group a watch key belongs to: the key itself, or the group of a view key.
-pub fn project_of(key: &str) -> &str {
-    key.split_once(VIEW_SEP).map_or(key, |(p, _)| p)
-}
-
-/// Commands to send so the agent watches exactly the linked folders, and the worktree each
-/// group shows instead (`viewed`, key: project id).
-pub fn reconcile(watched: &mut BTreeMap<ProjectId, String>, projects: &[Project], viewed: &BTreeMap<ProjectId, String>) -> Vec<AgentCmd> {
-    let mut wanted: BTreeMap<String, &str> = BTreeMap::new();
-    for p in projects {
-        let Some(cwd) = p.cwd.as_deref() else { continue };
-        wanted.insert(p.id.clone(), cwd);
-        if let Some(path) = viewed.get(&p.id) {
-            wanted.insert(view_key(&p.id, path), path);
+/// Every folder the agent must watch, by key: the linked folders, the repositories they hold, and the
+/// worktrees shown instead of one.
+fn wanted(world: &World) -> BTreeMap<String, String> {
+    let mut wanted = BTreeMap::new();
+    for p in &world.projects {
+        let Some(cwd) = &p.cwd else { continue };
+        wanted.insert(p.id.clone(), cwd.clone());
+        for key in world.repos(&p.id) {
+            let path = repo::path_of(&key).unwrap_or_default().to_string();
+            wanted.insert(key, path);
         }
     }
+    let viewed = world.viewed_worktrees.iter().filter(|(of, _)| world.repo_owner(of).is_some_and(|p| p.cwd.is_some()));
+    wanted.extend(viewed.map(|(of, path)| (view_key(of, path), path.clone())));
+    wanted
+}
+
+/// Commands to send so the agent watches exactly the `wanted` folders.
+pub fn reconcile(watched: &mut BTreeMap<String, String>, wanted: BTreeMap<String, String>) -> Vec<AgentCmd> {
     let mut cmds = Vec::new();
     watched.retain(|key, _| {
         let keep = wanted.contains_key(key);
@@ -170,9 +179,9 @@ pub fn reconcile(watched: &mut BTreeMap<ProjectId, String>, projects: &[Project]
         keep
     });
     for (key, path) in wanted {
-        if watched.get(&key).map(String::as_str) != Some(path) {
-            watched.insert(key.clone(), path.to_string());
-            cmds.push(AgentCmd::Watch { key, path: path.to_string() });
+        if watched.get(&key) != Some(&path) {
+            watched.insert(key.clone(), path.clone());
+            cmds.push(AgentCmd::Watch { key, path });
         }
     }
     cmds
@@ -281,24 +290,29 @@ impl DiffView {
 }
 
 pub struct Changes {
-    /// Folders the agent has been asked to watch (key: project id).
-    watched: BTreeMap<ProjectId, String>,
-    sets: HashMap<ProjectId, ChangeSet>,
-    /// Selected file or commit, per group.
-    selected: HashMap<ProjectId, Target>,
+    /// Folders the agent has been asked to watch, by key.
+    watched: BTreeMap<String, String>,
+    sets: HashMap<String, ChangeSet>,
+    /// Selected file or commit, per watched folder.
+    selected: HashMap<String, Target>,
     diff: Option<DiffView>,
     /// What lists all its uncommitted files, not only the first ones (watch keys).
     all_files: HashSet<String>,
     /// Automatically select the latest modified file (or the latest commit).
     pub follow: bool,
-    /// Panel group in the previous frame: switching group re-requests its diff.
-    last_panel: Option<ProjectId>,
-    /// Groups whose tab shows their review (for this session only).
-    reviewing: HashSet<ProjectId>,
-    /// Each group's review, kept while its tab shows the working changes.
-    reviews: HashMap<ProjectId, review::Review>,
-    /// Each group's worktree list: its default branch, and the heads that make a review stale.
-    lists: HashMap<ProjectId, WorktreeList>,
+    /// What the tab showed in the previous frame (its repository, its watch key): another one
+    /// re-requests its diff.
+    last_panel: Option<(RepoKey, String)>,
+    /// In the groups with several repositories: the one whose diff or review shows.
+    chosen: BTreeMap<ProjectId, RepoKey>,
+    /// The groups whose tab lists the chosen repository alone.
+    narrowed: HashSet<ProjectId>,
+    /// Repositories whose tab shows their review (for this session only).
+    reviewing: HashSet<RepoKey>,
+    /// Each repository's review, kept while its tab shows the working changes.
+    reviews: HashMap<RepoKey, review::Review>,
+    /// Each repository's worktree list: its default branch, and the heads that make a review stale.
+    lists: HashMap<RepoKey, WorktreeList>,
     /// Last review request id.
     next_id: u64,
     /// The agent restarted: the reviews shown are asked again once the folders are watched.
@@ -307,8 +321,8 @@ pub struct Changes {
     review_unsupported: bool,
     /// The connected agent cannot merge (an older one).
     merge_unsupported: bool,
-    /// Merges the previous agent was running when it stopped, per group: what to tell, until closed.
-    interrupted: HashMap<ProjectId, Vec<String>>,
+    /// Merges the previous agent was running when it stopped, per repository: what to tell, until closed.
+    interrupted: HashMap<RepoKey, Vec<String>>,
 }
 
 impl Default for Changes {
@@ -321,6 +335,8 @@ impl Default for Changes {
             all_files: HashSet::new(),
             follow: true,
             last_panel: None,
+            chosen: BTreeMap::new(),
+            narrowed: HashSet::new(),
             reviewing: HashSet::new(),
             reviews: HashMap::new(),
             lists: HashMap::new(),
@@ -365,31 +381,39 @@ impl Changes {
         world.open_group().filter(|p| p.cwd.is_some())
     }
 
-    /// Watch key of what the tab shows: the worktree picked for the group, or its folder.
+    /// Watch key of what the tab shows: the worktree picked for the repository, or its folder.
     pub fn panel_key(&self, world: &World) -> Option<String> {
-        let p = self.panel_project(world)?;
-        Some(match world.viewed_worktrees.get(&p.id) {
-            Some(path) => view_key(&p.id, path),
-            None => p.id.clone(),
-        })
+        self.panel_repo(world).map(|of| shown_key(world, &of))
     }
 
     /// Every frame: syncs the agent's watches with the linked folders, and re-requests the
-    /// diff when the tab switches to another group or worktree.
+    /// diff when the tab switches to another group, repository or worktree.
     pub fn poll(&mut self, world: &mut World, events: &mut Vec<Event>) {
-        let reviewed: BTreeMap<ProjectId, String> = self.reviewing.iter().filter_map(|p| Some((p.clone(), self.reviews.get(p)?.worktree.clone()))).collect();
+        let reviewed: BTreeMap<RepoKey, String> = self.reviewing.iter().filter_map(|p| Some((p.clone(), self.reviews.get(p)?.worktree.clone()))).collect();
         if world.reviewed_worktrees != reviewed {
             world.reviewed_worktrees = reviewed;
         }
-        events.extend(reconcile(&mut self.watched, &world.projects, &world.viewed_worktrees).into_iter().map(Event::ToAgent));
+        if world.shown_repos != self.chosen {
+            world.shown_repos = self.chosen.clone();
+        }
+        let cmds = reconcile(&mut self.watched, wanted(world));
+        for cmd in &cmds {
+            // A repository that went, or was hidden.
+            if let AgentCmd::Unwatch { key } = cmd
+                && repo::path_of(key).is_some()
+            {
+                self.forget(key, world);
+            }
+        }
+        events.extend(cmds.into_iter().map(Event::ToAgent));
         // After the watches: the agent answers a review only for a folder it watches.
         if std::mem::take(&mut self.resend_reviews) {
             self.resend_reviews(events);
         }
-        let panel = self.panel_key(world);
+        let panel = self.panel_repo(world).map(|of| (shown_key(world, &of), of)).map(|(key, of)| (of, key));
         if panel != self.last_panel {
             self.last_panel = panel.clone();
-            if let Some(id) = panel
+            if let Some((_, id)) = panel
                 && let Some(t) = self.selected.get(&id).cloned()
                 && self.diff.as_ref().is_none_or(|d| d.key != id || d.target != t)
             {
@@ -398,26 +422,41 @@ impl Changes {
         }
     }
 
-    /// Shows `path` (a worktree folder) in place of the group's folder, or the folder again
+    /// Shows `path` (a worktree folder) in place of the repository's folder, or the folder again
     /// (`None`). What was known about the previous worktree is dropped: its watch goes too.
-    fn view(&mut self, project: &str, path: Option<String>, world: &mut World) {
-        if world.viewed_worktrees.get(project) == path.as_ref() {
+    fn view(&mut self, of: &str, path: Option<String>, world: &mut World) {
+        if world.viewed_worktrees.get(of) == path.as_ref() {
             return;
         }
         // The review mode follows: it reviews the folder shown.
-        self.reviews.remove(project);
-        self.reviewing.remove(project);
-        if let Some(old) = world.viewed_worktrees.remove(project) {
-            let key = view_key(project, &old);
-            self.sets.remove(&key);
-            self.selected.remove(&key);
-            if self.diff.as_ref().is_some_and(|d| d.key == key) {
-                self.diff = None;
-            }
+        self.reviews.remove(of);
+        self.reviewing.remove(of);
+        if let Some(old) = world.viewed_worktrees.remove(of) {
+            self.drop_set(&view_key(of, &old));
         }
         if let Some(path) = path {
-            world.viewed_worktrees.insert(project.to_string(), path);
+            world.viewed_worktrees.insert(of.to_string(), path);
         }
+    }
+
+    /// Drops the changes of a folder, its selection and its diff.
+    fn drop_set(&mut self, key: &str) {
+        self.sets.remove(key);
+        self.selected.remove(key);
+        self.all_files.remove(key);
+        if self.diff.as_ref().is_some_and(|d| d.key == key) {
+            self.diff = None;
+        }
+    }
+
+    /// Forgets all about a repository (or a group's folder).
+    fn forget(&mut self, key: &str, world: &mut World) {
+        self.view(key, None, world);
+        self.forget_review(key);
+        self.drop_set(key);
+        world.file_activity.remove(key);
+        world.change_counts.remove(key);
+        self.recount(repo::project_of(key), world);
     }
 
     fn select(&mut self, key: &str, target: Target, out: &mut Vec<Event>) {
@@ -446,15 +485,25 @@ impl Changes {
     /// New state of a folder: follow the last touched file (or commit), refresh the displayed diff.
     fn on_changes(&mut self, set: ChangeSet, world: &mut World, out: &mut Vec<Event>) {
         let key = set.key.clone();
-        // The group's activity and Δ badge are those of its own folder, not of a viewed worktree.
-        if project_of(&key) == key {
+        // The group's activity and Δ badge are those of its own folders, not of a viewed worktree.
+        let own = world.repo_owner(&key).is_some();
+        if own {
             if let Some(t) = set.files.iter().map(|f| f.mtime).max() {
                 world.file_activity.insert(key.clone(), t);
             }
             world.change_counts.insert(key.clone(), set.files.len());
         }
+        if repo::path_of(&key).is_none() && set.error.is_none() && world.found_repos.get(&key).map_or(&[][..], Vec::as_slice) != set.repos {
+            world.found_repos.insert(key.clone(), set.repos.clone());
+        }
         let newest = newest(&set);
         self.sets.insert(key.clone(), set);
+        if own {
+            self.recount(repo::project_of(&key), world);
+        }
+        if self.follow {
+            self.choose_newest(repo::project_of(&key), world);
+        }
         let set = &self.sets[&key];
         let current = self.selected.get(&key).cloned();
         let target = match (&current, &newest) {
@@ -494,19 +543,22 @@ impl Changes {
             }
             Event::AgentLost => self.lose_review_requests(),
             Event::ReviewWorktree { project, path } => {
-                if !self.review_unsupported && world.project(project).is_some_and(|p| p.cwd.is_some()) {
-                    self.start_review(project, path, out);
+                let of = self.repo_of_worktree(world, project, path);
+                if !self.review_unsupported && world.repo_owner(&of).is_some_and(|p| p.cwd.is_some()) {
+                    self.start_review(&of, path, out);
+                    self.narrow(&of);
                     out.push(Event::ShowChanges);
                     // The drawer shows the open group.
-                    if world.space.as_ref() != Some(project) {
-                        out.push(Event::EnterSpace(project.clone()));
+                    let group = repo::project_of(&of);
+                    if world.space.as_deref() != Some(group) {
+                        out.push(Event::EnterSpace(group.to_string()));
                     }
                 }
             }
             Event::Agent(ev @ (AgentEvent::Review { .. } | AgentEvent::ReviewFiles { .. } | AgentEvent::ReviewDiff { .. })) => self.on_review_event(ev, out),
             Event::Agent(AgentEvent::Merged { id, key, outcome }) => self.on_merged(*id, key, outcome),
             Event::Agent(AgentEvent::MergeInterrupted { record, previous_alive, applied, base_tip, base_checkout, base_dirty }) => {
-                if world.project(&record.key).is_some() {
+                if world.project(repo::project_of(&record.key)).is_some() {
                     let lines = merge::interrupted_lines(record, *previous_alive, *applied, base_tip.as_deref(), base_checkout.as_deref(), *base_dirty);
                     out.push(Event::Inform { title: t().merge_interrupted_title.into(), body: lines.join("\n") });
                     self.interrupted.insert(record.key.clone(), lines);
@@ -516,7 +568,7 @@ impl Changes {
                 out.push(Event::Inform { title: t().merge_interrupted_title.into(), body: (t().merge_record_corrupt)(path, detail) });
             }
             Event::Agent(AgentEvent::Worktrees(list)) => {
-                if world.project(&list.key).is_some_and(|p| p.cwd.is_some()) {
+                if world.repo_owner(&list.key).is_some_and(|p| p.cwd.is_some()) {
                     self.on_worktrees(list, out);
                 }
             }
@@ -532,18 +584,24 @@ impl Changes {
                 world.diff_side_by_side = *on;
                 world.touch();
             }
+            Event::ShowWork { repo, path } => {
+                let list = self.lists.get(repo);
+                let view = list.and_then(|l| worktrees::view_of(worktrees::worktree_of(path, &l.worktrees)?, l, world.folder_of(repo)));
+                out.push(Event::ViewWorktree(repo.clone(), view));
+            }
             Event::ViewWorktree(id, path) => {
-                if world.project(id).is_some_and(|p| p.cwd.is_some()) {
+                if world.repo_owner(id).is_some_and(|p| p.cwd.is_some()) {
                     self.view(id, path.clone(), world);
+                    self.narrow(id);
                     // Its working changes are asked for, even on the worktree under review.
                     self.reviewing.remove(id);
                     out.push(Event::ShowChanges);
                 }
             }
             Event::Agent(AgentEvent::Changes(set)) => {
-                let key = project_of(&set.key);
-                let viewed = key == set.key || world.viewed_worktrees.get(key).is_some_and(|path| view_key(key, path) == set.key);
-                if viewed && world.project(key).is_some_and(|p| p.cwd.is_some()) {
+                let viewed = || world.viewed_worktrees.iter().any(|(of, path)| view_key(of, path) == set.key);
+                let shown = world.repo_owner(&set.key).is_some() || viewed();
+                if shown && world.project(repo::project_of(&set.key)).is_some_and(|p| p.cwd.is_some()) {
                     self.on_changes(set.clone(), world, out);
                 }
             }
@@ -558,16 +616,17 @@ impl Changes {
                 }
             }
             Event::SetProjectCwd(id, _) | Event::RemoveProject(id) => {
-                self.view(id, None, world);
-                self.forget_review(id);
-                self.sets.remove(id);
-                self.selected.remove(id);
-                self.all_files.remove(id);
-                world.file_activity.remove(id);
-                world.change_counts.remove(id);
-                if self.diff.as_ref().is_some_and(|d| &d.key == id) {
-                    self.diff = None;
+                // Linking the same folder again changes nothing: the agent, still watching it, sends
+                // nothing new.
+                if matches!(ev, Event::SetProjectCwd(_, Some(cwd)) if self.watched.get(id) == Some(cwd)) {
+                    return;
                 }
+                for path in world.found_repos.remove(id).unwrap_or_default() {
+                    self.forget(&repo::key(id, &path), world);
+                }
+                self.forget(id, world);
+                self.chosen.remove(id);
+                self.narrowed.remove(id);
             }
             _ => {}
         }
@@ -575,17 +634,19 @@ impl Changes {
 
     /// The tab's button in the status bar, with the count of uncommitted files.
     pub fn tab_label(&self, world: &World) -> TabLabel {
-        let count = self.panel_key(world).and_then(|key| self.sets.get(&key)).map_or(0, |s| s.files.len());
+        let shown = self.panel_project(world).map(|p| self.listed_repos(world, &p.id)).unwrap_or_default();
+        let count = shown.iter().filter_map(|of| self.sets.get(&shown_key(world, of))).map(|s| s.files.len()).sum();
         TabLabel { tab: Tab::Changes, count, hint: t().changes_button_hint.into() }
     }
 
     /// The drawer's "Changes" tab: the list on the left, the diff on the right.
     pub fn body_ui(&mut self, ui: &mut Ui, world: &World, events: &mut Vec<Event>) {
         let area = ui.max_rect();
-        let Some((project, key)) = self.panel_project(world).cloned().zip(self.panel_key(world)) else {
+        let Some((project, of)) = self.panel_project(world).cloned().zip(self.panel_repo(world)) else {
             Frame::new().inner_margin(Margin::same(DIFF_PAD as i8)).show(ui, |ui| ui.label(RichText::new(t().changes_unlinked).color(theme::TEXT_DIM)));
             return;
         };
+        let mut key = shown_key(world, &of);
         let look = Look::of(world, area.width());
         let split = area.min.x + list_width_beside(look.min_diff(), area.width(), world.changes_list_width);
         let list = Rect::from_min_max(area.min, pos2(split, area.max.y));
@@ -599,29 +660,47 @@ impl Changes {
         let mut left = part(ui, "changes-left", list.shrink2(vec2(LIST_PAD, 0.0)));
         left.spacing_mut().item_spacing.y = 0.0;
         left.add_space(LIST_PAD);
-        self.mode_ui(&mut left, &project.id, events);
-        let reviewing = self.reviewing(&project.id);
+        self.mode_ui(&mut left, &of, events);
+        let several = !world.repos(&project.id).is_empty();
+        if several {
+            self.repo_filter_ui(&mut left, world, &project.id, &of, events);
+        }
+        let reviewing = self.reviewing(&of);
+        let together = several && !reviewing && !self.narrowed.contains(&project.id);
         let mut rows = part(ui, "changes-rows", Rect::from_min_max(pos2(list.min.x + LIST_PAD, left.cursor().min.y), pos2(list.max.x - LIST_PAD, list.max.y)));
         rows.spacing_mut().item_spacing.y = 0.0;
-        ScrollArea::vertical().id_salt(("changes-list", reviewing)).auto_shrink([false, false]).show(&mut rows, |ui| {
+        ScrollArea::vertical().id_salt(("changes-list", reviewing, &of, together)).auto_shrink([false, false]).show(&mut rows, |ui| {
             if reviewing {
                 // Texts and buttons, not only rows.
                 ui.spacing_mut().item_spacing.y = 4.0;
-                self.review_list_ui(ui, world, &project.id, events);
+                self.review_list_ui(ui, world, &of, events);
+            } else if together {
+                self.groups_ui(ui, world, &project.id, events);
             } else {
-                let viewed = world.viewed_worktrees.get(&project.id);
+                let viewed = world.viewed_worktrees.get(&of);
                 // The header names the group's own folder and, once its worktrees are known, its branch.
-                let named = viewed.is_none() && world.git_groups.contains(&project.id);
-                self.list_ui(ui, &key, viewed.or(project.cwd.as_ref()).map_or("", String::as_str), named, events);
+                let named = viewed.is_none() && world.git_groups.contains(&of);
+                self.list_ui(ui, &key, viewed.map(String::as_str).or(world.folder_of(&of)).unwrap_or_default(), named, events);
             }
             ui.add_space(LIST_PAD);
         });
-        let top = diff.min.y + self.merge_news_ui(&mut part(ui, "merge-news", diff), &project.id, reviewing, world, events);
+        if together && let Some(now) = self.panel_repo(world) {
+            // A file of another repository was just picked.
+            key = shown_key(world, &now);
+        }
+        // What is left to say about a merge shows whichever repository it is of.
+        let news = world.repos(&project.id).into_iter().find(|k| self.interrupted.contains_key(k)).unwrap_or(of.clone());
+        let top = diff.min.y + self.merge_news_ui(&mut part(ui, "merge-news", diff), &news, reviewing && news == of, world, events);
         let mut right = part(ui, "changes-right", Rect::from_min_max(pos2(diff.min.x, top), diff.max));
         if reviewing {
-            self.review_diff_ui(&mut right, &project.id, look, events);
+            self.review_diff_ui(&mut right, &of, look, events);
         } else {
-            self.diff_ui(&mut right, &key, look, events);
+            let name = several.then(|| self.repo_label(world, &project.id, &self.panel_repo(world).unwrap_or(of)));
+            let followed = self.follow;
+            self.diff_ui(&mut right, &key, name.as_deref(), look, events);
+            if several && self.follow && !followed {
+                self.choose_newest(&project.id, world);
+            }
         }
         if let Some(width) = split_ui(ui, area, split, look.min_diff()) {
             events.push(Event::SetChangesListWidth(width));
@@ -655,10 +734,11 @@ impl Changes {
         bottom + 1.0 - area.min.y
     }
 
-    /// The diff of the file or commit selected, under its name and the diff's options.
-    fn diff_ui(&mut self, ui: &mut Ui, key: &str, look: Look, events: &mut Vec<Event>) {
+    /// The diff of the file or commit selected, under its name and the diff's options. `repo`: its
+    /// repository's name, where the group has several.
+    fn diff_ui(&mut self, ui: &mut Ui, key: &str, repo: Option<&str>, look: Look, events: &mut Vec<Event>) {
         let set = self.sets.get(key);
-        let head = self.diff.as_ref().filter(|d| d.key == key).map(|d| match &d.target {
+        let mut head = self.diff.as_ref().filter(|d| d.key == key).map(|d| match &d.target {
             Target::File(path) => {
                 let file = set.and_then(|s| s.files.iter().find(|f| &f.path == path));
                 let place = if set.is_some_and(|s| s.git) { t().uncommitted } else { "" };
@@ -667,6 +747,9 @@ impl Changes {
             }
             Target::Commit { sha, .. } => commit_head(sha, set.and_then(|s| s.commits.iter().find(|c| &c.sha == sha)), d.answer.as_ref(), d.path()),
         });
+        if let (Some(head), Some(repo)) = (&mut head, repo) {
+            head.detail = if head.detail.is_empty() { repo.to_string() } else { format!("{repo} · {}", head.detail) };
+        }
         if head_ui(ui, head.as_ref(), look, Some(self.follow), events) {
             self.follow = !self.follow;
             if self.follow
@@ -684,6 +767,11 @@ impl Changes {
         let id = Id::unique(("diff", key, d.target.reply_key(), d.path()));
         answer_ui(ui, d.answer.as_ref(), d.problem.as_ref(), &mut d.page, id, look.view);
     }
+}
+
+/// Watch key of what the tab shows for a repository: the worktree picked for it, or its own folder.
+fn shown_key(world: &World, of: &str) -> String {
+    world.viewed_worktrees.get(of).map_or_else(|| of.to_string(), |path| view_key(of, path))
 }
 
 /// What the agent answered: rows, or why there are none.
@@ -892,6 +980,7 @@ mod tests {
             worktree_location: None,
             task_settings: Default::default(),
             merge_strategy: None,
+            hidden_repos: Vec::new(),
         }
     }
 
@@ -906,7 +995,19 @@ mod tests {
     }
 
     fn set(key: &str, files: Vec<FileChange>) -> ChangeSet {
-        ChangeSet { key: key.into(), root: Some("/r".into()), git: true, branch: Some("main".into()), detached: false, error: None, files, truncated: false, commits: vec![] }
+        ChangeSet {
+            key: key.into(),
+            root: Some("/r".into()),
+            git: true,
+            branch: Some("main".into()),
+            detached: false,
+            error: None,
+            files,
+            truncated: false,
+            commits: vec![],
+            repos: vec![],
+            repos_omitted: 0,
+        }
     }
 
     fn world() -> World {
@@ -935,39 +1036,129 @@ mod tests {
         assert!(head.hint.contains("fix <U+202E>txt") && head.detail.contains("Ann<U+200B>"), "{} {}", head.hint, head.detail);
     }
 
-    #[test]
-    fn reconcile_watches_linked_folders_only_once() {
-        let mut watched = BTreeMap::new();
-        let mut projects = vec![project("a", Some("~/a")), project("b", None)];
-        assert_eq!(reconcile(&mut watched, &projects, &BTreeMap::new()), vec![AgentCmd::Watch { key: "a".into(), path: "~/a".into() }]);
-        assert!(reconcile(&mut watched, &projects, &BTreeMap::new()).is_empty(), "already watched");
-        projects[0].cwd = Some("~/a2".into());
-        projects[1].cwd = Some("~/b".into());
-        let mut cmds = reconcile(&mut watched, &projects, &BTreeMap::new());
-        cmds.sort_by_key(|c| format!("{c:?}"));
-        assert_eq!(cmds, vec![AgentCmd::Watch { key: "a".into(), path: "~/a2".into() }, AgentCmd::Watch { key: "b".into(), path: "~/b".into() }]);
-        projects.remove(0);
-        assert_eq!(reconcile(&mut watched, &projects, &BTreeMap::new()), vec![AgentCmd::Unwatch { key: "a".into() }]);
+    /// What the agent is asked for `w`, with what it watches already.
+    fn sync(watched: &mut BTreeMap<String, String>, w: &World) -> Vec<AgentCmd> {
+        reconcile(watched, wanted(w))
     }
 
     #[test]
-    fn view_keys_name_their_group() {
-        let key = view_key("api", "/home/me/api-taxes");
-        assert_ne!(key, "api");
-        assert_eq!(project_of(&key), "api");
-        assert_eq!(project_of("api"), "api");
+    fn reconcile_watches_linked_folders_only_once() {
+        let mut watched = BTreeMap::new();
+        let mut w = World::default();
+        w.projects = vec![project("a", Some("~/a")), project("b", None)];
+        assert_eq!(sync(&mut watched, &w), vec![AgentCmd::Watch { key: "a".into(), path: "~/a".into() }]);
+        assert!(sync(&mut watched, &w).is_empty(), "already watched");
+        w.projects[0].cwd = Some("~/a2".into());
+        w.projects[1].cwd = Some("~/b".into());
+        let mut cmds = sync(&mut watched, &w);
+        cmds.sort_by_key(|c| format!("{c:?}"));
+        assert_eq!(cmds, vec![AgentCmd::Watch { key: "a".into(), path: "~/a2".into() }, AgentCmd::Watch { key: "b".into(), path: "~/b".into() }]);
+        w.projects.remove(0);
+        assert_eq!(sync(&mut watched, &w), vec![AgentCmd::Unwatch { key: "a".into() }]);
     }
 
     #[test]
     fn reconcile_watches_the_viewed_worktree_too() {
         let mut watched = BTreeMap::new();
-        let projects = vec![project("a", Some("~/a")), project("b", None)];
-        let mut viewed = BTreeMap::from([("a".to_string(), "/w/a-x".to_string()), ("b".to_string(), "/w/b-x".to_string())]);
-        let cmds = reconcile(&mut watched, &projects, &viewed);
+        let mut w = World::default();
+        w.projects = vec![project("a", Some("~/a")), project("b", None)];
+        w.viewed_worktrees = BTreeMap::from([("a".to_string(), "/w/a-x".to_string()), ("b".to_string(), "/w/b-x".to_string())]);
         // A group without a folder watches nothing, not even a worktree.
-        assert_eq!(cmds, vec![AgentCmd::Watch { key: "a".into(), path: "~/a".into() }, AgentCmd::Watch { key: view_key("a", "/w/a-x"), path: "/w/a-x".into() }]);
-        viewed.clear();
-        assert_eq!(reconcile(&mut watched, &projects, &viewed), vec![AgentCmd::Unwatch { key: view_key("a", "/w/a-x") }]);
+        assert_eq!(sync(&mut watched, &w), vec![AgentCmd::Watch { key: "a".into(), path: "~/a".into() }, AgentCmd::Watch { key: view_key("a", "/w/a-x"), path: "/w/a-x".into() }]);
+        w.viewed_worktrees.clear();
+        assert_eq!(sync(&mut watched, &w), vec![AgentCmd::Unwatch { key: view_key("a", "/w/a-x") }]);
+    }
+
+    /// Everything asked of the agent.
+    fn to_agent(out: &[Event]) -> Vec<AgentCmd> {
+        out.iter().filter_map(|e| if let Event::ToAgent(cmd) = e { Some(cmd.clone()) } else { None }).collect()
+    }
+
+    /// The keys of the repositories of `several`.
+    const API: &str = "shop\u{1f}/s/api";
+    const WEB: &str = "shop\u{1f}/s/web";
+
+    /// A group whose folder, outside git, holds `/s/api` and `/s/web`, watched, each with its files.
+    fn several(api: Vec<FileChange>, web: Vec<FileChange>) -> (Changes, World) {
+        let (mut c, mut w) = (Changes::default(), World::default());
+        w.projects.push(project("shop", Some("~/s")));
+        w.space = Some("shop".into());
+        c.poll(&mut w, &mut vec![]);
+        let root = ChangeSet { git: false, branch: None, repos: vec!["/s/api".into(), "/s/web".into()], ..set("shop", vec![]) };
+        c.handle(&Event::Agent(AgentEvent::Changes(root)), &mut w, &mut vec![]);
+        let mut out = vec![];
+        c.poll(&mut w, &mut out);
+        assert_eq!(to_agent(&out), [AgentCmd::Watch { key: API.into(), path: "/s/api".into() }, AgentCmd::Watch { key: WEB.into(), path: "/s/web".into() }]);
+        for (key, files) in [(API, api), (WEB, web)] {
+            c.handle(&Event::Agent(AgentEvent::Changes(set(key, files))), &mut w, &mut vec![]);
+        }
+        c.poll(&mut w, &mut vec![]);
+        (c, w)
+    }
+
+    #[test]
+    fn a_folder_of_repositories_counts_them_together_and_follows_the_last_one_modified() {
+        let (mut c, mut w) = several(vec![file("a.rs", 10, 1), file("b.rs", 5, 1)], vec![file("w.ts", 20, 1)]);
+        assert_eq!((w.change_counts["shop"], w.change_counts[API], w.change_counts[WEB]), (3, 2, 1));
+        assert_eq!(w.file_activity["shop"], 20);
+        assert_eq!(c.tab_label(&w).count, 3);
+        assert_eq!(c.panel_key(&w).as_deref(), Some(WEB), "modified last");
+        let mut out = vec![];
+        c.handle(&Event::Agent(AgentEvent::Changes(set(API, vec![file("a.rs", 30, 2)]))), &mut w, &mut out);
+        assert_eq!(c.panel_key(&w).as_deref(), Some(API));
+        assert_eq!(to_agent(&out), [AgentCmd::Diff { key: API.into(), file: "a.rs".into() }], "asked of that repository");
+        // Not followed: the diff being read stays.
+        c.follow = false;
+        c.handle(&Event::Agent(AgentEvent::Changes(set(WEB, vec![file("w.ts", 40, 1)]))), &mut w, &mut vec![]);
+        assert_eq!(c.panel_key(&w).as_deref(), Some(API));
+        // Files of the folder itself, outside the repositories: a place of their own.
+        assert_eq!(c.repos_of(&w, "shop"), [API, WEB]);
+        let root = ChangeSet { git: false, repos: vec!["/s/api".into(), "/s/web".into()], ..set("shop", vec![file("plan.md", 1, 1)]) };
+        c.handle(&Event::Agent(AgentEvent::Changes(root)), &mut w, &mut vec![]);
+        assert_eq!(c.repos_of(&w, "shop"), [API, WEB, "shop"]);
+        assert_eq!(w.change_counts["shop"], 3);
+    }
+
+    #[test]
+    fn a_repository_that_goes_or_is_hidden_leaves_nothing_behind() {
+        let (mut c, mut w) = several(vec![file("a.rs", 10, 1)], vec![file("w.ts", 20, 1)]);
+        c.handle(&Event::ViewWorktree(WEB.into(), Some("/s/web/.claude/worktrees/x".into())), &mut w, &mut vec![]);
+        c.poll(&mut w, &mut vec![]);
+        assert_eq!(c.panel_key(&w), Some(view_key(WEB, "/s/web/.claude/worktrees/x")));
+        w.projects[0].hidden_repos.push("/s/web".into());
+        let mut out = vec![];
+        c.poll(&mut w, &mut out);
+        let gone: Vec<AgentCmd> = to_agent(&out).into_iter().filter(|c| matches!(c, AgentCmd::Unwatch { .. })).collect();
+        assert_eq!(gone, [AgentCmd::Unwatch { key: WEB.into() }, AgentCmd::Unwatch { key: view_key(WEB, "/s/web/.claude/worktrees/x") }]);
+        assert!(w.viewed_worktrees.is_empty() && c.set(WEB).is_none());
+        assert_eq!((w.change_counts["shop"], w.change_counts.get(WEB)), (1, None));
+        assert_eq!(c.panel_key(&w).as_deref(), Some(API));
+        // A late answer of a hidden one is ignored.
+        c.handle(&Event::Agent(AgentEvent::Changes(set(WEB, vec![file("w.ts", 60, 1)]))), &mut w, &mut vec![]);
+        assert!(c.set(WEB).is_none());
+        // Another folder: nothing of the first one stays.
+        c.handle(&Event::SetProjectCwd("shop".into(), Some("~/other".into())), &mut w, &mut vec![]);
+        assert!(w.found_repos.is_empty() && w.change_counts.is_empty() && c.set(API).is_none());
+    }
+
+    #[test]
+    fn a_review_belongs_to_the_repository_of_its_worktree() {
+        let (mut c, mut w) = several(vec![file("a.rs", 10, 1)], vec![file("w.ts", 20, 1)]);
+        c.handle(&hello(true), &mut w, &mut vec![]);
+        let mut api = worktree_of("a", None);
+        api.path = "/elsewhere/api-tax".into();
+        let list = WorktreeList { key: API.into(), repo: Some("/s/api".into()), default_branch: Some("main".into()), worktrees: vec![api], merged_branches: vec![] };
+        c.handle(&Event::Agent(AgentEvent::Worktrees(list)), &mut w, &mut vec![]);
+        // Named by the group alone (a task): found by the list, wherever its folder is; else by its folder.
+        for (path, key) in [("/elsewhere/api-tax", API), ("/s/web/.claude/worktrees/x", WEB)] {
+            let mut out = vec![];
+            c.handle(&Event::ReviewWorktree { project: "shop".into(), path: path.into() }, &mut w, &mut out);
+            assert!(review_cmds(&out).iter().any(|cmd| matches!(cmd, AgentCmd::Review { key: k, worktree, .. } if k == key && worktree == path)), "{out:?}");
+            assert!(c.reviewing(key));
+            c.poll(&mut w, &mut vec![]);
+            assert_eq!(w.reviewed_worktrees.get(key).map(String::as_str), Some(path));
+            assert_eq!(c.panel_key(&w).as_deref(), Some(key));
+        }
     }
 
     #[test]

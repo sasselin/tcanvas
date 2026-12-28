@@ -111,6 +111,17 @@ Cargo workspace (`Cargo.toml`, edition 2024, resolver 3):
   `rows.rs` (those lines on screen), `list.rs` (files and commits); command
   templates and quick messages in `projects`.
   A slice owns its state, UI, logic and its unit tests.
+- **A project may hold several repositories** (`shell/repo.rs`): when its folder is outside git, the
+  agent lists the repositories right inside it (`ChangeSet::repos`, `changes::repos_in`; at most 20),
+  kept in `World::found_repos`; `World::repos` leaves out those hidden (`Project::hidden_repos`). Each is
+  watched under its own `RepoKey` (`repo::key(project, path)`; a project with one repository is its own
+  key), which is what the agent's commands and events carry, and what `changes`, its reviews and merges,
+  and `worktrees` key their state by. Resolve a key with `repo_owner` (its project, while it is shown),
+  `folder_of`, `repo_name`; give a slice that wants a project `repo::project_of(key)`. Never use a project's id for a git
+  action of one of its repositories. `repo_work` tells who works in each (`World::repo_work`) from the
+  activity events, in a line between the tiles and the drawer that is always there in these projects:
+  coming and going, it would resize the terminals. `activity` stays the only slice that asks for the
+  activity: also while such a project is open (`Activity::poll`).
 - `usage` prices what the agent reports (`settings::prices`, the table of Settings > Costs) into
   `World::card_usage` (read by `terminal_card`: the title bar's chip) and `World::project_usage`
   (drawn by `usage` in the header). Costs are an API-equivalent estimate, never called a bill.
@@ -146,6 +157,8 @@ Cargo workspace (`Cargo.toml`, edition 2024, resolver 3):
   - `World`: `card_usage` and `project_usage` (by usage, read by terminal_card and the header).
   - `ToggleActivity` (rail, Ctrl+Shift+A, the view's header -> activity, the only slice that sets
     `World::activity_open`); going to a terminal, a project or a panel of the tiles closes the view.
+  - `NewCardIn` (header menus -> terminal_card: a terminal by hand in one repository), `ShowRepo`
+    (project menu -> projects: hides or shows one), `ShowWork` (repo_work -> changes, then `ViewWorktree`).
   - `GoToCard` (queue, jump, rail, notifications, tasks, worktrees, a new terminal: opens its project,
     shows its tab, gives it the keyboard), `ShowCard` (the same without the keyboard: a reply, a
     filter).
@@ -373,7 +386,7 @@ pull request with what was done about each (fixed, or why not).
   only while open, visible, focused, "Animate the activity view" is on and something travels (a spark,
   a layout settling); about 30 frames a second while glows only breathe (an agent at work or waiting)
   or fade; otherwise one frame a second (`repaint_delay`). It asks the agent for the activity
-  (`WatchActivity { on: true }`) only while open, again when the agent says hello, and `on: false` when
+  (`WatchActivity { on: true }`) only while open (or for `repo_work`, see "several repositories"), again when the agent says hello, and `on: false` when
   it closes. Each event is old or live by its own time, whatever message it comes in: one stamped
   before the last ask (`watched_ms`, minus `LIVE_SLACK_MS`) only builds the graph at its own time
   (negative before the view's clock started: never "now"), one after moves. A card told an agent by

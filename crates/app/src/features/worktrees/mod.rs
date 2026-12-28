@@ -28,8 +28,9 @@ use trust::Trust;
 
 use crate::shell::event::{Event, TaskWorktreeSpec};
 use crate::shell::i18n::t;
+use crate::shell::repo::{self, RepoKey};
 use crate::shell::theme;
-use crate::shell::world::{CardWorktree, ProjectId, World};
+use crate::shell::world::{CardWorktree, World};
 
 const DIRTY: Color32 = theme::WARNING;
 const MERGED: Color32 = theme::RUNNING;
@@ -113,9 +114,9 @@ pub struct Interrupted {
 
 #[derive(Default)]
 pub struct Worktrees {
-    /// Latest list of each group's repository (key: project id), with the group folder it was
-    /// received for.
-    lists: BTreeMap<ProjectId, (String, WorktreeList)>,
+    /// Latest list of each repository, by key (`shell::repo`: a group's id for most), with the folder
+    /// it was received for.
+    lists: BTreeMap<RepoKey, (String, WorktreeList)>,
     cleanup: Option<CleanupWindow>,
     create: Option<CreateDialog>,
     /// Creations sent and not answered for good: their card opens whenever they go through,
@@ -184,7 +185,7 @@ impl Worktrees {
 
     /// Opens the new-worktree dialog of a group whose folder is in a git repository.
     pub fn open_create(&mut self, world: &World, project: &str) {
-        let Some(p) = world.project(project).filter(|_| self.lists.contains_key(project)) else { return };
+        let Some(p) = world.repo_owner(project).filter(|_| self.lists.contains_key(project)) else { return };
         if self.create.as_ref().is_none_or(|c| c.project != project) {
             self.create = Some(CreateDialog::new(project.to_string(), p.worktree_location.clone()));
         }
@@ -236,13 +237,20 @@ impl Worktrees {
     }
 
     /// Every frame: which worktree each card's folder is in, across every known repository.
-    pub fn poll(&self, world: &mut World) {
+    pub fn poll(&mut self, world: &mut World) {
+        // A repository that went, or was hidden.
+        self.lists.retain(|key, _| world.repo_owner(key).is_some());
         let all: Vec<&Worktree> = self.lists.values().flat_map(|(_, l)| &l.worktrees).collect();
         let found: BTreeMap<_, _> = world.cards.iter().filter_map(|c| Some((c.id.clone(), card_worktree(worktree_of(c.current_cwd()?, all.iter().copied())?)))).collect();
         if found != world.card_worktrees {
             world.card_worktrees = found;
         }
-        let git: BTreeSet<ProjectId> = self.lists.keys().cloned().collect();
+        let trees = |list: &WorktreeList| list.worktrees.iter().filter(|w| !w.main && !w.bare).map(|w| w.path.clone()).collect();
+        let linked: BTreeMap<RepoKey, Vec<String>> = self.lists.iter().filter(|(key, _)| repo::path_of(key).is_some()).map(|(key, (_, l))| (key.clone(), trees(l))).collect();
+        if linked != world.repo_worktrees {
+            world.repo_worktrees = linked;
+        }
+        let git: BTreeSet<RepoKey> = self.lists.keys().cloned().collect();
         if git != world.git_groups {
             world.git_groups = git;
         }
@@ -356,7 +364,8 @@ impl Worktrees {
                     out.push(Event::ViewWorktree(list.key.clone(), None));
                 }
                 // Outside git (empty list) or for a group that no longer watches: forget it.
-                match world.project(&list.key).and_then(|p| p.cwd.clone()) {
+                let folder = world.repo_owner(&list.key).and_then(|_| world.folder_of(&list.key)).map(String::from);
+                match folder {
                     Some(folder) if !list.worktrees.is_empty() => {
                         self.lists.insert(list.key.clone(), (folder, list.clone()));
                     }
@@ -373,7 +382,7 @@ impl Worktrees {
                 }
             }
             Event::RemoveProject(id) => {
-                self.lists.remove(id);
+                self.lists.retain(|key, _| repo::project_of(key) != id);
             }
             _ => {}
         }
@@ -397,8 +406,8 @@ impl Worktrees {
                 Some(sent) => (sent.setup.clone(), sent.task.as_ref().map(|t| t.card.command.clone()).or(sent.command.clone())),
                 None => (None, None),
             };
-            if let Some(sent) = held.filter(|s| s.task.is_none() && world.project(&s.project).is_some()) {
-                out.push(Event::NewCard { project: Some(sent.project.clone()), command: None, setup: None, cwd: Some(path.clone()) });
+            if let Some(sent) = held.filter(|s| s.task.is_none() && world.project(repo::project_of(&s.project)).is_some()) {
+                out.push(Event::NewCard { project: Some(repo::project_of(&sent.project).to_string()), command: None, setup: None, cwd: Some(path.clone()) });
             }
             self.report = Some((path.clone(), None));
             self.interrupted = Some(Interrupted { path, setup, command });
@@ -535,6 +544,7 @@ mod tests {
             worktree_location: None,
             task_settings: Default::default(),
             merge_strategy: None,
+            hidden_repos: Vec::new(),
         });
         let mut ids = vec![];
         for cwd in cwds {
@@ -622,16 +632,14 @@ mod tests {
     }
 
     #[test]
-    fn the_branch_button_is_for_the_open_group_in_git() {
+    fn only_a_group_in_git_has_a_list() {
         let (mut w, _) = world_with_cards(&[]);
         let mut s = Worktrees::default();
         s.handle(&Event::Agent(AgentEvent::Worktrees(list("p", shop()))), &mut w, &mut vec![]);
-        assert!(s.open_list(&w).is_none(), "no open group");
-        w.space = Some("p".into());
-        assert_eq!(s.open_list(&w).map(|l| l.worktrees.len()), Some(3));
+        assert_eq!(s.list("p").map(|l| l.worktrees.len()), Some(3));
         // Only the main checkout: the way to a new worktree, and to what is left to clean up.
         s.handle(&Event::Agent(AgentEvent::Worktrees(list("p", vec![wt("/home/me/shop", true, Some("main"))]))), &mut w, &mut vec![]);
-        assert_eq!(s.open_list(&w).map(|l| l.worktrees.len()), Some(1));
+        assert_eq!(s.list("p").map(|l| l.worktrees.len()), Some(1));
         // Outside git: the list is dropped.
         s.handle(&Event::Agent(AgentEvent::Worktrees(WorktreeList { key: "p".into(), repo: None, default_branch: None, worktrees: vec![], merged_branches: vec![] })), &mut w, &mut vec![]);
         assert!(s.list("p").is_none());

@@ -3,6 +3,7 @@
 use protocol::{AgentCmd, AgentEvent, LocalBranch, MergeStrategy, Problem, TaskStatus, TermStatus, WorktreeBranch};
 
 use super::world::{CardId, CommandTemplate, ProjectId, QuickMessage, TaskSettings};
+use crate::shell::repo::RepoKey;
 
 /// The task a card is started for, as its staged file hands it to the command: never spliced
 /// into a command line, only written to private files the shell reads into variables.
@@ -182,6 +183,18 @@ pub enum Event {
         setup: Option<String>,
         cwd: Option<String>,
     },
+    /// A new terminal made by hand in one repository of a project that has several (its key), running
+    /// `command` if there is one: placed, and given the keyboard, as `NewCard` without a folder.
+    NewCardIn {
+        repo: RepoKey,
+        command: Option<String>,
+    },
+    /// Shows and follows a repository of the project's folder (its path), or no longer does (saved).
+    ShowRepo {
+        project: ProjectId,
+        path: String,
+        shown: bool,
+    },
     /// A card started for a task, in a folder that exists (a worktree reused, a folder outside
     /// git), or once its worktree was created.
     NewTaskCard(Box<TaskCard>),
@@ -215,9 +228,9 @@ pub enum Event {
     SetProjectMergeStrategy(ProjectId, MergeStrategy),
     /// Opens the group's cleanup window on one of its repository's worktrees, with its removal's
     /// confirmation (and its branch's, with `delete_branch`) when the cleanup's own rule allows it;
-    /// otherwise the window says why it is kept (`worktrees` slice).
+    /// otherwise the window says why it is kept (`worktrees` slice). `project`: the repository's key.
     RemoveWorktree {
-        project: ProjectId,
+        project: RepoKey,
         path: String,
         delete_branch: bool,
     },
@@ -229,8 +242,8 @@ pub enum Event {
         status: TaskStatus,
         from: TaskStatus,
     },
-    /// Opens the new-worktree dialog of a group.
-    NewWorktree(ProjectId),
+    /// Opens the new-worktree dialog of a group, or of one of its repositories.
+    NewWorktree(RepoKey),
     /// A toast about no terminal (texts already translated).
     Inform {
         title: String,
@@ -348,8 +361,14 @@ pub enum Event {
     /// Opens the drawer on its "Changes" tab, whatever it shows.
     ShowChanges,
     /// The "Changes" tab shows this worktree folder of the group's repository instead of the
-    /// group's folder (`None`: the group's folder again).
-    ViewWorktree(ProjectId, Option<String>),
+    /// group's folder (`None`: the group's folder again), or instead of the repository named by its key.
+    ViewWorktree(RepoKey, Option<String>),
+    /// The "Changes" tab shows where an agent works: the worktree of the repository `repo` that holds
+    /// `path` (`changes` slice, then `ViewWorktree`).
+    ShowWork {
+        repo: RepoKey,
+        path: String,
+    },
     /// Opens the group's space and the drawer's "Tasks" tab, on this task (its id).
     ShowTask {
         project: ProjectId,
@@ -357,9 +376,9 @@ pub enum Event {
     },
     /// Opens the "Changes" tab of a group in review mode on one of its repository's worktrees
     /// (`path`: its folder, which may differ from the group's), against the default branch
-    /// (`changes` slice).
+    /// (`changes` slice). `project`: the group, or one of its repositories.
     ReviewWorktree {
-        project: ProjectId,
+        project: RepoKey,
         path: String,
     },
     /// Command to forward to the agent.

@@ -14,6 +14,7 @@ use crate::shell::event::Event;
 use crate::shell::fonts;
 use crate::shell::i18n::t;
 use crate::shell::icons::Icon;
+use crate::shell::repo::RepoKey;
 use crate::shell::theme;
 use crate::shell::widgets::{self, CONTROL_H, ICON, MENU_ICON, MENU_PAD};
 use crate::shell::world::{Project, World};
@@ -48,6 +49,9 @@ const BRANCH_MIN: f32 = 96.0;
 /// Between an icon and a text of the new terminal button, and the width of its arrow.
 const PLUS_GAP: f32 = 7.0;
 const ARROW_W: f32 = 28.0;
+/// "One Claude per repository": what it runs, and up to how many repositories it is offered.
+const AGENT_COMMAND: &str = "claude";
+const MAX_AGENTS: usize = 4;
 /// Width of the menus.
 const TERMINAL_MENU_W: f32 = 250.0;
 
@@ -69,6 +73,32 @@ pub struct Wanted {
     pub full_screen: Option<FullScreenWanted>,
     /// The project's tokens and cost, then its cost alone (`features::usage`; `None`: nothing known).
     pub usage: Option<[f32; 2]>,
+    /// The buttons of its repositories, when it has several (`branch` is then `None`).
+    pub repos: Option<ReposWanted>,
+}
+
+/// The buttons of a project's repositories (`features::worktrees::menu`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ReposWanted {
+    /// Each one's width: whole, then without its branch.
+    pub buttons: Vec<[f32; 2]>,
+    /// The "+N" button of those left out.
+    pub more: f32,
+}
+
+/// The buttons shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReposFit {
+    /// How many repositories have their button; "+N" says the others.
+    pub shown: usize,
+    pub branches: bool,
+}
+
+impl ReposWanted {
+    fn width(&self, f: ReposFit) -> f32 {
+        let more = if f.shown < self.buttons.len() { self.more + GAP } else { 0.0 };
+        self.buttons.iter().take(f.shown).map(|b| b[usize::from(!f.branches)] + GAP).sum::<f32>() + more
+    }
 }
 
 /// The full screen part: "Full screen: name", then the "Back to layout" button and its shortcut.
@@ -115,6 +145,7 @@ pub struct Fit {
     pub full_screen: Option<FullScreenFit>,
     /// The project's usage: with its tokens (`true`), its cost alone, or gone (`None`).
     pub usage: Option<bool>,
+    pub repos: Option<ReposFit>,
 }
 
 /// Shares `room` between the parts. In order, until it all fits: the project's usage keeps only its
@@ -125,7 +156,8 @@ pub struct Fit {
 /// letters; the Layout button goes. While a terminal is full screen, its part gives way too: the shortcut of "Back to layout"
 /// goes first; the label is elided once the folder kept only its icon, and goes once the name
 /// shrank; the button always stays. `split(room)`: how many linked projects show as chips in that
-/// room; `links(n)`: the width they take then.
+/// room; `links(n)`: the width they take then. The buttons of several repositories lose their branches
+/// where the one branch would shrink, then go to their "+N" one by one after "Terminal" lost its word.
 pub fn fit(room: f32, w: &Wanted, split: impl Fn(f32) -> usize, links: impl Fn(usize) -> f32) -> Fit {
     let chips = split(f32::INFINITY);
     let full_screen = w.full_screen.map(|fs| FullScreenFit { label: Some(fs.label), hint: true });
@@ -141,6 +173,7 @@ pub fn fit(room: f32, w: &Wanted, split: impl Fn(f32) -> usize, links: impl Fn(u
         layout: true,
         full_screen,
         usage: w.usage.map(|_| true),
+        repos: w.repos.as_ref().map(|r| ReposFit { shown: r.buttons.len(), branches: true }),
     };
     let over = |f: &Fit| {
         let branch = w.branch.map_or(0.0, |b| f.branch + if f.others { b[1] } else { 0.0 } + b[2] + GAP);
@@ -152,6 +185,7 @@ pub fn fit(room: f32, w: &Wanted, split: impl Fn(f32) -> usize, links: impl Fn(u
             + MORE_W
             + GAP
             + branch
+            + w.repos.as_ref().zip(f.repos).map_or(0.0, |(w, f)| w.width(f))
             + folder
             + usage
             + links(f.chips)
@@ -184,11 +218,19 @@ pub fn fit(room: f32, w: &Wanted, split: impl Fn(f32) -> usize, links: impl Fn(u
         f.full_screen = Some(FullScreenFit { label: Some(label), ..fs });
     }
     f.branch = give(f.branch, over(&f), BRANCH_MIN);
+    if let Some(r) = f.repos {
+        f.repos = Some(ReposFit { branches: over(&f) <= 0.0, ..r });
+    }
     f.layout_text = over(&f) <= 0.0;
     if over(&f) > 0.0 {
         f.chips = split(links(f.chips) - over(&f));
     }
     f.terminal_text = over(&f) <= 0.0;
+    while over(&f) > 0.0
+        && let Some(r) = f.repos.filter(|r| r.shown > 0)
+    {
+        f.repos = Some(ReposFit { shown: r.shown - 1, ..r });
+    }
     f.others &= over(&f) <= 0.0;
     f.name = give(f.name, over(&f), NAME_KEPT.max(min_name));
     if over(&f) > 0.0
@@ -285,6 +327,7 @@ impl Projects {
             layout: crate::features::tiles::menu::widths(ui),
             full_screen: None,
             usage: None,
+            repos: None,
         }
     }
 
@@ -413,9 +456,37 @@ impl Projects {
         rect
     }
 
+    /// Where to open a terminal in a project with several repositories: its whole folder (what the
+    /// button does), one of them, or a coding agent in each.
+    fn repos_menu(&mut self, ui: &mut Ui, world: &World, p: &Project, repos: &[RepoKey], events: &mut Vec<Event>) {
+        widgets::menu_title(ui, t().new_terminal_in, 7.0, 3.0);
+        if widgets::menu_row(ui, Some(Icon::Folder), t().whole_folder).on_hover_text(t().whole_folder_hint).clicked() {
+            events.push(Event::NewCard { project: Some(p.id.clone()), command: None, setup: None, cwd: None });
+            ui.close();
+        }
+        egui::ScrollArea::vertical().id_salt("terminal-repos").max_height(6.0 * CONTROL_H).show(ui, |ui| {
+            for repo in repos {
+                let row = ui.push_id(repo, |ui| widgets::menu_row(ui, Some(Icon::Branch), &menu_name(&world.repo_name(repo)))).inner;
+                if row.on_hover_text(world.folder_of(repo).unwrap_or_default()).clicked() {
+                    events.push(Event::NewCardIn { repo: repo.clone(), command: None });
+                    ui.close();
+                }
+            }
+        });
+        if (2..=MAX_AGENTS).contains(&repos.len()) && widgets::menu_row(ui, Some(Icon::Layout), t().agent_per_repo).on_hover_text(t().agent_per_repo_hint).clicked() {
+            events.extend(repos.iter().map(|repo| Event::NewCardIn { repo: repo.clone(), command: Some(AGENT_COMMAND.into()) }));
+            ui.close();
+        }
+    }
+
     /// The other ways to open a terminal: in a new worktree when the group's folder is in a git
     /// repository, or running one of the group's command templates; then their editor.
     fn terminal_menu(&mut self, ui: &mut Ui, world: &World, p: &Project, events: &mut Vec<Event>) {
+        let repos = world.repos(&p.id);
+        if !repos.is_empty() {
+            self.repos_menu(ui, world, p, &repos, events);
+            widgets::menu_rule(ui);
+        }
         // A plain terminal placed as said, this time only.
         widgets::menu_title(ui, t().new_terminal_once, 7.0, 3.0);
         let spots = [
@@ -474,7 +545,7 @@ mod tests {
     use super::*;
 
     fn wanted() -> Wanted {
-        Wanted { name: 300.0, typing: false, branch: Some([240.0, 90.0, 62.0]), folder: 250.0, terminal: 56.0, layout: [92.0, 38.0], full_screen: None, usage: None }
+        Wanted { name: 300.0, typing: false, branch: Some([240.0, 90.0, 62.0]), folder: 250.0, terminal: 56.0, layout: [92.0, 38.0], full_screen: None, usage: None, repos: None }
     }
 
     const LINKS: [f32; 3] = [66.0, 180.0, 320.0];
@@ -496,6 +567,7 @@ mod tests {
             + MORE_W
             + GAP
             + branch
+            + w.repos.as_ref().zip(f.repos).map_or(0.0, |(w, f)| w.width(f))
             + f.folder.map_or(0.0, |t| folder_width(t) + GAP)
             + w.usage.zip(f.usage).map_or(0.0, |(u, full)| (if full { u[0] } else { u[1] }) + GAP)
             + links(f.chips)
@@ -511,7 +583,20 @@ mod tests {
         let full = fit(5000.0, &w, split, links);
         assert_eq!(
             full,
-            Fit { name: 300.0, alone: false, branch: 240.0, others: true, folder: Some(250.0), chips: 2, terminal_text: true, layout_text: true, layout: true, full_screen: None, usage: None }
+            Fit {
+                name: 300.0,
+                alone: false,
+                branch: 240.0,
+                others: true,
+                folder: Some(250.0),
+                chips: 2,
+                terminal_text: true,
+                layout_text: true,
+                layout: true,
+                full_screen: None,
+                usage: None,
+                repos: None
+            }
         );
         let mut last = full.clone();
         let mut gone: Vec<&str> = Vec::new();
@@ -536,6 +621,25 @@ mod tests {
         }
         assert_eq!(gone, ["folder", "branch", "layout", "links", "terminal", "others", "name", "layout button"]);
         assert!(last.name >= NAME_MIN && last.chips == 0, "{last:?}");
+    }
+
+    #[test]
+    fn the_repositories_lose_their_branches_then_go_to_their_menu() {
+        let repos = ReposWanted { buttons: vec![[220.0, 130.0]; 3], more: 90.0 };
+        let w = Wanted { branch: None, repos: Some(repos), ..wanted() };
+        let mut last = fit(5000.0, &w, split, links).repos.unwrap();
+        assert_eq!(last, ReposFit { shown: 3, branches: true });
+        let mut seen = vec![last];
+        // The narrowest window leaves the header 560 points or so.
+        for room in (400..5000).rev() {
+            let f = fit(room as f32, &w, split, links);
+            assert!(used(&w, &f) <= room as f32 + 0.01, "{room}: {f:?}");
+            if f.repos.unwrap() != last {
+                last = f.repos.unwrap();
+                seen.push(last);
+            }
+        }
+        assert_eq!(seen.iter().map(|r| (r.shown, r.branches)).collect::<Vec<_>>(), [(3, true), (3, false), (2, false), (1, false), (0, false)]);
     }
 
     #[test]

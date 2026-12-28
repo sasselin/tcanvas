@@ -23,6 +23,7 @@ use crate::shell::event::Event;
 use crate::shell::fonts;
 use crate::shell::i18n::t;
 use crate::shell::icons::{self, Icon};
+use crate::shell::repo;
 use crate::shell::theme;
 use crate::shell::widgets;
 use crate::shell::world::{ProjectId, World, unix_now};
@@ -348,7 +349,7 @@ impl Changes {
 
     /// Changes of the folder the tab shows for the group: its own, or the worktree picked.
     fn shown_set(&self, project: &str) -> Option<&ChangeSet> {
-        let key = self.last_panel.as_deref().filter(|k| super::project_of(k) == project).unwrap_or(project);
+        let key = self.last_panel.as_ref().filter(|(of, _)| of == project).map_or(project, |(_, key)| key);
         self.sets.get(key)
     }
 
@@ -666,7 +667,7 @@ impl Changes {
 
     /// The task linked to the review's worktree (or branch), as the group's list shows it now.
     fn merge_task(&self, world: &World, project: &str, r: &Review) -> Option<merge::LinkedTask> {
-        let tasks = &world.task_lists.get(project)?.tasks;
+        let tasks = &world.task_lists.get(repo::project_of(project))?.tasks;
         let branch = r.summary.as_ref().and_then(|s| s.branch.as_deref());
         merge::linked_task(tasks, r.summary.as_ref().map_or(r.worktree.as_str(), |s| s.worktree.as_str()), branch)
     }
@@ -676,7 +677,7 @@ impl Changes {
     fn ask_merge(&mut self, world: &World, project: &str) {
         let Some(r) = self.reviews.get(project) else { return };
         let (Some(summary), Some(list)) = (r.summary.as_ref(), self.lists.get(project)) else { return };
-        let strategy = world.project(project).and_then(|p| p.merge_strategy);
+        let strategy = world.project(repo::project_of(project)).and_then(|p| p.merge_strategy);
         let task = self.merge_task(world, project, r);
         if let Some(draft) = merge::draft(summary, list, strategy, task)
             && let Some(r) = self.reviews.get_mut(project)
@@ -992,7 +993,19 @@ mod tests {
     }
 
     fn set(root: &str, branch: Option<&str>) -> ChangeSet {
-        ChangeSet { key: "p".into(), root: Some(root.into()), git: true, branch: branch.map(String::from), detached: branch.is_none(), error: None, files: vec![], truncated: false, commits: vec![] }
+        ChangeSet {
+            key: "p".into(),
+            root: Some(root.into()),
+            git: true,
+            branch: branch.map(String::from),
+            detached: branch.is_none(),
+            error: None,
+            files: vec![],
+            truncated: false,
+            commits: vec![],
+            repos: vec![],
+            repos_omitted: 0,
+        }
     }
 
     #[test]

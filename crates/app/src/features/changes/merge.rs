@@ -21,6 +21,7 @@ use crate::shell::event::Event;
 use crate::shell::fonts;
 use crate::shell::i18n::t;
 use crate::shell::icons::Icon;
+use crate::shell::repo;
 use crate::shell::world::{ProjectId, World};
 use crate::shell::{theme, widgets};
 
@@ -449,13 +450,13 @@ fn follow_ups(ui: &mut Ui, d: &Draft, outcome: &MergeOutcome, project: &str, lis
             match task {
                 Some(task) if task.status == TaskStatus::Done => line(ui, &(t().merge_task_is_done)(&task.reference), Tone::Done),
                 Some(task) if !task.status.finished() && ui.button((t().merge_task_done)(&task.reference)).on_hover_text(&task.title).clicked() => {
-                    acts.push(Act::Event(Box::new(Event::SetTaskStatus { project: project.to_string(), task: task.id.clone(), status: TaskStatus::Done, from: task.status })));
+                    acts.push(Act::Event(Box::new(Event::SetTaskStatus { project: repo::project_of(project).to_string(), task: task.id.clone(), status: TaskStatus::Done, from: task.status })));
                 }
                 _ => {}
             }
         }
         MergeOutcome::Conflicted { .. } if ui.button(t().merge_open_card).clicked() => {
-            acts.push(Act::Event(Box::new(Event::NewCard { project: Some(project.to_string()), command: None, setup: None, cwd: Some(worktree.clone()) })));
+            acts.push(Act::Event(Box::new(Event::NewCard { project: Some(repo::project_of(project).to_string()), command: None, setup: None, cwd: Some(worktree.clone()) })));
         }
         _ => {}
     }
@@ -522,8 +523,8 @@ pub fn draft(summary: &ReviewSummary, list: &WorktreeList, strategy: Option<Merg
 
 /// The group's id with the strategy to remember, when it changed.
 pub fn remember(project: &ProjectId, world: &World, strategy: MergeStrategy) -> Option<Event> {
-    let p = world.project(project)?;
-    (p.merge_strategy != Some(strategy)).then(|| Event::SetProjectMergeStrategy(project.clone(), strategy))
+    let p = world.project(repo::project_of(project))?;
+    (p.merge_strategy != Some(strategy)).then(|| Event::SetProjectMergeStrategy(p.id.clone(), strategy))
 }
 
 #[cfg(test)]
@@ -668,6 +669,7 @@ mod tests {
             worktree_location: None,
             task_settings: Default::default(),
             merge_strategy: Some(MergeStrategy::Squash),
+            hidden_repos: vec![],
         });
         assert!(remember(&"p".to_string(), &world, MergeStrategy::Squash).is_none());
         assert!(matches!(remember(&"p".to_string(), &world, MergeStrategy::Merge), Some(Event::SetProjectMergeStrategy(p, MergeStrategy::Merge)) if p == "p"));

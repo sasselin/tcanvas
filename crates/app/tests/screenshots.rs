@@ -381,6 +381,7 @@ fn add_project(h: &mut Harness<'_, App>, name: &str, color: [u8; 3]) -> String {
         worktree_location: None,
         task_settings: Default::default(),
         merge_strategy: None,
+        hidden_repos: Vec::new(),
     });
     id
 }
@@ -526,6 +527,8 @@ fn api_changes() -> ChangeSet {
         ],
         truncated: false,
         commits: vec![commit("3f9c2a1", "auth: hash with argon2", 3_600), commit("8b17d0e", "db: index sessions by user", 7_200), commit("51aa9c4", "routes: health check", 86_400)],
+        repos: vec![],
+        repos_omitted: 0,
     }
 }
 
@@ -587,6 +590,7 @@ fn demo_projects(h: &mut Harness<'_, App>, api_terminals: bool) {
         worktree_location: None,
         task_settings: Default::default(),
         merge_strategy: None,
+        hidden_repos: Vec::new(),
     });
     h.state_mut().dispatch(vec![Event::AddWire(api.clone(), web), Event::AddWire(api, infra), Event::Agent(AgentEvent::Changes(api_changes()))]);
     // What the Claude Code sessions used: their model, tokens and estimated cost.
@@ -797,6 +801,100 @@ fn changes() {
     assert!(h.query_by_label("File of the commit src/sessions/store.rs").is_some() && h.query_by_label("New file.").is_some());
     h.event(egui::Event::PointerGone);
     save(&mut h, "commit");
+}
+
+/// A project whose folder holds two repositories: one Claude Code on the whole folder, its subagents at
+/// work in both, and the changes of both.
+#[test]
+#[ignore = "renders README screenshots; run ./scripts/screenshots.sh"]
+fn repositories() {
+    use protocol::{ActivityEvent, ActivityKind, ActivityTarget, SessionActivity};
+    const ROOT: &str = "/home/me/code/shop";
+    let mut h = harness("repositories");
+    let shop = add_project(&mut h, "shop", PROJECT_COLORS[0]);
+    add_project(&mut h, "blog", PROJECT_COLORS[2]);
+    let output = [user("let a client be archived, in the API and in the web app"), String::new(), say("I'll split the work: one agent on the API, another on the web app."), String::new()]
+        .into_iter()
+        .chain(tool("Agent", "Route to archive a client", "Running in the background"))
+        .chain(tool("Agent", "Archive button on the client page", "Running in the background"))
+        .collect();
+    add_card(
+        &mut h,
+        "claude",
+        Term { name: "claude", project: Some(&shop), at: pos2(0.0, 0.0), size: vec2(900.0, 500.0), command: Some("claude"), status: TermStatus::Running, output: Output::Text(tui(output)) },
+    );
+    let session = {
+        let app = h.state_mut();
+        app.world.space = Some(shop.clone());
+        let mut info = app.world.card("claude").unwrap().info.clone().unwrap();
+        (info.background, info.cwd) = (true, Some(ROOT.into()));
+        let session = info.session.clone();
+        app.dispatch(vec![Event::Agent(AgentEvent::Session(info))]);
+        session
+    };
+    let (api, web) = (format!("{ROOT}/shop-api"), format!("{ROOT}/shop-web"));
+    let folder = ChangeSet { key: shop.clone(), root: Some(ROOT.into()), git: false, branch: None, files: vec![], commits: vec![], repos: vec![api.clone(), web.clone()], ..api_changes() };
+    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Changes(folder))]);
+    steps(&mut h, 3);
+    let key = |path: &str| tcanvas::shell::repo::key(&shop, path);
+    let file = |path: &str, kind: ChangeKind, added, removed, age| FileChange { path: path.into(), kind, added: Some(added), removed: Some(removed), mtime: unix_now() - age, binary: false };
+    let set = |path: &str, branch: &str, files| ChangeSet { key: key(path), root: Some(path.into()), branch: Some(branch.into()), files, ..api_changes() };
+    let list = |path: &str, branch: &str| {
+        let mut list = WorktreeList { key: key(path), repo: Some(path.into()), ..api_worktrees() };
+        list.worktrees.truncate(1);
+        (list.worktrees[0].path, list.worktrees[0].branch) = (path.into(), Some(branch.into()));
+        Event::Agent(AgentEvent::Worktrees(list))
+    };
+    let api_files = vec![
+        file("src/routes/clients.rs", ChangeKind::Modified, 6, 1, 12),
+        file("migrations/0042_clients_archived.sql", ChangeKind::Untracked, 2, 0, 90),
+        file("openapi.json", ChangeKind::Modified, 1, 0, 120),
+    ];
+    let web_files = vec![file("src/lib/api/clients.ts", ChangeKind::Modified, 6, 1, 20), file("src/routes/clients/[id]/+page.svelte", ChangeKind::Modified, 5, 0, 60)];
+    let event = |kind, subagent: Option<&str>| ActivityEvent {
+        at_ms: unix_now() * 1000,
+        kind,
+        agent_session: None,
+        subagent: subagent.map(String::from),
+        subagent_type: None,
+        cwd: Some(ROOT.into()),
+        tool: None,
+        tool_use_id: None,
+        target: None,
+        failed: None,
+        delegated_to: None,
+    };
+    let call = |subagent: Option<&str>, tool: &str, target, to: Option<&str>| ActivityEvent {
+        tool: Some(tool.into()),
+        target: Some(target),
+        delegated_to: to.map(String::from),
+        ..event(ActivityKind::Tool, subagent)
+    };
+    let text = |text: &str| ActivityTarget::Text { text: text.into() };
+    let events = vec![
+        event(ActivityKind::Prompt, None),
+        event(ActivityKind::SubagentStart, Some("a")),
+        call(None, "Agent", text("Route to archive a client"), Some("a")),
+        event(ActivityKind::SubagentStart, Some("b")),
+        call(None, "Agent", text("Archive button on the client page"), Some("b")),
+        call(Some("a"), "Edit", ActivityTarget::File { path: "shop-api/src/routes/clients.rs".into() }, None),
+        call(Some("a"), "Bash", ActivityTarget::Command { line: "cargo test clients".into() }, None),
+        call(Some("b"), "Edit", ActivityTarget::File { path: "shop-web/src/lib/api/clients.ts".into() }, None),
+    ];
+    h.state_mut().dispatch(vec![
+        Event::Agent(AgentEvent::Changes(set(&api, "feat/archive", api_files))),
+        Event::Agent(AgentEvent::Changes(set(&web, "main", web_files))),
+        list(&api, "feat/archive"),
+        list(&web, "main"),
+        Event::Agent(AgentEvent::Activity { sessions: vec![SessionActivity { session, events }] }),
+        Event::ShowChanges,
+    ]);
+    steps(&mut h, 5);
+    let diff = "diff --git a/src/routes/clients.rs b/src/routes/clients.rs\n--- a/src/routes/clients.rs\n+++ b/src/routes/clients.rs\n@@ -12,5 +12,10 @@ use crate::clients;\n pub fn router() -> Router<AppState> {\n     Router::new()\n-        .route(\"/clients/{id}\", get(show))\n+        .route(\"/clients/{id}\", get(show).put(update))\n+        .route(\"/clients/{id}/archive\", post(archive))\n }\n+\n+async fn archive(State(db): State<Db>, Path(id): Path<Uuid>) -> Result<Json<Client>> {\n+    Ok(Json(clients::archive(&db, id).await?))\n+}\n";
+    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Diff { key: key(&api), file: "src/routes/clients.rs".into(), text: diff.into(), truncated: false, problem: None })]);
+    reshow(&mut h);
+    h.event(egui::Event::PointerGone);
+    save(&mut h, "repositories");
 }
 
 const INDEX_COMMIT: &str = r#"commit 8b17d0e000000000000000000000000000000000

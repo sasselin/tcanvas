@@ -66,6 +66,9 @@ also keeps the **worktrees** your agents work in, a **task list** they can read 
   Hover the card's chip for the tokens by kind, this task's and today's.
 - **Commands and messages**: per project, commands that open a terminal running them,
   and quick messages typed into a terminal from its menu.
+- **Folders of several repositories**: a project linked to `shop/`, which holds `shop-api` and
+  `shop-web`, follows both: a branch button each, their changes together, and what one agent opened
+  on the whole folder (or its subagents) does in each.
 - **Worktrees**: the header's branch menu lists the open repository's worktrees and the terminals
   in each; cards show their branch; create a worktree from a project, with a per-repository recipe
   (`.tcanvas.toml`), and clean up merged ones.
@@ -252,6 +255,8 @@ coding agent hooks), `tcanvas-agent hooks [bash|zsh]` (print the hooks without i
 | Folder in the header | **Link a folder**: a picker that browses WSL (breadcrumb, home and parent folder, recent folders, filter, git marker, editable path), opened on the folder of one of the project's terminals; **Unlink** removes it |
 | **Changes n** · **Tasks n**, at the bottom | Open the panel above the status bar on the changed files, the recent commits and their diffs, live · on the project's tasks (`Ctrl+Shift+T`). One at a time; click again, or **Close**, to close it |
 | The panel's top edge: drag it · **double-click** it | Resize it (kept after a restart) · back to the default size. **Enlarge** gives it most of the room. It always leaves some to the tiles |
+| Project on a **folder of several repositories** | Its buttons in the header (**+n repositories** when they do not all fit): the branch menu of each · its rows in the rail: its changes · **All** or a repository in the Changes panel: list them together, or one alone with its commits · project menu, **Repositories**: which ones are shown |
+| Line under the tiles of such a project | Who works in each repository now, and the last thing done; a click shows the changes there (in the agent's worktree, if it works in one) |
 | Changes panel: drag the line between the list and the diff · **double-click** it | Resize them · back to the default size (kept after a restart) |
 | A commit in the Changes panel · one of its files | Unfold its message and its files, the first one shown · show the diff of that file |
 | **Show all** *n* in the Changes panel | List every uncommitted file, not only the first five (the one shown is always listed) |
@@ -427,6 +432,20 @@ shows its branch in a badge (with the worktree's folder when it is not the main 
   for a confirmation that lists the folders, the branches and the ignored files that go with
   them (`.env`, build outputs, local databases...). Nothing is forced: git refuses if a change
   shows up meanwhile. Worktrees whose folder is already gone can be pruned.
+
+#### Several repositories in one folder
+
+![A project on a folder of two repositories: a branch button for each, one Claude Code on the whole folder, what its subagents do in each repository, and the changes of both](docs/screenshots/repositories.png)
+
+Link a project to a folder that is not in git itself but holds repositories (`shop/shop-api`,
+`shop/shop-web`): they are found right inside it (never deeper, 20 at most), a new one shows up by
+itself, and a worktree next to its repository is not counted twice. Each has its own branch button,
+worktrees, review, merge and cleanup: nothing done in one touches another. A terminal opens in the whole
+folder, unless the arrow next to **Terminal** says a repository, or **One Claude per repository**.
+
+The line under the tiles comes from the coding agents' hooks (see "Hooks"): a tool call shows once it is
+over, in the repository of the file it touched; a command counts for the repository it names, else for
+the one that agent worked in last. The changes come from git, whoever makes them.
 
 #### Worktree recipe
 

@@ -273,6 +273,8 @@ pub fn sections() -> Vec<Section> {
             rows: vec![
                 row(vec![Combo::plain(Input::Drag)], tx.key_drawer_size),
                 row(vec![Combo::plain(Input::DoubleClick)], tx.key_drawer_size_reset),
+                row(vec![Combo::plain(Input::Click)], tx.key_repos),
+                row(vec![Combo::plain(Input::Click)], tx.key_repo_work),
                 row(vec![Combo::plain(Input::Drag)], tx.key_changes_split),
                 row(vec![Combo::plain(Input::DoubleClick)], tx.key_changes_split_reset),
                 row(vec![Combo::plain(Input::RightClick)], tx.key_task_menu),
