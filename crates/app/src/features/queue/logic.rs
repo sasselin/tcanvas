@@ -220,6 +220,7 @@ mod tests {
             task_settings: Default::default(),
             merge_strategy: None,
             hidden_repos: Vec::new(),
+            trusted_repos: Vec::new(),
         }
     }
 

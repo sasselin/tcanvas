@@ -250,6 +250,7 @@ mod tests {
             task_settings: Default::default(),
             merge_strategy: None,
             hidden_repos: Vec::new(),
+            trusted_repos: Vec::new(),
         });
         for (id, z) in [("recent", 9), ("asks", 1), ("alert", 2)] {
             let mut c = Card::with_id(id.into(), None);

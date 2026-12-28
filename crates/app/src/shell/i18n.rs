@@ -523,6 +523,10 @@ pub struct Texts {
     /// A modified file, with its repository.
     pub repo_file: fn(&str, &str) -> String,
     pub repos_omitted: fn(usize) -> String,
+    /// Repositories whose own git configuration runs programs, not followed before the user says so.
+    pub repos_held: fn(usize) -> String,
+    pub repo_held: &'static str,
+    pub repo_held_hint: &'static str,
     pub nothing_modified: &'static str,
     pub list_truncated: &'static str,
     pub recent_commits: &'static str,
@@ -1761,6 +1765,9 @@ pub const EN: Texts = Texts {
     },
     repo_file: |repo, path| format!("Modified file {path} in {repo}"),
     repos_omitted: |n| format!("{n} more in this folder: only the first repositories are followed."),
+    repos_held: |n| format!("{n} not followed: git would run programs that {} own settings name. To follow all the same: project menu, Repositories.", if n == 1 { "its" } else { "their" }),
+    repo_held: "Not followed: its git settings run programs",
+    repo_held_hint: "Its .git/config names programs (a filter, a monitor) that git runs whenever it is read. Tick it only if you trust where it comes from.",
     nothing_modified: "No files modified since tracking started.",
     list_truncated: "… list truncated (too many files)",
     recent_commits: "Recent commits",
@@ -2929,6 +2936,15 @@ pub const FR: Texts = Texts {
     },
     repo_file: |repo, path| format!("Fichier modifié {path} dans {repo}"),
     repos_omitted: |n| format!("{n} de plus dans ce dossier : seuls les premiers dépôts sont suivis."),
+    repos_held: |n| {
+        format!(
+            "{n} non suivi{} : git lancerait des programmes nommés par {} propres réglages. Pour suivre quand même : menu du projet, Dépôts.",
+            if n == 1 { "" } else { "s" },
+            if n == 1 { "ses" } else { "leurs" }
+        )
+    },
+    repo_held: "Non suivi : ses réglages git lancent des programmes",
+    repo_held_hint: "Son .git/config nomme des programmes (un filtre, un moniteur) que git lance dès qu'on le lit. Cochez-le seulement si vous savez d'où il vient.",
     nothing_modified: "Aucun fichier modifié depuis le début du suivi.",
     list_truncated: "… liste coupée (trop de fichiers)",
     recent_commits: "Commits récents",

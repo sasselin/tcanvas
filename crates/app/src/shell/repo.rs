@@ -40,7 +40,20 @@ impl World {
     pub fn repos(&self, project: &str) -> Vec<RepoKey> {
         let Some(p) = self.project(project).filter(|p| p.cwd.is_some()) else { return Vec::new() };
         let found = self.found_repos.get(project).into_iter().flatten();
-        found.filter(|path| !p.hidden_repos.contains(path)).map(|path| key(project, path)).collect()
+        found.filter(|path| self.shows_repo(p, path)).map(|path| key(project, path)).collect()
+    }
+
+    /// A repository found is shown and watched, unless the user hid it, or the agent held it and the user
+    /// did not say to follow it.
+    pub fn shows_repo(&self, p: &Project, path: &str) -> bool {
+        let named = |list: &[String]| list.iter().any(|r| r == path);
+        !named(&p.hidden_repos) && (named(&p.trusted_repos) || !self.held_repos.get(&p.id).is_some_and(|held| named(held)))
+    }
+
+    /// How many of a project's repositories wait for the user to say that they may be followed.
+    pub fn held_count(&self, project: &str) -> usize {
+        let Some(p) = self.project(project) else { return 0 };
+        self.held_repos.get(project).into_iter().flatten().filter(|r| !p.trusted_repos.contains(r) && !p.hidden_repos.contains(r)).count()
     }
 
     /// The project of a repository key, while that repository is shown (`None` for the key of a
@@ -50,7 +63,7 @@ impl World {
             None => self.project(key),
             Some(path) => {
                 let p = self.project(project_of(key)).filter(|p| p.cwd.is_some())?;
-                (self.found_repos.get(&p.id)?.iter().any(|r| r == path) && !p.hidden_repos.iter().any(|r| r == path)).then_some(p)
+                (self.found_repos.get(&p.id)?.iter().any(|r| r == path) && self.shows_repo(p, path)).then_some(p)
             }
         }
     }
@@ -108,6 +121,12 @@ mod tests {
         assert_eq!(w.repo_holding(&id, "/s/api/src"), api);
         assert_eq!(w.repo_holding(&id, "/s/api-docs"), key(&id, "/s/api-docs"), "whole names");
         assert_eq!(w.repo_holding(&id, "/s/web/src"), id);
+        // Held by the agent: not followed until the user says so.
+        w.held_repos.insert(id.clone(), vec!["/s/api".into()]);
+        assert!(w.repo_owner(&api).is_none());
+        assert_eq!(w.held_count(&id), 1);
+        w.projects[0].trusted_repos = vec!["/s/api".into()];
+        assert_eq!((w.repos(&id).len(), w.held_count(&id)), (2, 0));
         w.repo_worktrees.insert(api.clone(), vec!["/s/api-tax".into()]);
         assert_eq!(w.repo_holding(&id, "/s/api-tax/src"), api, "a worktree beside its repository");
     }

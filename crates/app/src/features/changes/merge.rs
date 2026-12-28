@@ -130,7 +130,7 @@ pub fn agent_busy(world: &World, path: &str) -> bool {
     world.cards.iter().any(|c| {
         let Some(info) = c.info.as_ref() else { return false };
         info.status == protocol::TermStatus::Running && (info.agent_session_id.is_some() || world.card_tasks.contains_key(&c.id)) && c.current_cwd().is_some_and(|cwd| path_inside(path, cwd))
-    })
+    }) || world.repo_work.values().flatten().any(|w| path_inside(path, &w.path))
 }
 
 /// The task a review's worktree was started for, as it is now.
@@ -670,6 +670,7 @@ mod tests {
             task_settings: Default::default(),
             merge_strategy: Some(MergeStrategy::Squash),
             hidden_repos: vec![],
+            trusted_repos: Vec::new(),
         });
         assert!(remember(&"p".to_string(), &world, MergeStrategy::Squash).is_none());
         assert!(matches!(remember(&"p".to_string(), &world, MergeStrategy::Merge), Some(Event::SetProjectMergeStrategy(p, MergeStrategy::Merge)) if p == "p"));

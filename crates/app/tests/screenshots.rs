@@ -382,6 +382,7 @@ fn add_project(h: &mut Harness<'_, App>, name: &str, color: [u8; 3]) -> String {
         task_settings: Default::default(),
         merge_strategy: None,
         hidden_repos: Vec::new(),
+        trusted_repos: Vec::new(),
     });
     id
 }
@@ -529,6 +530,8 @@ fn api_changes() -> ChangeSet {
         commits: vec![commit("3f9c2a1", "auth: hash with argon2", 3_600), commit("8b17d0e", "db: index sessions by user", 7_200), commit("51aa9c4", "routes: health check", 86_400)],
         repos: vec![],
         repos_omitted: 0,
+        repos_held: vec![],
+        watched: None,
     }
 }
 
@@ -591,6 +594,7 @@ fn demo_projects(h: &mut Harness<'_, App>, api_terminals: bool) {
         task_settings: Default::default(),
         merge_strategy: None,
         hidden_repos: Vec::new(),
+        trusted_repos: Vec::new(),
     });
     h.state_mut().dispatch(vec![Event::AddWire(api.clone(), web), Event::AddWire(api, infra), Event::Agent(AgentEvent::Changes(api_changes()))]);
     // What the Claude Code sessions used: their model, tokens and estimated cost.

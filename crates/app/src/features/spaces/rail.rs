@@ -515,7 +515,7 @@ fn repo_row(ui: &mut Ui, world: &World, key: &str, events: &mut Vec<Event>) -> R
         let x = x + widgets::ICON + 6.0;
         text_at(ui, x, y, line(ui, &name, FontId::proportional(14.0), theme::TEXT_DIM, right - x));
     }
-    let resp = resp.on_hover_text(format!("{}\n{}", world.folder_of(key).unwrap_or_default(), t().show_repo_hint));
+    let resp = resp.on_hover_text(format!("{}\n{}", widgets::visible_text(world.folder_of(key).unwrap_or_default()), t().show_repo_hint));
     if resp.clicked() {
         events.push(Event::ViewWorktree(key.to_string(), None));
     }

@@ -574,7 +574,9 @@ impl Changes {
     }
 
     pub(super) fn forget_review(&mut self, project: &str) {
-        self.reviews.remove(project);
+        if let Some(merge::State::Running { id, draft, .. }) = self.reviews.remove(project).map(|r| r.merge) {
+            self.orphans.insert(id, draft);
+        }
         self.reviewing.remove(project);
         self.lists.remove(project);
     }
@@ -711,16 +713,23 @@ impl Changes {
     }
 
     /// The agent's answer to a merge; a later one with the same id follows a `StillRunning`.
-    pub(super) fn on_merged(&mut self, id: u64, key: &str, outcome: &MergeOutcome) {
-        let Some(r) = self.reviews.get_mut(key) else { return };
-        let merge::State::Running { id: sent, draft, still } = &mut r.merge else { return };
+    pub(super) fn on_merged(&mut self, id: u64, key: &str, outcome: &MergeOutcome) -> Option<Event> {
+        if !matches!(outcome, MergeOutcome::StillRunning { .. })
+            && let Some(draft) = self.orphans.remove(&id)
+        {
+            let lines: Vec<String> = merge::outcome_lines(&draft, outcome).into_iter().map(|(text, _)| text).collect();
+            return Some(Event::Inform { title: draft.summary.worktree.clone(), body: lines.join("\n") });
+        }
+        let r = self.reviews.get_mut(key)?;
+        let merge::State::Running { id: sent, draft, still } = &mut r.merge else { return None };
         if *sent != id {
-            return;
+            return None;
         }
         match outcome {
             MergeOutcome::StillRunning { secs } => *still = Some(*secs),
             outcome => r.merge = merge::State::Done { draft: draft.clone(), outcome: outcome.clone() },
         }
+        None
     }
 }
 
@@ -1005,6 +1014,8 @@ mod tests {
             commits: vec![],
             repos: vec![],
             repos_omitted: 0,
+            repos_held: vec![],
+            watched: None,
         }
     }
 

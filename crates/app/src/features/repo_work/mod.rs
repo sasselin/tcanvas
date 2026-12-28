@@ -8,10 +8,12 @@
 //! the terminals would be resized each time an agent starts or stops. `World::repo_work` tells the
 //! header and the rail. The `activity` slice asks the agent for it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use egui::{FontId, Frame, Id, Margin, Panel, Rect, Ui, pos2, vec2};
-use protocol::{ActivityEvent, ActivityKind, ActivityTarget, AgentEvent, TermStatus};
+use protocol::{ActivityEvent, ActivityKind, ActivityTarget, AgentCmd, AgentEvent, TermStatus};
+
+use crate::features::worktrees::contains;
 
 use crate::shell::event::Event;
 use crate::shell::fonts;
@@ -54,6 +56,8 @@ struct Actor {
     /// Where it last worked (absolute).
     path: Option<String>,
     action: String,
+    /// A subagent's own folder, when it was started in one.
+    cwd: Option<String>,
     at_ms: u64,
 }
 
@@ -65,6 +69,10 @@ struct Session {
     subagents: BTreeMap<String, Actor>,
     /// The task of each subagent, when told.
     tasks: BTreeMap<String, String>,
+    /// Those told to be over: one's start may be told late.
+    stopped: BTreeSet<String>,
+    /// The foreground command all this was told under: another one, and that agent is gone.
+    command: Option<String>,
     last_ms: u64,
 }
 
@@ -72,6 +80,11 @@ struct Session {
 #[derive(Default)]
 pub struct RepoWork {
     sessions: BTreeMap<String, Session>,
+}
+
+/// The command in the foreground of a terminal.
+fn command_of(card: &Card) -> Option<String> {
+    card.info.as_ref()?.command.clone()
 }
 
 fn cut(text: &str) -> String {
@@ -98,14 +111,21 @@ fn absolute(path: &str, cwd: Option<&str>) -> Option<String> {
     Some(format!("/{}", parts.join("/")))
 }
 
-/// The repository folder a command names (`cd shop-api && cargo test`), when it names only one:
-/// by its path, or by its folder at the start of a word.
-fn mentioned(line: &str, repos: &[&str]) -> Option<String> {
-    let words: Vec<&str> = line.split(|c: char| c.is_whitespace() || "\"'=;&|()".contains(c)).map(|w| w.trim_start_matches("./")).collect();
-    let starts = |word: &str, name: &str| word.strip_prefix(name).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
-    let mut found = repos.iter().filter(|r| words.iter().any(|w| starts(w, r) || starts(w, repo::folder_name(r))));
-    let one = found.next()?;
-    found.next().is_none().then(|| one.to_string())
+/// Where in the repositories (their folders, then their worktrees': `roots`) a command says it works
+/// (`cd shop-api && cargo test`), when it names only one: by its path, or by its folder at the start
+/// of a word, read from `cwd`.
+fn mentioned(line: &str, roots: &[String], cwd: Option<&str>) -> Option<String> {
+    let words = line.split(|c: char| c.is_whitespace() || "\"'=;&|()".contains(c)).filter(|w| !w.is_empty());
+    let paths: Vec<String> = words.filter_map(|w| absolute(w, cwd)).collect();
+    let root_of = |path: &str| roots.iter().filter(|r| contains(r, path)).max_by_key(|r| r.len());
+    // Relative words that lead nowhere (`test`) are in the folder it runs in: they name nothing.
+    let here = cwd.and_then(root_of);
+    let mut named: Vec<(&String, &String)> = paths.iter().filter_map(|p| Some((root_of(p)?, p))).filter(|(root, _)| Some(*root) != here).collect();
+    named.dedup_by_key(|(root, _)| *root);
+    match &named[..] {
+        [(_, path)] => Some(path.to_string()),
+        _ => None,
+    }
 }
 
 /// "Edit clients.ts", "Bash cargo test".
@@ -123,23 +143,26 @@ fn words(e: &ActivityEvent) -> String {
 }
 
 impl Session {
-    fn take(&mut self, e: &ActivityEvent, repos: &[&str]) {
+    fn take(&mut self, e: &ActivityEvent, roots: &[String]) {
         self.last_ms = self.last_ms.max(e.at_ms);
         if let Some(cwd) = &e.cwd
-            && e.subagent.is_none()
+            && e.kind == ActivityKind::Prompt
         {
             self.cwd = Some(cwd.clone());
         }
         match e.kind {
             ActivityKind::Prompt => self.main = Actor { at_ms: e.at_ms, ..Actor::default() },
             ActivityKind::SubagentStart => {
-                if let Some(id) = &e.subagent {
-                    self.subagents.insert(id.clone(), Actor { kind: e.subagent_type.clone(), at_ms: e.at_ms, ..Actor::default() });
+                if let Some(id) = e.subagent.as_ref().filter(|id| !self.stopped.contains(*id)) {
+                    // A call of its own may have been told first.
+                    let actor = self.subagents.entry(id.clone()).or_default();
+                    (actor.kind, actor.cwd, actor.at_ms) = (e.subagent_type.clone(), e.cwd.clone(), actor.at_ms.max(e.at_ms));
                 }
             }
             ActivityKind::SubagentStop => {
                 if let Some(id) = &e.subagent {
                     self.subagents.remove(id);
+                    self.stopped.insert(id.clone());
                 }
             }
             ActivityKind::Tool => {
@@ -147,19 +170,24 @@ impl Session {
                     self.tasks.insert(id.clone(), cut(text));
                 }
                 let actor = match &e.subagent {
+                    Some(id) if self.stopped.contains(id) => return,
                     // Its start may have been told before the agent was asked.
                     Some(id) => self.subagents.entry(id.clone()).or_insert_with(|| Actor { kind: e.subagent_type.clone(), ..Actor::default() }),
                     None => &mut self.main,
                 };
+                // Told late, after a newer one.
+                if e.at_ms < actor.at_ms {
+                    return;
+                }
+                // The folder of that very call (the agent's shell moves), else the one it started in.
+                let cwd = e.cwd.as_deref().or(actor.cwd.as_deref()).or(self.cwd.as_deref());
+                let inside = |path: &str| roots.iter().any(|r| contains(r, path));
                 let at = match &e.target {
-                    Some(ActivityTarget::File { path }) => absolute(path, self.cwd.as_deref()),
-                    Some(ActivityTarget::Command { line }) => mentioned(line, repos),
+                    Some(ActivityTarget::File { path }) => absolute(path, cwd),
+                    Some(ActivityTarget::Command { line }) => mentioned(line, roots, cwd).or_else(|| cwd.filter(|c| inside(c)).map(String::from)),
                     _ => None,
                 };
-                // The worktree it works in stays when a command only names its repository.
-                if let Some(at) = at
-                    .filter(|at| actor.path.is_none() || !matches!(e.target, Some(ActivityTarget::Command { .. })) || !actor.path.as_ref().is_some_and(|p| crate::features::worktrees::contains(at, p)))
-                {
+                if let Some(at) = at {
                     actor.path = Some(at);
                 }
                 actor.action = words(e);
@@ -192,18 +220,22 @@ impl RepoWork {
                 for s in sessions {
                     let Some(project) = world.card_by_session(&s.session).and_then(|c| c.project.clone()) else { continue };
                     let keys = world.repos(&project);
-                    let repos: Vec<&str> = keys.iter().filter_map(|k| repo::path_of(k)).collect();
+                    let trees = keys.iter().filter_map(|k| world.repo_worktrees.get(k)).flatten().cloned();
+                    let roots: Vec<String> = keys.iter().filter_map(|k| repo::path_of(k)).map(String::from).chain(trees).collect();
                     let session = self.sessions.entry(s.session.clone()).or_default();
-                    // Sent again from an earlier event on (the agent was asked again): start over.
-                    if s.events.first().is_some_and(|e| e.at_ms < session.last_ms) {
-                        *session = Session { cwd: session.cwd.take(), tasks: std::mem::take(&mut session.tasks), ..Session::default() };
-                    }
+                    session.command = world.card_by_session(&s.session).and_then(command_of);
                     for e in &s.events {
-                        session.take(e, &repos);
+                        session.take(e, &roots);
                     }
                 }
             }
-            // Asked again, it sends the last events of every terminal.
+            // Asked again, it sends the last events of every terminal. What it does not send again (the
+            // task of a subagent started long ago) is kept.
+            Event::ToAgent(AgentCmd::WatchActivity { on: true }) => {
+                for s in self.sessions.values_mut() {
+                    *s = Session { cwd: s.cwd.take(), tasks: std::mem::take(&mut s.tasks), command: s.command.take(), ..Session::default() };
+                }
+            }
             Event::AgentLost => self.sessions.clear(),
             _ => {}
         }
@@ -211,7 +243,7 @@ impl RepoWork {
 
     /// Every frame: who works in each repository, the last one heard of first.
     pub fn poll(&mut self, world: &mut World) {
-        self.sessions.retain(|session, _| world.card_by_session(session).is_some());
+        self.sessions.retain(|name, s| world.card_by_session(name).is_some_and(|c| s.command.is_none() || command_of(c) == s.command));
         let mut found: BTreeMap<RepoKey, Vec<Work>> = BTreeMap::new();
         for (name, session) in &self.sessions {
             let Some(card) = world.card_by_session(name) else { continue };
@@ -230,6 +262,11 @@ impl RepoWork {
             world.repo_work = found;
         }
     }
+}
+
+/// The height the line takes: none in the other projects.
+pub fn strip_height(world: &World) -> f32 {
+    if world.open_group().is_some_and(|p| !world.repos(&p.id).is_empty()) { HEIGHT } else { 0.0 }
 }
 
 /// The line between the tiles and the drawer, in a project with several repositories: a cell for each
@@ -276,7 +313,7 @@ fn cell_ui(ui: &mut Ui, world: &World, key: &str, work: &[Work], rect: Rect, eve
     let Some(first) = work.first() else { return };
     let name = world.repo_name(key);
     // In a worktree: its folder says which.
-    let tree = world.repo_worktrees.get(key).into_iter().flatten().filter(|w| crate::features::worktrees::contains(w, &first.path)).max_by_key(|w| w.len());
+    let tree = world.repo_worktrees.get(key).into_iter().flatten().filter(|w| contains(w, &first.path)).max_by_key(|w| w.len());
     let tree = tree.map(|w| visible_text(repo::folder_name(w)));
     let more = if work.len() > 1 { format!("+{}", work.len() - 1) } else { String::new() };
     let said: Vec<String> = work.iter().map(|w| [w.who.as_str(), &w.action].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")).collect();
@@ -303,7 +340,7 @@ fn cell_ui(ui: &mut Ui, world: &World, key: &str, work: &[Work], rect: Rect, eve
         widgets::text_at(ui, x, y, galley);
         x += w + GAP;
     }
-    let hint = std::iter::once(world.folder_of(key).unwrap_or_default().to_string()).chain(said).chain([t().show_work_hint.to_string()]).collect::<Vec<_>>().join("\n");
+    let hint = std::iter::once(visible_text(world.folder_of(key).unwrap_or_default())).chain(said).chain([t().show_work_hint.to_string()]).collect::<Vec<_>>().join("\n");
     if resp.on_hover_text(hint).clicked() {
         events.push(Event::ShowWork { repo: key.to_string(), path: first.path.clone() });
     }
@@ -412,8 +449,9 @@ mod tests {
         told(&mut slice, &mut w, &session, events.clone());
         assert_eq!(seen(&w, &api), pairs(&[("Archive route", "Bash cargo test clients")]), "a command counts where its agent worked last");
         assert_eq!(seen(&w, &web), pairs(&[("general-purpose", "Write page.svelte")]), "its task is not told: its type");
-        // Sent again (the agent was asked again), with the end of one.
+        // Asked again, it sends them again, with the end of one.
         events.push(event(8, ActivityKind::SubagentStop, Some("a1")));
+        slice.handle(&Event::ToAgent(AgentCmd::WatchActivity { on: true }), &w);
         told(&mut slice, &mut w, &session, events);
         assert!(!w.repo_work.contains_key(&api) && w.repo_work.contains_key(&web));
         // The turn is over: nobody works.
@@ -442,13 +480,48 @@ mod tests {
 
     #[test]
     fn a_command_counts_for_the_one_repository_it_names() {
-        let repos = ["/s/api", "/s/api-docs", "/s/web"];
-        let of = |line: &str| mentioned(line, &repos);
+        let roots = ["/s/api", "/s/api-docs", "/s/web", "/s/web/.claude/worktrees/x"].map(String::from);
+        let of = |line: &str| mentioned(line, &roots, Some("/s"));
         assert_eq!(of("cd /s/api && cargo test").as_deref(), Some("/s/api"));
         assert_eq!(of("git -C ./api-docs status").as_deref(), Some("/s/api-docs"));
-        assert_eq!(of("cat \"web/a b.ts\"").as_deref(), Some("/s/web"));
+        assert_eq!(of("cat \"web/a.ts\"").as_deref(), Some("/s/web/a.ts"));
+        assert_eq!(of("cd web/.claude/worktrees/x && bun test").as_deref(), Some("/s/web/.claude/worktrees/x"), "its worktree");
         assert_eq!(of("diff api/x web/x"), None, "two of them");
         assert_eq!(of("cargo test apiary"), None);
+        assert_eq!(mentioned("cargo test", &roots, Some("/s/api")), None, "nothing named");
+        assert_eq!(mentioned("cat ../web/a.ts", &roots, Some("/s/api")).as_deref(), Some("/s/web/a.ts"));
+    }
+
+    #[test]
+    fn a_call_is_where_its_own_folder_says() {
+        let (mut w, session, [api, web]) = world(false);
+        let mut slice = RepoWork::default();
+        let from = |cwd: &str, e: ActivityEvent| ActivityEvent { cwd: Some(cwd.into()), ..e };
+        // After a `cd`, paths come from there; a command alone too.
+        told(&mut slice, &mut w, &session, vec![from(ROOT, event(1, ActivityKind::Prompt, None)), from("/s/api", tool(2, None, "Edit", file("src/a.rs")))]);
+        assert_eq!(seen(&w, &api).len(), 1);
+        told(&mut slice, &mut w, &session, vec![from("/s/web", tool(3, None, "Bash", command("bun test")))]);
+        assert_eq!((seen(&w, &api).len(), seen(&w, &web).len()), (0, 1));
+        // A subagent started in a folder of its own (an older agent tells no folder on its calls).
+        told(&mut slice, &mut w, &session, vec![from("/s/api", event(4, ActivityKind::SubagentStart, Some("s"))), tool(5, Some("s"), "Edit", file("src/b.rs"))]);
+        assert_eq!(seen(&w, &api), pairs(&[("general-purpose", "Edit b.rs")]));
+        // Told late and out of order: nobody is lost, nobody comes back.
+        told(&mut slice, &mut w, &session, vec![tool(2, None, "Read", file("api/old.rs"))]);
+        assert_eq!((seen(&w, &api).len(), seen(&w, &web).len()), (1, 1));
+        told(&mut slice, &mut w, &session, vec![event(7, ActivityKind::SubagentStop, Some("s"))]);
+        told(&mut slice, &mut w, &session, vec![from("/s/api", tool(6, Some("s"), "Edit", file("src/b.rs")))]);
+        assert!(seen(&w, &api).is_empty());
+    }
+
+    #[test]
+    fn an_agent_that_left_its_terminal_works_nowhere() {
+        let (mut w, session, [api, _]) = world(false);
+        let mut slice = RepoWork::default();
+        told(&mut slice, &mut w, &session, vec![tool(1, None, "Edit", file("/s/api/a.rs"))]);
+        assert_eq!(seen(&w, &api).len(), 1);
+        w.cards[0].info.as_mut().unwrap().command = Some("npm".into());
+        slice.poll(&mut w);
+        assert!(w.repo_work.is_empty(), "a server runs there now");
     }
 
     #[test]

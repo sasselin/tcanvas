@@ -7,7 +7,7 @@ use egui::{Align, Button, Color32, CornerRadius, FontId, Id, Layout, Rect, RichT
 use protocol::{Worktree, WorktreeList};
 
 use super::{MERGED, Worktrees, age, cleanup, folder_name, view_of, worktree_of};
-use crate::features::projects::header::{ReposFit, ReposWanted};
+use crate::features::projects::header::{self, ReposFit, ReposWanted};
 use crate::shell::event::Event;
 use crate::shell::fonts;
 use crate::shell::i18n::t;
@@ -139,18 +139,6 @@ impl RepoButton {
     }
 }
 
-/// The repositories that have their button among `n`, in their order, and the others: the one shown in
-/// the Changes tab takes the last place when it would be left out.
-fn split_repos(repos: Vec<RepoKey>, shown: Option<&RepoKey>, n: usize) -> (Vec<RepoKey>, Vec<RepoKey>) {
-    let kept = shown.filter(|k| n > 0 && repos.iter().position(|r| r == *k).is_some_and(|at| at >= n)).cloned();
-    let first = if kept.is_some() { n - 1 } else { n };
-    let (mut on, mut off) = (Vec::new(), Vec::new());
-    for (i, r) in repos.into_iter().enumerate() {
-        if i < first || kept.as_ref() == Some(&r) { on.push(r) } else { off.push(r) }
-    }
-    (on, off)
-}
-
 impl Worktrees {
     /// What the branch button needs, to share the header's room. `None`: no button (outside git, or
     /// several repositories: `repo_widths`).
@@ -200,17 +188,19 @@ impl Worktrees {
 
     /// What the buttons of the open project's repositories need, when it has several.
     pub fn repo_widths(&self, ui: &Ui, world: &World) -> Option<ReposWanted> {
-        let repos = world.repos(&world.open_group()?.id);
+        let id = &world.open_group()?.id;
+        let repos = world.repos(id);
         if repos.is_empty() {
             return None;
         }
         let buttons = repos.iter().map(|key| self.repo_button(ui, world, key)).map(|b| [b.width(true), b.width(false)]).collect();
-        Some(ReposWanted { buttons, more: 2.0 * PAD + widgets::text_width(ui, &(t().more_repos)(repos.len()), &font()).ceil() + GAP + ICON })
+        let kept = world.shown_repos.get(id).and_then(|k| repos.iter().position(|r| r == k));
+        Some(ReposWanted { buttons, kept, more: 2.0 * PAD + widgets::text_width(ui, &(t().more_repos)(repos.len()), &font()).ceil() + GAP + ICON })
     }
 
     fn repo_button(&self, ui: &Ui, world: &World, key: &str) -> RepoButton {
         let list = self.list(key);
-        let branch = list.map(|l| summary(l, world.folder_of(key)).0).unwrap_or_default();
+        let branch = widgets::visible_text(&list.map(|l| summary(l, world.folder_of(key)).0).unwrap_or_default());
         let elsewhere = list.map(|l| Elsewhere::of(l, world)).unwrap_or_default();
         let name = world.repo_name(key);
         let changes = world.change_counts.get(key).copied().unwrap_or_default();
@@ -224,8 +214,12 @@ impl Worktrees {
     /// left out. The one the Changes tab shows always has its button.
     pub fn repos_ui(&mut self, ui: &mut Ui, world: &World, fit: ReposFit, events: &mut Vec<Event>) {
         let Some(p) = world.open_group() else { return };
-        let (shown, left) = split_repos(world.repos(&p.id), world.shown_repos.get(&p.id), fit.shown);
-        for key in &shown {
+        let repos = world.repos(&p.id);
+        let kept = world.shown_repos.get(&p.id).and_then(|k| repos.iter().position(|r| r == k));
+        let picked = header::repos_shown(repos.len(), kept, fit.shown);
+        let shown: Vec<&RepoKey> = picked.iter().map(|&i| &repos[i]).collect();
+        let left: Vec<&RepoKey> = repos.iter().enumerate().filter(|(i, _)| !picked.contains(i)).map(|(_, r)| r).collect();
+        for key in shown {
             let b = self.repo_button(ui, world, key);
             let words = b.elsewhere.words();
             let label = (t().repo_a11y)(&b.name, &b.branch, b.changes);
@@ -252,7 +246,7 @@ impl Worktrees {
                 ui.painter().circle_filled(pos2(x + GAP + DOT / 2.0, y), DOT / 2.0, theme::FOCUS);
             }
             widgets::icon_at(ui, rect.max.x - PAD - ICON, y, ICON, Icon::Down, theme::TEXT);
-            let hint = [world.folder_of(key).unwrap_or_default().to_string(), b.branch].into_iter().chain(words).chain([t().branch_button_hint.to_string()]).collect::<Vec<_>>().join("\n");
+            let hint = [widgets::visible_text(world.folder_of(key).unwrap_or_default()), b.branch].into_iter().chain(words).chain([t().branch_button_hint.to_string()]).collect::<Vec<_>>().join("\n");
             let button = button.on_hover_text(hint);
             self.worktrees_menu(ui, world, key, &button, events);
         }
@@ -274,7 +268,7 @@ impl Worktrees {
                     let text = [b.name.as_str(), &b.branch, &b.count].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("  ");
                     let row = ui.push_id(key, |ui| widgets::menu_row(ui, Some(Icon::Branch), &widgets::elide_middle(&text, 40))).inner;
                     if row.on_hover_text(t().show_repo_hint).clicked() {
-                        events.push(Event::ViewWorktree(key.clone(), None));
+                        events.push(Event::ViewWorktree(key.to_string(), None));
                         ui.close();
                     }
                 }
@@ -475,18 +469,6 @@ fn second_line(ui: &mut Ui, world: &World, wt: &Worktree, folder: &str, base: &s
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_repository_shown_always_has_its_button() {
-        let repos = || ["a", "b", "c", "d"].map(String::from).to_vec();
-        let split = |shown: Option<&str>, n| split_repos(repos(), shown.map(String::from).as_ref(), n);
-        let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(split(None, 2), (names(&["a", "b"]), names(&["c", "d"])));
-        assert_eq!(split(Some("b"), 2), (names(&["a", "b"]), names(&["c", "d"])));
-        assert_eq!(split(Some("d"), 2), (names(&["a", "d"]), names(&["b", "c"])));
-        assert_eq!(split(Some("d"), 0), (vec![], repos()));
-        assert_eq!(split(Some("gone"), 4), (repos(), vec![]));
-    }
 
     use crate::shell::i18n::{self, Lang};
     use crate::shell::world::Project;

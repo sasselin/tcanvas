@@ -43,7 +43,7 @@ pub fn stays_open(project: &str, space: Option<&str>) -> bool {
 pub fn verdict(wt: &Worktree, list: &WorktreeList, world: &World) -> Option<KeepReason> {
     let usage = Usage {
         holds_worktree: holds_worktree(wt, &list.worktrees),
-        terminal: world.card_worktrees.values().any(|w| w.path == wt.path),
+        terminal: world.card_worktrees.values().any(|w| w.path == wt.path) || world.repo_work.values().flatten().any(|w| contains(&wt.path, &w.path)),
         group_folder: world.projects.iter().any(|p| p.cwd.as_deref().is_some_and(|c| contains(&wt.path, c))) || world.found_repos.values().flatten().any(|r| contains(&wt.path, r)),
         ..Usage::default()
     };
@@ -567,6 +567,7 @@ mod tests {
             task_settings: Default::default(),
             merge_strategy: None,
             hidden_repos: Vec::new(),
+            trusted_repos: Vec::new(),
         });
         assert_eq!(verdict(&l.worktrees[1], &l, &w), Some(KeepReason::GroupFolder));
         assert!(paths(&l, &w).is_empty());

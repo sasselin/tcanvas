@@ -68,7 +68,7 @@ impl Changes {
     /// The group's count and last modification, all its repositories together.
     pub(super) fn recount(&self, project: &str, world: &mut World) {
         let repos = world.repos(project);
-        if repos.is_empty() {
+        if !world.found_repos.contains_key(project) {
             return;
         }
         let of = |key: &str| self.sets.get(key).map_or(&[][..], |s| s.files.as_slice());
@@ -101,8 +101,19 @@ impl Changes {
         if of == project { t().outside_repos.to_string() } else { world.repo_name(of) }
     }
 
+    /// Lists every repository together: by their working changes only, so no review stays open.
+    pub(super) fn list_all(&mut self, project: &str, world: &World) {
+        for key in self.repos_of(world, project) {
+            self.reviewing.remove(&key);
+        }
+        self.narrowed.remove(project);
+        if self.follow {
+            self.choose_newest(project, world);
+        }
+    }
+
     /// The buttons that list all the repositories, or one alone.
-    pub(super) fn repo_filter_ui(&mut self, ui: &mut Ui, world: &World, project: &str, of: &str, events: &mut Vec<Event>) {
+    pub(super) fn repo_filter_ui(&mut self, ui: &mut Ui, world: &World, project: &str, of: &str) {
         let (all, narrowed) = (self.repos_of(world, project), self.narrowed.contains(project));
         let changed = |k: &RepoKey| self.sets.get(&shown_key(world, k)).is_some_and(|s| !s.files.is_empty());
         let buttons: Vec<(RepoKey, String)> =
@@ -116,8 +127,11 @@ impl Changes {
                 }
                 for (key, name) in &buttons {
                     let on = narrowed && key == of;
+                    if widgets::segment_width(ui, &widgets::elide_middle(name, 28)) > ui.available_size_before_wrap().x {
+                        ui.end_row();
+                    }
                     let resp = ui.push_id(key, |ui| widgets::segment(ui, on, true, &widgets::elide_middle(name, 28))).inner;
-                    if resp.on_hover_text(world.folder_of(key).unwrap_or_default()).clicked() {
+                    if resp.on_hover_text(widgets::visible_text(world.folder_of(key).unwrap_or_default())).clicked() {
                         picked = Some(Some(key.clone()));
                     }
                 }
@@ -126,14 +140,7 @@ impl Changes {
         ui.add_space(4.0);
         match picked {
             Some(Some(key)) => self.narrow(&key),
-            Some(None) => {
-                // They are listed together by their working changes only.
-                self.act(of, super::review::Act::Working, events);
-                self.narrowed.remove(project);
-                if self.follow {
-                    self.choose_newest(project, world);
-                }
-            }
+            Some(None) => self.list_all(project, world),
             None => {}
         }
     }
@@ -149,8 +156,8 @@ impl Changes {
                 note(ui, t().waiting_for_agent);
                 continue;
             };
-            let branch = set.branch.as_deref().or(set.detached.then_some(t().detached_head)).unwrap_or_default();
-            if group_row(ui, &of, &label, branch, &set, set.root.as_deref().unwrap_or_default()) {
+            let branch = widgets::visible_text(set.branch.as_deref().or(set.detached.then_some(t().detached_head)).unwrap_or_default());
+            if group_row(ui, &of, &label, &branch, &set, &widgets::visible_text(set.root.as_deref().unwrap_or_default())) {
                 self.narrow(&of);
             }
             if let Some(problem) = &set.error {
@@ -164,6 +171,7 @@ impl Changes {
                     if self.file_row(ui, f, &(t().repo_file)(&label, &f.path), 0.0, now, chosen == Some(i)) {
                         self.follow = false;
                         self.chosen.insert(project.to_string(), of.clone());
+                        self.reviewing.remove(&of);
                         self.select(&key, Target::File(f.path.clone()), events);
                     }
                 }

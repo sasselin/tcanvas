@@ -113,7 +113,9 @@ Cargo workspace (`Cargo.toml`, edition 2024, resolver 3):
   A slice owns its state, UI, logic and its unit tests.
 - **A project may hold several repositories** (`shell/repo.rs`): when its folder is outside git, the
   agent lists the repositories right inside it (`ChangeSet::repos`, `changes::repos_in`; at most 20),
-  kept in `World::found_repos`; `World::repos` leaves out those hidden (`Project::hidden_repos`). Each is
+  kept in `World::found_repos`; `World::repos` leaves out those hidden (`Project::hidden_repos`) and
+  those held: a repository found, not linked by the user, whose own configuration makes git run programs
+  (`agent/features/programs.rs`) is never read by git until the user ticks it (`Project::trusted_repos`). Each is
   watched under its own `RepoKey` (`repo::key(project, path)`; a project with one repository is its own
   key), which is what the agent's commands and events carry, and what `changes`, its reviews and merges,
   and `worktrees` key their state by. Resolve a key with `repo_owner` (its project, while it is shown),

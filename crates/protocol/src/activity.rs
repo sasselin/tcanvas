@@ -40,8 +40,9 @@ pub struct ActivityEvent {
     /// That subagent's type (`agent_type`: `Explore`, `general-purpose`, a custom agent's name).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagent_type: Option<String>,
-    /// The agent's folder (`cwd`), on `Prompt` and `SubagentStart`: ties a closed terminal's
-    /// activity to its project (at most `PATH_MAX_CHARS`, cut at the start).
+    /// The agent's folder (`cwd`) then, on all but `SubagentStop` (on `Tool`: missing from older
+    /// agents): ties a closed terminal's activity to its project, and is where a relative file or a
+    /// command of that call is (at most `PATH_MAX_CHARS`, cut at the start).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
     /// The tool's name (`Edit`, `Bash`, `apply_patch`, `mcp__server__tool`...), for `Tool`.

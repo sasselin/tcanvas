@@ -275,6 +275,7 @@ chmod +x bin/claude"#;
             task_settings: Default::default(),
             merge_strategy: None,
             hidden_repos: Vec::new(),
+            trusted_repos: Vec::new(),
         });
     }
     wait(&mut h, "agent connected", 30, |h| matches!(h.state().agent_state(), LinkState::Connected { .. }));

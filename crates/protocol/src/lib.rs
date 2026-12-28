@@ -1019,6 +1019,14 @@ pub struct ChangeSet {
     /// How many more there are than `repos` lists.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub repos_omitted: usize,
+    /// Those of `repos` whose own git configuration makes git run programs (a filter, a file system
+    /// monitor): nobody asked for them by name, so they are not to be watched before the user says so.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repos_held: Vec<String>,
+    /// The folder as it was asked for (`AgentCmd::Watch`): tells a late answer about the folder the key
+    /// named before (`None` from older agents).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watched: Option<String>,
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -2520,6 +2528,8 @@ mod tests {
             commits: vec![],
             repos: vec![],
             repos_omitted: 0,
+            repos_held: vec![],
+            watched: None,
         });
         assert_eq!(decode::<AgentEvent>(&encode(&ev)).unwrap(), ev);
         let ev = AgentEvent::DirListing(DirListing {

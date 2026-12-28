@@ -267,6 +267,7 @@ mod tests {
                 task_settings: Default::default(),
                 merge_strategy: None,
                 hidden_repos: Vec::new(),
+                trusted_repos: Vec::new(),
             });
         }
         w
@@ -315,6 +316,7 @@ mod tests {
             task_settings: Default::default(),
             merge_strategy: None,
             hidden_repos: Vec::new(),
+            trusted_repos: Vec::new(),
         });
         let mut wires = Wires::default();
         wires.handle(&Event::AddWire("api".into(), "web".into()), &mut w, &mut vec![]);

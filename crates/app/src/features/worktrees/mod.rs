@@ -358,7 +358,8 @@ impl Worktrees {
                     window.handle(ev);
                 }
                 // The worktree shown in the changes tab is gone: back to the group's folder.
-                if let Some(viewed) = world.viewed_worktrees.get(&list.key)
+                if repo::path_of(&list.key).is_none()
+                    && let Some(viewed) = world.viewed_worktrees.get(&list.key)
                     && !list.worktrees.iter().any(|w| !w.bare && same_path(&w.path, viewed))
                 {
                     out.push(Event::ViewWorktree(list.key.clone(), None));
@@ -545,6 +546,7 @@ mod tests {
             task_settings: Default::default(),
             merge_strategy: None,
             hidden_repos: Vec::new(),
+            trusted_repos: Vec::new(),
         });
         let mut ids = vec![];
         for cwd in cwds {

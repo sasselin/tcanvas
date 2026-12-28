@@ -515,6 +515,7 @@ fn add_project(h: &mut Harness<'_, App>, name: &str, area: Rect) -> String {
         task_settings: Default::default(),
         merge_strategy: None,
         hidden_repos: Vec::new(),
+        trusted_repos: Vec::new(),
     });
     // As the app would on its next frame, without moving the view.
     h.state_mut().world.space.get_or_insert_with(|| id.clone());
@@ -1090,6 +1091,8 @@ fn changes(key: &str, files: &[(&str, u64)]) -> AgentEvent {
         commits: vec![],
         repos: vec![],
         repos_omitted: 0,
+        repos_held: vec![],
+        watched: None,
     })
 }
 
@@ -6718,6 +6721,8 @@ fn folder_changes(key: &str, root: &str, branch: &str) -> Event {
         commits: vec![],
         repos: vec![],
         repos_omitted: 0,
+        repos_held: vec![],
+        watched: None,
     }))
 }
 
@@ -12972,7 +12977,7 @@ fn hiding_every_repository_leaves_the_folder_alone_until_one_is_shown_again() {
     // The project's menu still lists them: the way back.
     let row = widget_rect(&h, &project_row("shop")).center();
     right_click_at(&mut h, row);
-    h.get_by_label_contains("Dépôts").click();
+    h.get_by(|n| n.role() == egui::accesskit::Role::Button && n.label().is_some_and(|l| l.starts_with("Dépôts"))).click();
     steps(&mut h, 5);
     h.get_by_label("shop-api").click();
     steps(&mut h, 3);
@@ -13058,6 +13063,8 @@ fn the_repositories_buttons_of_the_changes_tab_keep_their_names_on_one_line() {
 fn work_in(h: &mut Harness<'_, App>, card: &str, path: &str) {
     let session = h.state().world.card(card).unwrap().session();
     activity_hello(h, true);
+    // The app asks for the activity before the agent tells any.
+    steps(h, 2);
     let info = SessionInfo { command: Some("claude".into()), cwd: Some("/home/me/shop".into()), background: true, agent_session_id: Some("4f1c".into()), ..told_session(&session) };
     h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Session(info))]);
     let now = unix_ms();
@@ -13097,4 +13104,65 @@ fn a_worktree_where_a_subagent_works_is_not_offered_for_removal() {
     h.state_mut().dispatch(vec![Event::RemoveWorktree { project: repo_key(SHOP_WEB), path: login, delete_branch: true }]);
     steps(&mut h, 3);
     assert!(h.state().worktrees.cleanup_open() && !h.state().worktrees.has_dialog(), "kept while an agent works in it");
+}
+
+#[test]
+fn a_repository_held_by_the_agent_is_followed_once_the_user_says_so() {
+    let dir = temp_dir("several-repos-held");
+    let mut h = harness(&dir);
+    shop_of_repos(&mut h);
+    let held = |paths: &[&str]| {
+        let Event::Agent(AgentEvent::Changes(set)) = shop_repos(&[SHOP_API, SHOP_WEB]) else { unreachable!() };
+        Event::Agent(AgentEvent::Changes(protocol::ChangeSet { repos_held: paths.iter().map(|p| p.to_string()).collect(), watched: Some("/home/me/shop".into()), ..set }))
+    };
+    h.state_mut().dispatch(vec![held(&[SHOP_WEB]), Event::ShowChanges]);
+    steps(&mut h, 3);
+    assert_eq!(h.state().world.repos("p-shop"), [repo_key(SHOP_API)]);
+    assert!(h.state().agent_sent().contains(&protocol::AgentCmd::Unwatch { key: repo_key(SHOP_WEB) }), "git is not run in it");
+    assert!(h.query_by_label_contains("1 non suivi").is_some());
+
+    // The menu stays open while several are ticked.
+    h.get_by_label(&project_menu("shop")).click();
+    steps(&mut h, 3);
+    h.get_by(|n| n.role() == egui::accesskit::Role::Button && n.label().is_some_and(|l| l.starts_with("Dépôts"))).click();
+    steps(&mut h, 5);
+    for name in ["shop-web", "shop-api"] {
+        let boxes: Vec<_> = h.query_all_by_role_and_label(egui::accesskit::Role::CheckBox, name).collect();
+        assert_eq!(boxes.len(), 1, "{name}");
+        boxes[0].click();
+        drop(boxes);
+        steps(&mut h, 3);
+    }
+    let shop = &h.state().world.projects[0];
+    assert_eq!((shop.trusted_repos.as_slice(), shop.hidden_repos.as_slice()), (&[SHOP_WEB.to_string()][..], &[SHOP_API.to_string()][..]));
+    assert_eq!(h.state().world.repos("p-shop"), [repo_key(SHOP_WEB)]);
+
+    // A late answer about the folder the project had before changes nothing.
+    h.state_mut().dispatch(vec![Event::SetProjectCwd("p-shop".into(), Some("/home/me/other".into())), held(&[])]);
+    steps(&mut h, 3);
+    assert!(h.state().world.found_repos.is_empty());
+}
+
+#[test]
+fn the_outcome_of_a_merge_is_told_even_if_its_repository_was_hidden_meanwhile() {
+    let dir = temp_dir("several-repos-merge-hidden");
+    let mut h = harness(&dir);
+    shop_of_repos(&mut h);
+    let login = format!("{SHOP_WEB}/.claude/worktrees/login");
+    h.state_mut().dispatch(vec![Event::ReviewWorktree { project: repo_key(SHOP_WEB), path: login.clone() }]);
+    steps(&mut h, 3);
+    answer_review(&mut h, &repo_key(SHOP_WEB), Some(protocol::ReviewSummary { worktree: login, branch: Some("feat/login".into()), ..review_summary(protocol::ReviewState::Ahead) }), None);
+    assert!(click_merge(&mut h, "Fusionner…"));
+    confirm_merge(&mut h, "Fusionner");
+    let [protocol::AgentCmd::Merge { id, key, .. }] = &merges_sent(&h)[..] else { panic!("one merge") };
+    assert_eq!(*key, repo_key(SHOP_WEB), "in the repository reviewed");
+    let id = *id;
+    h.state_mut().dispatch(vec![Event::ShowRepo { project: "p-shop".into(), path: SHOP_WEB.into(), shown: false }]);
+    steps(&mut h, 3);
+    let before = h.state().pending_toasts();
+    let problem = protocol::Problem::GitFailed { detail: "disk full".into() };
+    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Merged { id, key: repo_key(SHOP_WEB), outcome: protocol::MergeOutcome::Failed { problem } })]);
+    steps(&mut h, 3);
+    assert_eq!(h.state().pending_toasts(), before + 1);
+    assert!(h.query_by_label_contains("disk full").is_some());
 }

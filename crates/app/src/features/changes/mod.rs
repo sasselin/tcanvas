@@ -311,6 +311,8 @@ pub struct Changes {
     reviewing: HashSet<RepoKey>,
     /// Each repository's review, kept while its tab shows the working changes.
     reviews: HashMap<RepoKey, review::Review>,
+    /// Merges still running in a repository that went, or was hidden: their outcome is told apart.
+    orphans: HashMap<u64, Box<merge::Draft>>,
     /// Each repository's worktree list: its default branch, and the heads that make a review stale.
     lists: HashMap<RepoKey, WorktreeList>,
     /// Last review request id.
@@ -339,6 +341,7 @@ impl Default for Changes {
             narrowed: HashSet::new(),
             reviewing: HashSet::new(),
             reviews: HashMap::new(),
+            orphans: HashMap::new(),
             lists: HashMap::new(),
             next_id: 0,
             resend_reviews: false,
@@ -432,7 +435,12 @@ impl Changes {
         self.reviews.remove(of);
         self.reviewing.remove(of);
         if let Some(old) = world.viewed_worktrees.remove(of) {
-            self.drop_set(&view_key(of, &old));
+            // A worktree may be a repository of its own here (`shop/main` and `shop/feature`, two
+            // worktrees of one repository): it stays watched, so nothing would be told again.
+            let key = view_key(of, &old);
+            if world.repo_owner(&key).is_none() {
+                self.drop_set(&key);
+            }
         }
         if let Some(path) = path {
             world.viewed_worktrees.insert(of.to_string(), path);
@@ -454,6 +462,11 @@ impl Changes {
         self.view(key, None, world);
         self.forget_review(key);
         self.drop_set(key);
+        let project = repo::project_of(key);
+        if self.chosen.get(project).is_some_and(|k| k == key) {
+            self.chosen.remove(project);
+            self.narrowed.remove(project);
+        }
         world.file_activity.remove(key);
         world.change_counts.remove(key);
         self.recount(repo::project_of(key), world);
@@ -493,8 +506,12 @@ impl Changes {
             }
             world.change_counts.insert(key.clone(), set.files.len());
         }
-        if repo::path_of(&key).is_none() && set.error.is_none() && world.found_repos.get(&key).map_or(&[][..], Vec::as_slice) != set.repos {
-            world.found_repos.insert(key.clone(), set.repos.clone());
+        if repo::path_of(&key).is_none() && set.error.is_none() {
+            for (known, told) in [(&mut world.found_repos, &set.repos), (&mut world.held_repos, &set.repos_held)] {
+                if known.get(&key).map_or(&[][..], Vec::as_slice) != told {
+                    known.insert(key.clone(), told.clone());
+                }
+            }
         }
         let newest = newest(&set);
         self.sets.insert(key.clone(), set);
@@ -544,7 +561,9 @@ impl Changes {
             Event::AgentLost => self.lose_review_requests(),
             Event::ReviewWorktree { project, path } => {
                 let of = self.repo_of_worktree(world, project, path);
-                if !self.review_unsupported && world.repo_owner(&of).is_some_and(|p| p.cwd.is_some()) {
+                // A worktree of none of the repositories shown (a hidden one's): not the folder's own.
+                let known = repo::path_of(&of).is_some() || world.repos(project).is_empty();
+                if known && !self.review_unsupported && world.repo_owner(&of).is_some_and(|p| p.cwd.is_some()) {
                     self.start_review(&of, path, out);
                     self.narrow(&of);
                     out.push(Event::ShowChanges);
@@ -556,7 +575,7 @@ impl Changes {
                 }
             }
             Event::Agent(ev @ (AgentEvent::Review { .. } | AgentEvent::ReviewFiles { .. } | AgentEvent::ReviewDiff { .. })) => self.on_review_event(ev, out),
-            Event::Agent(AgentEvent::Merged { id, key, outcome }) => self.on_merged(*id, key, outcome),
+            Event::Agent(AgentEvent::Merged { id, key, outcome }) => out.extend(self.on_merged(*id, key, outcome)),
             Event::Agent(AgentEvent::MergeInterrupted { record, previous_alive, applied, base_tip, base_checkout, base_dirty }) => {
                 if world.project(repo::project_of(&record.key)).is_some() {
                     let lines = merge::interrupted_lines(record, *previous_alive, *applied, base_tip.as_deref(), base_checkout.as_deref(), *base_dirty);
@@ -568,6 +587,9 @@ impl Changes {
                 out.push(Event::Inform { title: t().merge_interrupted_title.into(), body: (t().merge_record_corrupt)(path, detail) });
             }
             Event::Agent(AgentEvent::Worktrees(list)) => {
+                if repo::path_of(&list.key).is_some() && world.viewed_worktrees.get(&list.key).is_some_and(|v| !list.worktrees.iter().any(|w| !w.bare && review::same_path(&w.path, v))) {
+                    self.view(&list.key, None, world);
+                }
                 if world.repo_owner(&list.key).is_some_and(|p| p.cwd.is_some()) {
                     self.on_worktrees(list, out);
                 }
@@ -600,6 +622,10 @@ impl Changes {
             }
             Event::Agent(AgentEvent::Changes(set)) => {
                 let viewed = || world.viewed_worktrees.iter().any(|(of, path)| view_key(of, path) == set.key);
+                // Late, about the folder the group had before.
+                if repo::path_of(&set.key).is_none() && set.watched.is_some() && set.watched.as_deref() != world.folder_of(&set.key) {
+                    return;
+                }
                 let shown = world.repo_owner(&set.key).is_some() || viewed();
                 if shown && world.project(repo::project_of(&set.key)).is_some_and(|p| p.cwd.is_some()) {
                     self.on_changes(set.clone(), world, out);
@@ -621,6 +647,7 @@ impl Changes {
                 if matches!(ev, Event::SetProjectCwd(_, Some(cwd)) if self.watched.get(id) == Some(cwd)) {
                     return;
                 }
+                world.held_repos.remove(id);
                 for path in world.found_repos.remove(id).unwrap_or_default() {
                     self.forget(&repo::key(id, &path), world);
                 }
@@ -663,7 +690,7 @@ impl Changes {
         self.mode_ui(&mut left, &of, events);
         let several = !world.repos(&project.id).is_empty();
         if several {
-            self.repo_filter_ui(&mut left, world, &project.id, &of, events);
+            self.repo_filter_ui(&mut left, world, &project.id, &of);
         }
         let reviewing = self.reviewing(&of);
         let together = several && !reviewing && !self.narrowed.contains(&project.id);
@@ -682,15 +709,17 @@ impl Changes {
                 let named = viewed.is_none() && world.git_groups.contains(&of);
                 self.list_ui(ui, &key, viewed.map(String::as_str).or(world.folder_of(&of)).unwrap_or_default(), named, events);
             }
+            match world.held_count(&project.id) {
+                0 => {}
+                n => list::note(ui, &(t().repos_held)(n)),
+            }
             ui.add_space(LIST_PAD);
         });
         if together && let Some(now) = self.panel_repo(world) {
             // A file of another repository was just picked.
             key = shown_key(world, &now);
         }
-        // What is left to say about a merge shows whichever repository it is of.
-        let news = world.repos(&project.id).into_iter().find(|k| self.interrupted.contains_key(k)).unwrap_or(of.clone());
-        let top = diff.min.y + self.merge_news_ui(&mut part(ui, "merge-news", diff), &news, reviewing && news == of, world, events);
+        let top = diff.min.y + self.merge_news_ui(&mut part(ui, "merge-news", diff), &of, reviewing, world, events);
         let mut right = part(ui, "changes-right", Rect::from_min_max(pos2(diff.min.x, top), diff.max));
         if reviewing {
             self.review_diff_ui(&mut right, &of, look, events);
@@ -710,22 +739,30 @@ impl Changes {
     /// What there is to say about a merge (running, its outcome and what can follow, one the previous
     /// agent did not finish), above the diff, where lines are long enough for it. It scrolls past a
     /// share of the height: the diff stays in view. Returns the height taken.
-    fn merge_news_ui(&mut self, ui: &mut Ui, project: &str, reviewing: bool, world: &World, events: &mut Vec<Event>) -> f32 {
-        let merging = reviewing && self.reviews.get(project).is_some_and(|r| r.merge.has_news());
-        if !merging && !self.interrupted.contains_key(project) {
+    fn merge_news_ui(&mut self, ui: &mut Ui, of: &str, reviewing: bool, world: &World, events: &mut Vec<Event>) -> f32 {
+        let merging = reviewing && self.reviews.get(of).is_some_and(|r| r.merge.has_news());
+        // One left unfinished shows whichever repository it is of.
+        let several = world.repos(repo::project_of(of));
+        let mut unfinished: Vec<RepoKey> = std::iter::once(of.to_string()).chain(several.iter().filter(|k| *k != of).cloned()).collect();
+        unfinished.retain(|k| self.interrupted.contains_key(k));
+        if !merging && unfinished.is_empty() {
             return 0.0;
         }
         let area = ui.max_rect();
         let frame = Frame::new().inner_margin(Margin { left: DIFF_PAD as i8, right: LIST_PAD as i8, top: LIST_PAD as i8, bottom: LIST_PAD as i8 });
         let shown = ScrollArea::vertical().id_salt("merge-news").max_height(area.height() * NEWS_SHARE).min_scrolled_height(0.0).auto_shrink([false, true]).show(ui, |ui| {
             frame.show(ui, |ui| {
-                if let Some(lines) = self.interrupted.get(project)
-                    && merge::interrupted_ui(ui, lines)
-                {
-                    self.interrupted.remove(project);
-                }
                 if merging {
-                    self.merge_state_ui(ui, world, project, events);
+                    self.merge_state_ui(ui, world, of, events);
+                }
+                for key in &unfinished {
+                    let Some(lines) = self.interrupted.get(key) else { continue };
+                    if !several.is_empty() {
+                        ui.label(widgets::strong(world.repo_name(key), 14.0));
+                    }
+                    if ui.push_id(key, |ui| merge::interrupted_ui(ui, lines)).inner {
+                        self.interrupted.remove(key);
+                    }
                 }
             });
         });
@@ -981,6 +1018,7 @@ mod tests {
             task_settings: Default::default(),
             merge_strategy: None,
             hidden_repos: Vec::new(),
+            trusted_repos: Vec::new(),
         }
     }
 
@@ -1007,6 +1045,8 @@ mod tests {
             commits: vec![],
             repos: vec![],
             repos_omitted: 0,
+            repos_held: vec![],
+            watched: None,
         }
     }
 
@@ -1139,6 +1179,33 @@ mod tests {
         // Another folder: nothing of the first one stays.
         c.handle(&Event::SetProjectCwd("shop".into(), Some("~/other".into())), &mut w, &mut vec![]);
         assert!(w.found_repos.is_empty() && w.change_counts.is_empty() && c.set(API).is_none());
+    }
+
+    #[test]
+    fn a_worktree_that_is_a_repository_here_too_keeps_its_changes() {
+        // `/s/web`, seen from the menu of `/s/api`: two worktrees of one repository.
+        let (mut c, mut w) = several(vec![file("a.rs", 10, 1)], vec![file("w.ts", 20, 1)]);
+        c.handle(&Event::ViewWorktree(API.into(), Some("/s/web".into())), &mut w, &mut vec![]);
+        c.poll(&mut w, &mut vec![]);
+        assert_eq!(c.panel_key(&w).as_deref(), Some(WEB));
+        c.handle(&Event::ViewWorktree(API.into(), None), &mut w, &mut vec![]);
+        let mut out = vec![];
+        c.poll(&mut w, &mut out);
+        assert!(!to_agent(&out).iter().any(|cmd| matches!(cmd, AgentCmd::Unwatch { .. })), "{out:?}");
+        assert!(c.set(WEB).is_some(), "still watched: the agent would tell nothing again");
+    }
+
+    #[test]
+    fn listing_all_the_repositories_leaves_every_review() {
+        let (mut c, mut w) = several(vec![file("a.rs", 30, 1)], vec![file("w.ts", 20, 1)]);
+        for path in ["/s/api/x", "/s/web/x"] {
+            c.handle(&Event::ReviewWorktree { project: "shop".into(), path: path.into() }, &mut w, &mut vec![]);
+        }
+        assert!(c.reviewing(API) && c.reviewing(WEB));
+        c.list_all("shop", &w);
+        assert!(!c.reviewing(API) && !c.reviewing(WEB));
+        assert_eq!(c.listed_repos(&w, "shop"), [API, WEB]);
+        assert_eq!(c.panel_key(&w).as_deref(), Some(API), "modified last");
     }
 
     #[test]

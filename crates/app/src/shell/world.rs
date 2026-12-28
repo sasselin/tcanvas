@@ -220,6 +220,9 @@ pub struct Project {
     /// missing from older layouts).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hidden_repos: Vec<String>,
+    /// Those the agent held (`World::held_repos`) that the user asked to follow all the same.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trusted_repos: Vec<String>,
 }
 
 /// How a group starts its tasks (see `features::tasks::start`).
@@ -472,6 +475,8 @@ pub struct World {
     /// The repositories found in the folder of each project that is outside git, hidden ones included
     /// (absolute paths, kept by the `changes` slice; read them with `shell::repo`).
     pub found_repos: BTreeMap<ProjectId, Vec<String>>,
+    /// Those whose own git configuration runs programs: not shown before the user says so.
+    pub held_repos: BTreeMap<ProjectId, Vec<String>>,
     /// The linked worktrees of each repository of those projects (kept by the `worktrees` slice).
     pub repo_worktrees: BTreeMap<RepoKey, Vec<String>>,
     /// Who works in each of these repositories now (kept by the `repo_work` slice; no entry: nobody).
@@ -798,6 +803,7 @@ impl World {
             task_settings: TaskSettings::default(),
             merge_strategy: None,
             hidden_repos: Vec::new(),
+            trusted_repos: Vec::new(),
         });
         self.touch();
         id
@@ -865,6 +871,7 @@ mod tests {
                 task_settings: Default::default(),
                 merge_strategy: None,
                 hidden_repos: Vec::new(),
+                trusted_repos: Vec::new(),
             });
         }
         let wire = |a: &str, b: &str| Wire { from: a.into(), to: b.into() };
@@ -1066,6 +1073,7 @@ mod tests {
             task_settings: Default::default(),
             merge_strategy: None,
             hidden_repos: Vec::new(),
+            trusted_repos: Vec::new(),
         }
     }
 

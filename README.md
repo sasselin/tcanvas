@@ -447,6 +447,10 @@ The line under the tiles comes from the coding agents' hooks (see "Hooks"): a to
 over, in the repository of the file it touched; a command counts for the repository it names, else for
 the one that agent worked in last. The changes come from git, whoever makes them.
 
+A repository found this way whose own `.git/config` makes git run programs (a filter other than Git LFS's,
+a file system monitor) is not read nor followed: an archive you unpacked there could run code. Tick it
+in the project menu, **Repositories**, if you trust it.
+
 #### Worktree recipe
 
 A fresh worktree lacks what git does not check out (`.env`, installed

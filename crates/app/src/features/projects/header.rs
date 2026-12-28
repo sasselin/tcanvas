@@ -84,6 +84,16 @@ pub struct ReposWanted {
     pub buttons: Vec<[f32; 2]>,
     /// The "+N" button of those left out.
     pub more: f32,
+    /// The one the Changes tab shows, which always has its button.
+    pub kept: Option<usize>,
+}
+
+/// Which of `total` repositories have a button when `n` do, in their order: the first ones, the last
+/// place going to the one `kept` when it would be left out.
+pub fn repos_shown(total: usize, kept: Option<usize>, n: usize) -> Vec<usize> {
+    let n = n.min(total);
+    let kept = kept.filter(|&k| n > 0 && k >= n && k < total);
+    (0..if kept.is_some() { n - 1 } else { n }).chain(kept).collect()
 }
 
 /// The buttons shown.
@@ -97,7 +107,7 @@ pub struct ReposFit {
 impl ReposWanted {
     fn width(&self, f: ReposFit) -> f32 {
         let more = if f.shown < self.buttons.len() { self.more + GAP } else { 0.0 };
-        self.buttons.iter().take(f.shown).map(|b| b[usize::from(!f.branches)] + GAP).sum::<f32>() + more
+        repos_shown(self.buttons.len(), self.kept, f.shown).into_iter().map(|i| self.buttons[i][usize::from(!f.branches)] + GAP).sum::<f32>() + more
     }
 }
 
@@ -467,7 +477,7 @@ impl Projects {
         egui::ScrollArea::vertical().id_salt("terminal-repos").max_height(6.0 * CONTROL_H).show(ui, |ui| {
             for repo in repos {
                 let row = ui.push_id(repo, |ui| widgets::menu_row(ui, Some(Icon::Branch), &menu_name(&world.repo_name(repo)))).inner;
-                if row.on_hover_text(world.folder_of(repo).unwrap_or_default()).clicked() {
+                if row.on_hover_text(widgets::visible_text(world.folder_of(repo).unwrap_or_default())).clicked() {
                     events.push(Event::NewCardIn { repo: repo.clone(), command: None });
                     ui.close();
                 }
@@ -624,8 +634,19 @@ mod tests {
     }
 
     #[test]
+    fn the_repository_shown_always_has_its_button() {
+        assert_eq!(repos_shown(4, None, 2), [0, 1]);
+        assert_eq!(repos_shown(4, Some(1), 2), [0, 1]);
+        assert_eq!(repos_shown(4, Some(3), 2), [0, 3]);
+        assert_eq!(repos_shown(4, Some(3), 1), [3]);
+        assert!(repos_shown(4, Some(3), 0).is_empty());
+        assert_eq!(repos_shown(2, Some(9), 5), [0, 1]);
+    }
+
+    #[test]
     fn the_repositories_lose_their_branches_then_go_to_their_menu() {
-        let repos = ReposWanted { buttons: vec![[220.0, 130.0]; 3], more: 90.0 };
+        // The one shown is the widest, and comes last: its room counts as soon as it takes a place.
+        let repos = ReposWanted { buttons: vec![[220.0, 130.0], [220.0, 130.0], [300.0, 210.0]], more: 90.0, kept: Some(2) };
         let w = Wanted { branch: None, repos: Some(repos), ..wanted() };
         let mut last = fit(5000.0, &w, split, links).repos.unwrap();
         assert_eq!(last, ReposFit { shown: 3, branches: true });

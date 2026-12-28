@@ -178,6 +178,7 @@ fn repositories_of_one_folder_are_merged_cleaned_up_and_forgotten_on_their_own()
         task_settings: Default::default(),
         merge_strategy: None,
         hidden_repos: Vec::new(),
+        trusted_repos: Vec::new(),
     });
     h.state_mut().dispatch(vec![Event::EnterSpace("shop".into())]);
     let trees = |h: &Harness<'_, App>, name: &str| h.state().worktrees.list(&key(name)).map(|l| l.worktrees.len());
