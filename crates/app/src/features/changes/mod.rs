@@ -99,7 +99,7 @@ fn fingerprint(f: &FileChange) -> Fingerprint {
     (f.mtime, f.added, f.removed, f.kind.clone())
 }
 
-/// What the diff area shows: an uncommitted file, or a file of a recent commit (`None`: the first).
+/// What the diff area shows: an uncommitted file, or a recent commit: whole (`None`), or one of its files.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Target {
     File(String),
@@ -237,6 +237,36 @@ impl Answer {
         Answer { patch, commit, truncated, files }
     }
 
+    /// Its file when it has only one: no need to choose between that file and the whole.
+    fn only_file(&self) -> Option<&String> {
+        match self.files.as_slice() {
+            [one] if !self.truncated => Some(&one.path),
+            _ => None,
+        }
+    }
+
+    /// Lines added and removed in all its files (`None`: some were not counted). A binary has none.
+    fn lines(&self) -> Option<(u64, u64)> {
+        if self.truncated || self.files.is_empty() {
+            return None;
+        }
+        self.files.iter().filter(|f| !f.binary).try_fold((0, 0), |(a, r), f| file_lines(f).map(|(added, removed)| (a + added, r + removed)))
+    }
+
+    /// The rows of all its files, one after the other, each under its name.
+    fn whole_rows(&self) -> Vec<rows::Row> {
+        let mut rest = self.patch.files.as_slice();
+        let mut out = Vec::new();
+        for file in &self.files {
+            // A file replaced by a link has two entries, one after the other.
+            let (entries, after) = rest.split_at(rest.iter().take_while(|f| f.path == file.path).count());
+            rest = after;
+            out.push(rows::Row::file(file));
+            out.extend(rows::rows(&entries.iter().collect::<Vec<_>>(), self.truncated && rest.is_empty()));
+        }
+        out
+    }
+
     /// The rows of the file `path` (`None`: of everything, when a single file was asked).
     fn rows(&self, path: Option<&str>) -> Vec<rows::Row> {
         let files: Vec<&diff::FileDiff> = self.patch.files.iter().filter(|f| path.is_none_or(|p| f.path == p)).collect();
@@ -270,22 +300,23 @@ struct DiffView {
 }
 
 impl DiffView {
-    /// The file shown, once known.
+    /// The file shown (`None`: a whole commit).
     fn path(&self) -> Option<&String> {
         match &self.target {
             Target::File(path) => Some(path),
-            Target::Commit { file, .. } => file.as_ref().or_else(|| Some(&self.answer.as_ref()?.files.first()?.path)),
+            Target::Commit { file, .. } => file.as_ref().or_else(|| self.answer.as_ref()?.only_file()),
         }
     }
 
-    /// The rows of the file shown.
+    /// The rows of what is shown.
     fn rows(&self) -> Vec<rows::Row> {
-        let path = match &self.target {
+        let Some(answer) = &self.answer else { return vec![] };
+        match (&self.target, self.path()) {
             // Asked alone; its name may be written another way in the diff (not UTF-8).
-            Target::File(_) => None,
-            Target::Commit { .. } => self.path().map(String::as_str),
-        };
-        self.answer.as_ref().map(|a| a.rows(path)).unwrap_or_default()
+            (Target::File(_), _) => answer.rows(None),
+            (Target::Commit { .. }, Some(path)) => answer.rows(Some(path)),
+            (Target::Commit { .. }, None) => answer.whole_rows(),
+        }
     }
 }
 
@@ -500,10 +531,13 @@ impl Changes {
             Target::Commit { sha, .. } => AgentCmd::ShowCommit { key: key.to_string(), sha: sha.clone() },
         };
         match (same, &target) {
-            // Another file of the commit shown: it is already there.
+            // Another file of the commit shown, or all of them: already there.
             (Some(mut d), Target::Commit { .. }) => {
-                d.target = target;
-                d.page = rows::Page::new(d.rows());
+                // The same again: the reader keeps their place.
+                if d.target != target {
+                    d.target = target;
+                    d.page = rows::Page::new(d.rows());
+                }
                 self.diff = Some(d);
                 return;
             }
@@ -582,6 +616,10 @@ impl Changes {
             Event::Agent(AgentEvent::Hello { review, merge, .. }) => {
                 self.watched.clear();
                 self.lose_review_requests();
+                // Asked to the previous agent, never answered: asked again with its folder's changes.
+                if self.diff.as_ref().is_some_and(|d| d.answer.is_none() && d.problem.is_none()) {
+                    self.diff = None;
+                }
                 self.resend_reviews = true;
                 self.review_unsupported = !review;
                 self.merge_unsupported = !merge;
@@ -908,7 +946,7 @@ fn file_lines(f: &FileChange) -> Option<(u64, u64)> {
     Some((f.added?.into(), f.removed?.into()))
 }
 
-/// What the commit `sha` is, above its file `path`, or above what there is to say about it. `info`:
+/// What the commit `sha` is, above its file `path`, or above all of them (`None`). `info`:
 /// its row in the list, which knows it before the agent has answered.
 fn commit_head(sha: &str, info: Option<&CommitInfo>, answer: Option<&Answer>, path: Option<&String>) -> Head {
     let commit = answer.and_then(|a| a.commit.as_ref());
@@ -916,11 +954,14 @@ fn commit_head(sha: &str, info: Option<&CommitInfo>, answer: Option<&Answer>, pa
     let author = rows::shown(commit.map(|c| c.author.as_str()).or(info.map(|c| c.author.as_str())).unwrap_or_default());
     let detail = (t().commit_by)(&sha[..sha.len().min(7)], &author, &info.map_or_else(|| commit.map(|c| c.date.clone()).unwrap_or_default(), |c| age_label(unix_now(), c.time)));
     let exact = commit.map(|c| format!("\n{}\n{}", c.author_line, c.date)).unwrap_or_default();
-    let file = path.and_then(|p| answer?.files.iter().find(|f| &f.path == p));
+    let lines = answer.and_then(|a| match path {
+        Some(path) => a.files.iter().find(|f| &f.path == path).and_then(file_lines),
+        None => a.lines(),
+    });
     let path = path.map(|p| rows::shown(p));
     let name = path.clone().unwrap_or_else(|| summary.clone());
     let hint = if path.is_some() { format!("{name}\n{summary}{exact}") } else { format!("{name}{exact}") };
-    Head { path, name, detail, hint, lines: file.and_then(file_lines) }
+    Head { path, name, detail, hint, lines }
 }
 
 /// The line above a diff: what it is about, then its options (one column or two, the wrap, and
@@ -1140,6 +1181,34 @@ mod tests {
         let head = commit_head(&info.sha, Some(&info), None, Some(&path));
         assert_eq!(head.name, "src/a<U+000A>b<U+202E>.rs");
         assert!(head.hint.contains("fix <U+202E>txt") && head.detail.contains("Ann<U+200B>"), "{} {}", head.hint, head.detail);
+    }
+
+    #[test]
+    fn a_whole_commit_shows_every_file_under_its_name() {
+        crate::shell::i18n::set(crate::shell::i18n::Lang::En);
+        let link =
+            "diff --git a/l b/l\ndeleted file mode 100644\n--- a/l\n+++ /dev/null\n@@ -1 +0,0 @@\n-text\ndiff --git a/l b/l\nnew file mode 120000\n--- /dev/null\n+++ b/l\n@@ -0,0 +1 @@\n+target\n";
+        let binary = "diff --git a/x.png b/x.png\nindex 1..2 100644\nBinary files a/x.png and b/x.png differ\n";
+        let renamed = "diff --git a/old.rs b/new.rs\nsimilarity index 100%\nrename from old.rs\nrename to new.rs\n";
+        let text = format!("commit x\n\n    S\n\n{}{link}{binary}{renamed}", diff_of("a.rs", "+a\n"));
+        let answer = Answer::read(&text, false);
+        assert_eq!(answer.only_file(), None);
+        let rows = answer.whole_rows();
+        let names: Vec<&str> = rows.iter().filter(|r| matches!(r.kind, rows::Kind::File { .. })).map(|r| r.text.as_str()).collect();
+        assert_eq!(names, ["a.rs", "l", "x.png", "old.rs → new.rs"], "a file replaced by a link is named once");
+        let each: usize = answer.files.iter().map(|f| answer.rows(Some(&f.path)).len() + 1).sum();
+        assert_eq!(rows.len(), each, "all that each file shows alone");
+        assert_eq!(answer.lines(), Some((2, 1)), "a binary has no lines");
+        let head = commit_head("1234567890", None, Some(&answer), None);
+        assert_eq!((head.path, head.name.as_str(), head.lines), (None, "S", Some((2, 1))));
+
+        // Cut: only its last file says so, and its lines are not all known.
+        let cut = Answer::read(&format!("{}{}", diff_of("a.rs", "+a\n"), diff_of("b.rs", "+b")), true);
+        let said = |rows: Vec<rows::Row>| rows.iter().filter(|r| r.text == t().diff_truncated).count();
+        assert_eq!((said(cut.whole_rows()), cut.whole_rows().last().map(|r| r.text.as_str()), cut.lines()), (1, Some(t().diff_truncated), None));
+        // Only one file: it is the whole commit, unless others are missing.
+        assert_eq!(Answer::read(&diff_of("a.rs", "+a\n"), false).only_file().map(String::as_str), Some("a.rs"));
+        assert_eq!(Answer::read(&diff_of("a.rs", "+a\n"), true).only_file(), None);
     }
 
     /// What the agent is asked for `w`, with what it watches already.

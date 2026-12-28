@@ -227,7 +227,7 @@ fn real_terminals_end_to_end() {
         wait(&mut h, "written file seen in the changes", 15, |app| {
             app.changes.set("group").is_some_and(|s| s.git && s.files.iter().any(|f| f.path == "note.txt" && f.kind == protocol::ChangeKind::Untracked && f.added == Some(2)))
         });
-        // Committed with a second file: "Follow" shows the commit, its first file then the other one.
+        // Committed with a second file: "Follow" shows the whole commit, then one file alone.
         type_line(&mut h, "echo three > second.txt");
         wait(&mut h, "second file seen in the changes", 15, |app| app.changes.set("group").is_some_and(|s| s.files.len() == 2));
         let git = |args: &[&str]| {
@@ -237,10 +237,10 @@ fn real_terminals_end_to_end() {
         git(&["add", "."]);
         git(&["commit", "-q", "-m", "Two files"]);
         h.state_mut().dispatch(vec![Event::EnterSpace("group".into()), Event::ShowChanges]);
-        wait(&mut h, "the commit's first file", 15, |app| app.changes.diff_rows().is_some_and(|rows| rows.ends_with(&["+one".into(), "+two".into()])));
+        wait(&mut h, "the whole commit", 15, |app| app.changes.diff_rows().is_some_and(|rows| ["note.txt", "+one", "+two", "second.txt", "+three"].iter().all(|r| rows.iter().any(|row| row == r))));
         h.step();
         h.get_by_label(&(tcanvas::shell::i18n::t().commit_file)("second.txt")).click();
-        wait(&mut h, "its second file", 5, |app| app.changes.diff_rows().is_some_and(|rows| rows.last().is_some_and(|r| r == "+three")));
+        wait(&mut h, "its second file", 5, |app| app.changes.diff_rows().is_some_and(|rows| rows.last().is_some_and(|r| r == "+three") && !rows.iter().any(|r| r == "+one")));
         h.state_mut().dispatch(vec![Event::ToggleChanges]);
         h.step();
     } else {

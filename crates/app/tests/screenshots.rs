@@ -806,6 +806,7 @@ fn changes() {
     h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Diff { key: "p-shop-api".into(), file: sha, text: INDEX_COMMIT.into(), truncated: false, problem: None })]);
     steps(&mut h, 45);
     assert!(h.query_by_label("File of the commit src/sessions/store.rs").is_some() && h.query_by_label("New file.").is_some());
+    assert!(h.query_by_label("All files (2)").is_some());
     h.event(egui::Event::PointerGone);
     save(&mut h, "commit");
 }

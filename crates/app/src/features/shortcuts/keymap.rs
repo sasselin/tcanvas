@@ -277,6 +277,7 @@ pub fn sections() -> Vec<Section> {
                 row(vec![Combo::plain(Input::Click)], tx.key_repo_unpick),
                 row(vec![Combo::plain(Input::Click)], tx.key_repo_work),
                 row(vec![Combo::plain(Input::Click)], tx.key_commit),
+                row(vec![Combo::plain(Input::Click)], tx.key_commit_file),
                 row(vec![Combo::plain(Input::Drag)], tx.key_changes_split),
                 row(vec![Combo::plain(Input::DoubleClick)], tx.key_changes_split_reset),
                 row(vec![Combo::plain(Input::RightClick)], tx.key_task_menu),
