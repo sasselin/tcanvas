@@ -299,3 +299,46 @@ fn a_commit_shows_all_its_files_and_a_merge_its_parents() {
     assert!(parents(&merge) == Some(2) && !merge.contains("diff --"), "{merge}");
     let _ = std::fs::remove_dir_all(&repo);
 }
+
+#[test]
+fn a_folder_of_repositories_tells_them_and_each_is_watched_on_its_own() {
+    if !has_git() {
+        eprintln!("git missing: test skipped");
+        return;
+    }
+    let folder = std::fs::canonicalize(temp_dir("several")).unwrap();
+    let commit = |name: &str| {
+        let repo = folder.join(name);
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("a.txt"), format!("{name}\n")).unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "init"]);
+        repo.display().to_string()
+    };
+    let (api, web) = (commit("api"), commit("web"));
+    // A worktree beside its repository is not one more.
+    git(Path::new(&web), &["worktree", "add", "-q", "-b", "login", "../web-login"]);
+
+    let mut agent = Agent::spawn();
+    agent.wait_for("Hello", |ev| matches!(ev, AgentEvent::Hello { .. }));
+    agent.send(&AgentCmd::Watch { key: "p".into(), path: folder.display().to_string() });
+    let set = agent.wait_changes("p", "the folder", |_| true);
+    assert!(!set.git && set.files.is_empty() && set.error.is_none(), "{set:?}");
+    assert_eq!(set.repos, [api.clone(), web.clone()]);
+
+    for (key, path) in [("api", &api), ("web", &web)] {
+        agent.send(&AgentCmd::Watch { key: key.into(), path: path.clone() });
+        assert!(agent.wait_changes(key, "a clean repository", |s| s.git).files.is_empty());
+    }
+    std::fs::write(folder.join("api/a.txt"), "changed\n").unwrap();
+    std::fs::write(folder.join("plan.md"), "x\n").unwrap();
+    let changed = agent.wait_changes("api", "its change", |s| !s.files.is_empty());
+    assert_eq!(changed.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["a.txt"]);
+    let own = agent.wait_changes("p", "the file outside the repositories", |s| !s.files.is_empty());
+    assert_eq!(own.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["plan.md"], "never those of the repositories");
+    // Another one comes: told by itself.
+    let docs = commit("docs");
+    assert_eq!(agent.wait_changes("p", "the new repository", |s| s.repos.len() == 3).repos, [api, docs, web]);
+    let _ = std::fs::remove_dir_all(&folder);
+}

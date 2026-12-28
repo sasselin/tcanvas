@@ -1012,6 +1012,17 @@ pub struct ChangeSet {
     /// Latest commits of the branch, newest first (empty outside git).
     #[serde(default)]
     pub commits: Vec<CommitInfo>,
+    /// Outside git: the repositories right inside the folder (absolute paths, sorted by name). Their
+    /// files are not in `files`: each one is watched on its own. Empty in git, and from older agents.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repos: Vec<String>,
+    /// How many more there are than `repos` lists.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub repos_omitted: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 /// A recent commit of the watched repository.
@@ -2507,6 +2518,8 @@ mod tests {
             ],
             truncated: false,
             commits: vec![],
+            repos: vec![],
+            repos_omitted: 0,
         });
         assert_eq!(decode::<AgentEvent>(&encode(&ev)).unwrap(), ev);
         let ev = AgentEvent::DirListing(DirListing {
