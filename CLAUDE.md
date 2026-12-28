@@ -121,8 +121,9 @@ Cargo workspace (`Cargo.toml`, edition 2024, resolver 3):
   and `worktrees` key their state by. Resolve a key with `repo_owner` (its project, while it is shown),
   `folder_of`, `repo_name`; give a slice that wants a project `repo::project_of(key)`. Never use a project's id for a git
   action of one of its repositories. Picking one (`PickRepo`,
-  `World::active_repo`: the one the Changes tab lists alone, never the one "Follow" goes to) makes it the
-  folder of every terminal made by hand. `repo_work` tells who works in each (`World::repo_work`) from the
+  `World::active_repo`) makes its folder, or the worktree of it on screen (`active_folder`), that of the
+  terminals made by hand, a split in a title bar excepted (its terminal's repository). Only a click on the
+  repository picks: a review, `ShowWork` and "Follow" change what the Changes tab shows, never the pick. `repo_work` tells who works in each (`World::repo_work`) from the
   activity events, in a line between the tiles and the drawer that is always there in these projects:
   coming and going, it would resize the terminals. `activity` stays the only slice that asks for the
   activity: also while such a project is open (`Activity::poll`).

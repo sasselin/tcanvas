@@ -5167,9 +5167,8 @@ fn choosing_a_file_of_a_commit_shows_only_its_diff() {
     steps(&mut h, 3);
     assert!(h.query_by_label("+dashmap").is_some() && h.query_by_label("+in batches").is_none());
     assert_eq!(h.state().agent_sent().len(), asked, "already there: nothing asked again");
-    // Files written meanwhile do not move the choice, nor does a click on the commit shown.
+    // Files written meanwhile do not move the choice.
     send_commit(&mut h, "Expire in batches", &["src/new.rs", "src/main.rs"], 1);
-    h.get_by_label("Commit Expire in batches").click();
     steps(&mut h, 3);
     assert!(h.query_by_label("+dashmap").is_some());
     // Back to an uncommitted file: the commit folds.
@@ -12820,6 +12819,86 @@ fn a_repository_picked_is_where_new_terminals_open() {
     steps(&mut h, 3);
     new_terminal(&mut h);
     assert_eq!(last(&h), "/home/me/shop");
+}
+
+#[test]
+fn only_a_click_on_a_repository_picks_it() {
+    let dir = temp_dir("several-repos-not-picked");
+    let mut h = harness(&dir);
+    shop_of_repos(&mut h);
+    let picked = |h: &Harness<'_, App>| h.state().world.active_repo("p-shop").cloned();
+    let last = |h: &Harness<'_, App>| h.state().world.cards.last().unwrap().cwd.clone().unwrap_or_default();
+    let login = format!("{SHOP_WEB}/.claude/worktrees/login");
+    // A review, and the line that says who works where, only change what the tab shows.
+    for ev in [Event::ReviewWorktree { project: repo_key(SHOP_WEB), path: login.clone() }, Event::ShowWork { repo: repo_key(SHOP_WEB), path: login.clone() }] {
+        h.state_mut().dispatch(vec![ev]);
+        steps(&mut h, 3);
+        assert_eq!(picked(&h), None);
+        ctrl_shift(&h, Key::N);
+        steps(&mut h, 3);
+        assert_eq!(last(&h), "/home/me/shop");
+    }
+
+    // Picked, with one of its worktrees on screen: there.
+    h.state_mut().dispatch(vec![Event::PickRepo(repo_key(SHOP_WEB)), Event::ViewWorktree(repo_key(SHOP_WEB), Some(login.clone()))]);
+    steps(&mut h, 3);
+    ctrl_shift(&h, Key::N);
+    steps(&mut h, 3);
+    assert_eq!(last(&h), login);
+    // One that opens by itself keeps its own folder.
+    h.state_mut().dispatch(vec![Event::NewCard { project: Some("p-shop".into()), command: None, setup: None, cwd: Some("/elsewhere".into()) }]);
+    steps(&mut h, 3);
+    assert_eq!(last(&h), "/elsewhere");
+
+    // The way out of the activity view through the rail, and a double click from another project, keep it.
+    ctrl_shift(&h, Key::A);
+    steps(&mut h, 3);
+    h.get_by_label_contains("Ouvrir le projet shop").click();
+    steps(&mut h, 3);
+    assert!(!h.state().world.activity_open);
+    assert_eq!(picked(&h), Some(repo_key(SHOP_WEB)));
+    let blog = add_project(&mut h, "blog", Rect::from_min_size(pos2(2000.0, 0.0), Vec2::new(500.0, 300.0)));
+    h.state_mut().dispatch(vec![Event::EnterSpace(blog)]);
+    steps(&mut h, 60);
+    let at = h.get_by_label_contains("Ouvrir le projet shop").rect().center();
+    click_at(&mut h, at);
+    click_at(&mut h, at);
+    steps(&mut h, 3);
+    assert_eq!(picked(&h), Some(repo_key(SHOP_WEB)), "kept across projects, and by a double click");
+
+    // Its menu says the way back.
+    let at = repo_button(&h, "shop-web").center();
+    click_at(&mut h, at);
+    steps(&mut h, 3);
+    h.get_by_label("Revenir à tout le dossier").click();
+    steps(&mut h, 3);
+    assert_eq!(picked(&h), None);
+}
+
+#[test]
+fn a_second_click_on_a_commit_folds_it() {
+    let dir = temp_dir("commit-fold");
+    let mut h = harness(&dir);
+    shop_group(&mut h);
+    let AgentEvent::Changes(set) = changes("p-shop", &[]) else { unreachable!() };
+    let commit = |sha: &str, summary: &str| protocol::CommitInfo { sha: sha.repeat(40), summary: summary.into(), author: "me".into(), time: 10 };
+    let set = protocol::ChangeSet { commits: vec![commit("a", "Totals"), commit("b", "Taxes")], ..set };
+    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Changes(set.clone())), Event::ShowChanges]);
+    steps(&mut h, 3);
+    let selected = |h: &Harness<'_, App>| h.state().changes.selected_target("p-shop").cloned();
+    h.get_by_label("Commit Taxes").click();
+    steps(&mut h, 3);
+    assert!(matches!(selected(&h), Some(tcanvas::features::changes::Target::Commit { sha, .. }) if sha.starts_with('b')));
+    h.get_by_label("Commit Taxes").click();
+    steps(&mut h, 3);
+    assert_eq!(selected(&h), None);
+    // It stays folded when the agent sends the changes again; a third click unfolds it.
+    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Changes(set))]);
+    steps(&mut h, 3);
+    assert_eq!(selected(&h), None);
+    h.get_by_label("Commit Taxes").click();
+    steps(&mut h, 3);
+    assert!(selected(&h).is_some());
 }
 
 #[test]

@@ -110,11 +110,14 @@ impl Changes {
                 let row = self.commit_row(ui, c, now, on);
                 if row.clicked {
                     self.follow = false;
-                    // The one shown keeps the file chosen in it.
-                    if !(on && self.diff.as_ref().is_some_and(|d| d.key == key && d.answer.is_some())) {
+                    if on {
+                        // Again: folded, and nothing shown until something is picked.
+                        self.deselect(key);
+                    } else {
                         self.select(key, Target::Commit { sha: c.sha.clone(), file: None }, events);
                     }
                 }
+                let on = on && !row.clicked;
                 if on && let Some(file) = self.commit_details_ui(ui, key, &c.sha, row.cut, now) {
                     self.follow = false;
                     self.select(key, Target::Commit { sha: c.sha.clone(), file: Some(file) }, events);

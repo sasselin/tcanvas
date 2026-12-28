@@ -74,6 +74,13 @@ impl World {
         self.active_repos.get(project).filter(|key| path_of(key).is_some() && self.repo_owner(key).is_some())
     }
 
+    /// Where a terminal made by hand opens in a project with a repository picked: its folder, or the
+    /// worktree of it that the Changes tab shows.
+    pub fn active_folder(&self, project: &str) -> Option<&str> {
+        let key = self.active_repo(project)?;
+        self.viewed_worktrees.get(key).map(String::as_str).or(path_of(key))
+    }
+
     /// The folder a key names: the repository's, or the project's.
     pub fn folder_of<'a>(&'a self, key: &'a str) -> Option<&'a str> {
         path_of(key).or_else(|| self.project(key)?.cwd.as_deref())

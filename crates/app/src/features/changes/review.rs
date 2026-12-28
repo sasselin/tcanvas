@@ -838,8 +838,9 @@ fn commits_ui(changes: &Changes, ui: &mut Ui, r: &Review, s: &ReviewSummary, now
         // The same commit again, its files lost with the agent: asked again.
         let lost = on && r.commit_files.as_ref().is_some_and(|f| f.id == 0);
         let row = changes.commit_row(ui, shown, now, on);
-        if row.clicked && (!on || lost) {
-            acts.push(Act::Commit(c.sha.clone()));
+        if row.clicked {
+            // Again: folded, the whole branch shown.
+            acts.push(if on && !lost { Act::All } else { Act::Commit(c.sha.clone()) });
         }
         if let Some((sha, commit)) = r.message.as_ref().filter(|(sha, _)| on && sha == &c.sha) {
             message_ui(ui, sha, commit, row.cut);

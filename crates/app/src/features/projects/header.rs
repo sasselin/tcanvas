@@ -451,7 +451,11 @@ impl Projects {
             let galley = widgets::line(ui, t().new_terminal_button, terminal_font(), theme::ON_ACCENT, text + 1.0);
             widgets::text_at(ui, main.min.x + MENU_PAD + MENU_ICON + PLUS_GAP, main.center().y, galley);
         }
-        let add = add.on_hover_text(project.and_then(|p| world.active_repo(&p.id)).map_or_else(|| t().new_terminal_hint.to_string(), |key| (t().new_terminal_in_repo_hint)(&world.repo_name(key))));
+        let hint = match project.and_then(|p| Some((world.active_repo(&p.id)?, world.active_folder(&p.id)?))) {
+            Some((key, folder)) => format!("{}\n{}", (t().new_terminal_in_repo_hint)(&world.repo_name(key)), widgets::visible_text(folder)),
+            None => t().new_terminal_hint.to_string(),
+        };
+        let add = add.on_hover_text(hint);
         if add.clicked() {
             // Reached with Tab and Enter: the keyboard goes to the new terminal.
             add.surrender_focus();

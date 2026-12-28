@@ -238,10 +238,15 @@ fn project_menu(resp: &Response, world: &World, p: &Project, menu: GroupMenu<'_>
 }
 
 /// Opens the project (or frames it again). The second click of a double-click does nothing: opening
-/// a project moves the rows below it, another one may be under the pointer by then.
-fn open_on_click(ui: &Ui, resp: &Response, p: &Project, events: &mut Vec<Event>) {
+/// a project moves the rows below it, another one may be under the pointer by then. On the open one,
+/// with a repository picked: its whole folder again (but the click that leaves the activity view only
+/// does that).
+fn open_on_click(ui: &Ui, resp: &Response, world: &World, p: &Project, events: &mut Vec<Event>) {
     let again = ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary) || i.pointer.button_triple_clicked(egui::PointerButton::Primary));
     if resp.clicked() && !again {
+        if world.space.as_ref() == Some(&p.id) && !world.activity_open && world.active_repo(&p.id).is_some() {
+            events.push(Event::PickRepo(p.id.clone()));
+        }
         events.push(Event::EnterSpace(p.id.clone()));
     }
 }
@@ -330,11 +335,7 @@ impl Rail {
                     if resp.dragged() || resp.drag_stopped() {
                         dragged = Some((k, resp.drag_stopped()));
                     }
-                    open_on_click(ui, &resp, p, events);
-                    if open && resp.clicked() && world.active_repo(&p.id).is_some() {
-                        // Open already: its whole folder again, no repository picked.
-                        events.push(Event::PickRepo(p.id.clone()));
-                    }
+                    open_on_click(ui, &resp, world, p, events);
                     project_menu(&resp, world, p, &mut *menu, events);
                     rects.push(resp.rect);
                     let mut block = resp.rect;
@@ -430,7 +431,7 @@ impl Rail {
                         if open && reveal {
                             resp.scroll_to_me(None);
                         }
-                        open_on_click(ui, &resp, p, events);
+                        open_on_click(ui, &resp, world, p, events);
                         project_menu(&resp, world, p, &mut *menu, events);
                     }
                 });
@@ -523,7 +524,7 @@ fn repo_row(ui: &mut Ui, world: &World, key: &str, events: &mut Vec<Event>) -> R
     }
     let resp = resp.on_hover_text(format!("{}\n{}", widgets::visible_text(world.folder_of(key).unwrap_or_default()), t().pick_repo_hint));
     if resp.clicked() {
-        events.push(Event::ViewWorktree(key.to_string(), None));
+        events.extend([Event::ViewWorktree(key.to_string(), None), Event::PickRepo(key.to_string())]);
     }
     rect
 }

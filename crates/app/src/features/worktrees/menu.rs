@@ -224,7 +224,7 @@ impl Worktrees {
             let words = b.elsewhere.words();
             let label = (t().repo_a11y)(&b.name, &b.branch, b.changes);
             let label = std::iter::once(label).chain(b.working.then(|| t().repo_working.to_string())).chain(words.clone()).collect::<Vec<_>>().join(", ");
-            // The one picked is where terminals open: said by its outline, and to assistive tools.
+            // The one picked is where terminals open: said by its fill and outline, and to assistive tools.
             let picked = world.active_repo(&p.id) == Some(key);
             let label = if picked { format!("{label}, {}", t().repo_picked) } else { label };
             let button = widgets::area_button(ui, Id::unique(("branch-button", key)), vec2(b.width(fit.branches), CONTROL_H), &label);
@@ -232,10 +232,14 @@ impl Worktrees {
                 events.push(Event::PickRepo(key.clone()));
             }
             let rect = button.rect;
-            let outline = if picked { Stroke::new(1.5, theme::FOCUS) } else { Stroke::new(1.0, theme::LINE) };
-            ui.painter().rect_stroke(rect, CornerRadius::same(theme::RADIUS), outline, StrokeKind::Inside);
+            if picked && !button.hovered() {
+                ui.painter().rect_filled(rect, CornerRadius::same(theme::RADIUS), theme::SURFACE_HI);
+            }
+            if !button.has_focus() {
+                ui.painter().rect_stroke(rect, CornerRadius::same(theme::RADIUS), Stroke::new(1.0, if picked { theme::FOCUS } else { theme::LINE }), StrokeKind::Inside);
+            }
             let (mut x, y) = (rect.min.x + PAD, rect.center().y);
-            widgets::icon_at(ui, x, y, ICON, Icon::Branch, theme::TEXT_DIM);
+            widgets::icon_at(ui, x, y, ICON, Icon::Branch, if picked { theme::FOCUS } else { theme::TEXT_DIM });
             x += ICON;
             if b.working {
                 widgets::status_mark(ui.painter(), pos2(x + GAP + MARK / 2.0, y), MARK, Some(protocol::TermStatus::Running));
@@ -256,7 +260,7 @@ impl Worktrees {
             let hint = [widgets::visible_text(world.folder_of(key).unwrap_or_default()), b.branch]
                 .into_iter()
                 .chain(words)
-                .chain([t().pick_repo_hint.to_string(), t().branch_button_hint.to_string()])
+                .chain([t().pick_repo_button_hint.to_string(), t().branch_button_hint.to_string()])
                 .collect::<Vec<_>>()
                 .join("\n");
             let button = button.on_hover_text(hint);
@@ -279,8 +283,8 @@ impl Worktrees {
                     let b = self.repo_button(ui, world, key);
                     let text = [b.name.as_str(), &b.branch, &b.count].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("  ");
                     let row = ui.push_id(key, |ui| widgets::menu_row(ui, Some(Icon::Branch), &widgets::elide_middle(&text, 40))).inner;
-                    if row.on_hover_text(t().show_repo_hint).clicked() {
-                        events.push(Event::ViewWorktree(key.to_string(), None));
+                    if row.on_hover_text(t().pick_repo_hint).clicked() {
+                        events.extend([Event::ViewWorktree(key.to_string(), None), Event::PickRepo(key.to_string())]);
                         ui.close();
                     }
                 }
@@ -311,6 +315,11 @@ impl Worktrees {
             widgets::menu_rule(ui);
             if repo::path_of(key).is_some() && widgets::menu_row(ui, Some(Icon::Plus), t().new_terminal_here).clicked() {
                 events.push(Event::NewCardIn { repo: key.to_string(), command: None });
+                ui.close();
+            }
+            let project = repo::project_of(key);
+            if world.active_repo(project).is_some_and(|k| k == key) && widgets::menu_row(ui, Some(Icon::Folder), t().unpick_repo).on_hover_text(t().unpick_repo_hint).clicked() {
+                events.push(Event::PickRepo(project.to_string()));
                 ui.close();
             }
             open_create = widgets::menu_row(ui, Some(Icon::Plus), t().new_worktree_menu).on_hover_text(t().new_worktree_hint).clicked();

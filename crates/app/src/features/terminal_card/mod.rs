@@ -1378,10 +1378,10 @@ impl TerminalCards {
         project.and_then(|p| world.project(p)).or_else(|| world.open_group()).or(world.projects.first()).map(|p| p.id.clone())
     }
 
-    /// The folder of the repository picked in the project a new terminal is born in, if there is one.
+    /// The folder of the repository picked (`World::active_folder`) in the project a new terminal is born in, if there is one.
     fn picked_folder(world: &World, project: Option<&str>) -> Option<String> {
         let project = Self::project_for(world, project)?;
-        world.active_repo(&project).and_then(|key| repo::path_of(key)).map(String::from)
+        world.active_folder(&project).map(String::from)
     }
 
     /// Whether a new terminal in `project` waits for the user to choose its place: only when asked

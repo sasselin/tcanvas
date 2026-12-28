@@ -255,10 +255,10 @@ coding agent hooks), `tcanvas-agent hooks [bash|zsh]` (print the hooks without i
 | Folder in the header | **Link a folder**: a picker that browses WSL (breadcrumb, home and parent folder, recent folders, filter, git marker, editable path), opened on the folder of one of the project's terminals; **Unlink** removes it |
 | **Changes n** · **Tasks n**, at the bottom | Open the panel above the status bar on the changed files, the recent commits and their diffs, live · on the project's tasks (`Ctrl+Shift+T`). One at a time; click again, or **Close**, to close it |
 | The panel's top edge: drag it · **double-click** it | Resize it (kept after a restart) · back to the default size. **Enlarge** gives it most of the room. It always leaves some to the tiles |
-| Project on a **folder of several repositories** | Its buttons in the header (**+n repositories** when they do not all fit): the branch menu of each · its rows in the rail: its changes · **All** or a repository in the Changes panel: list them together, or one alone with its commits · project menu, **Repositories**: which ones are shown |
+| Project on a **folder of several repositories** | Its buttons in the header (**+n repositories** when they do not all fit): pick it (new terminals open there) and its branch menu · its rows in the rail: pick it, its changes · the project's row in the rail: none picked, the whole folder again · **All** or a repository in the Changes panel: list them together, or one alone with its commits · project menu, **Repositories**: which ones are shown |
 | Line under the tiles of such a project | Who works in each repository now, and the last thing done; a click shows the changes there (in the agent's worktree, if it works in one) |
 | Changes panel: drag the line between the list and the diff · **double-click** it | Resize them · back to the default size (kept after a restart) |
-| A commit in the Changes panel · one of its files | Unfold its message and its files, the first one shown · show the diff of that file |
+| A commit in the Changes panel · one of its files | Unfold its message and its files, the first one shown (again: fold it) · show the diff of that file |
 | **Show all** *n* in the Changes panel | List every uncommitted file, not only the first five (the one shown is always listed) |
 | Drag over the lines of a diff | Select them: copying takes their text, without line numbers nor signs. Side by side, the selection stays on the side it started on |
 | **Unified** · **Side by side** in the Changes panel | Show removed and added lines in one column · the old text on the left, the new one on the right (kept after a restart). Both sides scroll together |
@@ -405,7 +405,7 @@ fetched.
 
 The arrow next to the **Terminal** button opens a terminal that runs one of the project's
 **commands** (`claude`, `npm run dev`...): the command runs once, through your shell, in
-the project's folder, and the shell stays when it ends. **Quick messages** are a project's canned
+the project's folder (or the repository picked), and the shell stays when it ends. **Quick messages** are a project's canned
 texts ("Commit your changes with a clear message"): right-click a terminal's title bar, **Send a
 message**, and the text is typed into that terminal as one paste, followed by Enter if the message
 asks for it.
@@ -442,7 +442,9 @@ Link a project to a folder that is not in git itself but holds repositories (`sh
 itself, and a worktree next to its repository is not counted twice. Each has its own branch button,
 worktrees, review, merge and cleanup: nothing done in one touches another. Click a repository
 (its button in the header, its row in the rail or in the Changes panel) to pick it: its changes show
-alone and new terminals open in it, until **All** or a click on the project's row in the rail. With none
+alone and new terminals open in it (in the worktree shown, if it is one of its worktrees), until **All**,
+**Back to the whole folder** in its menu, or a click on the project's row in the rail. **Split right** and
+**down** in a title bar stay in the repository of that terminal. With none
 picked they open in the whole folder. The arrow next to **Terminal** also says where, for one terminal,
 or opens **One Claude per repository**.
 

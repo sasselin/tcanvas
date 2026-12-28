@@ -307,6 +307,9 @@ pub struct Changes {
     chosen: BTreeMap<ProjectId, RepoKey>,
     /// The groups whose tab lists the chosen repository alone.
     narrowed: HashSet<ProjectId>,
+    /// The repository the user picked in each: new terminals open there. A review, or the line that says
+    /// who works where, narrows the tab without picking.
+    picked: BTreeMap<ProjectId, RepoKey>,
     /// Repositories whose tab shows their review (for this session only).
     reviewing: HashSet<RepoKey>,
     /// Each repository's review, kept while its tab shows the working changes.
@@ -339,6 +342,7 @@ impl Default for Changes {
             last_panel: None,
             chosen: BTreeMap::new(),
             narrowed: HashSet::new(),
+            picked: BTreeMap::new(),
             reviewing: HashSet::new(),
             reviews: HashMap::new(),
             orphans: HashMap::new(),
@@ -396,9 +400,8 @@ impl Changes {
         if world.reviewed_worktrees != reviewed {
             world.reviewed_worktrees = reviewed;
         }
-        let active: BTreeMap<ProjectId, RepoKey> = self.chosen.iter().filter(|(p, _)| self.narrowed.contains(*p)).map(|(p, k)| (p.clone(), k.clone())).collect();
-        if world.active_repos != active {
-            world.active_repos = active;
+        if world.active_repos != self.picked {
+            world.active_repos = self.picked.clone();
         }
         if world.shown_repos != self.chosen {
             world.shown_repos = self.chosen.clone();
@@ -451,6 +454,14 @@ impl Changes {
         }
     }
 
+    /// Nothing selected any more in this folder.
+    fn deselect(&mut self, key: &str) {
+        self.selected.remove(key);
+        if self.diff.as_ref().is_some_and(|d| d.key == key) {
+            self.diff = None;
+        }
+    }
+
     /// Drops the changes of a folder, its selection and its diff.
     fn drop_set(&mut self, key: &str) {
         self.sets.remove(key);
@@ -470,6 +481,9 @@ impl Changes {
         if self.chosen.get(project).is_some_and(|k| k == key) {
             self.chosen.remove(project);
             self.narrowed.remove(project);
+        }
+        if self.picked.get(project).is_some_and(|k| k == key) {
+            self.picked.remove(project);
         }
         world.file_activity.remove(key);
         world.change_counts.remove(key);
@@ -616,7 +630,7 @@ impl Changes {
                 out.push(Event::ViewWorktree(repo.clone(), view));
             }
             Event::PickRepo(key) => match repo::path_of(key) {
-                Some(_) if world.repo_owner(key).is_some() => self.narrow(key),
+                Some(_) if world.repo_owner(key).is_some() => self.pick(key),
                 Some(_) => {}
                 None => self.list_all(key, world),
             },
@@ -663,6 +677,7 @@ impl Changes {
                 self.forget(id, world);
                 self.chosen.remove(id);
                 self.narrowed.remove(id);
+                self.picked.remove(id);
             }
             _ => {}
         }

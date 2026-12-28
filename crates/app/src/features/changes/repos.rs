@@ -55,6 +55,18 @@ impl Changes {
         self.narrowed.insert(project);
     }
 
+    /// Picks this repository: shown alone, and where new terminals open.
+    pub(super) fn pick(&mut self, of: &str) {
+        self.narrow(of);
+        // The group's own folder, outside its repositories, is where they open anyway.
+        let project = repo::project_of(of).to_string();
+        if repo::path_of(of).is_some() {
+            self.picked.insert(project, of.to_string());
+        } else {
+            self.picked.remove(&project);
+        }
+    }
+
     /// The repository a worktree is of, among those of a group (`project`: its id, or already the
     /// repository's key).
     pub(super) fn repo_of_worktree(&self, world: &World, project: &str, path: &str) -> RepoKey {
@@ -101,12 +113,14 @@ impl Changes {
         if of == project { t().outside_repos.to_string() } else { world.repo_name(of) }
     }
 
-    /// Lists every repository together: by their working changes only, so no review stays open.
+    /// Lists every repository together, none picked: by their working changes only, so no review stays
+    /// open.
     pub(super) fn list_all(&mut self, project: &str, world: &World) {
         for key in self.repos_of(world, project) {
             self.reviewing.remove(&key);
         }
         self.narrowed.remove(project);
+        self.picked.remove(project);
         if self.follow {
             self.choose_newest(project, world);
         }
@@ -131,7 +145,7 @@ impl Changes {
                         ui.end_row();
                     }
                     let resp = ui.push_id(key, |ui| widgets::segment(ui, on, true, &widgets::elide_middle(name, 28))).inner;
-                    if resp.on_hover_text(widgets::visible_text(world.folder_of(key).unwrap_or_default())).clicked() {
+                    if resp.on_hover_text(format!("{}\n{}", widgets::visible_text(world.folder_of(key).unwrap_or_default()), t().repo_alone_hint)).clicked() {
                         picked = Some(Some(key.clone()));
                     }
                 }
@@ -139,7 +153,7 @@ impl Changes {
         });
         ui.add_space(4.0);
         match picked {
-            Some(Some(key)) => self.narrow(&key),
+            Some(Some(key)) => self.pick(&key),
             Some(None) => self.list_all(project, world),
             None => {}
         }
@@ -158,7 +172,7 @@ impl Changes {
             };
             let branch = widgets::visible_text(set.branch.as_deref().or(set.detached.then_some(t().detached_head)).unwrap_or_default());
             if group_row(ui, &of, &label, &branch, &set, &widgets::visible_text(set.root.as_deref().unwrap_or_default())) {
-                self.narrow(&of);
+                self.pick(&of);
             }
             if let Some(problem) = &set.error {
                 note(ui, &t().problem(problem));
