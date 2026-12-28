@@ -125,6 +125,8 @@ struct RepoButton {
     branch: String,
     count: String,
     changes: usize,
+    /// Why its folder cannot be read.
+    problem: Option<String>,
     elsewhere: Elsewhere,
     /// An agent works in it.
     working: bool,
@@ -204,11 +206,19 @@ impl Worktrees {
         let branch = widgets::visible_text(&list.map(|l| summary(l, world.folder_of(key)).0).unwrap_or_default());
         let elsewhere = list.map(|l| Elsewhere::of(l, world)).unwrap_or_default();
         let name = world.repo_name(key);
+        let problem = world.folder_problems.get(key).map(|p| t().problem(p));
         let changes = world.change_counts.get(key).copied().unwrap_or_default();
-        let count = if changes > 0 { format!("±{changes}") } else { String::new() };
+        // Its folder cannot be read (deleted, say): never "all committed".
+        let count = if problem.is_some() {
+            "!".to_string()
+        } else if changes > 0 {
+            format!("±{changes}")
+        } else {
+            String::new()
+        };
         let part = |text: &str, font: &FontId, max: f32| if text.is_empty() { 0.0 } else { GAP + widgets::text_width(ui, text, font).ceil().min(max) };
         let widths = [part(&name, &strong(), REPO_NAME_MAX), part(&branch, &font(), REPO_BRANCH_MAX), part(&count, &small(), f32::INFINITY)];
-        RepoButton { name, branch, count, changes, elsewhere, working: world.repo_work.contains_key(key), widths }
+        RepoButton { name, branch, count, changes, problem, elsewhere, working: world.repo_work.contains_key(key), widths }
     }
 
     /// The buttons of the open project's repositories, each with its branch menu, then "+N" for those
@@ -223,7 +233,10 @@ impl Worktrees {
         for key in shown {
             let b = self.repo_button(ui, world, key);
             let words = b.elsewhere.words();
-            let label = (t().repo_a11y)(&b.name, &b.branch, b.changes);
+            let label = match &b.problem {
+                Some(problem) => (t().repo_problem_a11y)(&b.name, problem),
+                None => (t().repo_a11y)(&b.name, &b.branch, b.changes),
+            };
             let label = std::iter::once(label).chain(b.working.then(|| t().repo_working.to_string())).chain(words.clone()).collect::<Vec<_>>().join(", ");
             // The one picked is where terminals open: said by its fill and outline, and to assistive tools.
             let picked = world.active_repo(&p.id) == Some(key);
@@ -246,7 +259,11 @@ impl Worktrees {
                 widgets::status_mark(ui.painter(), pos2(x + GAP + MARK / 2.0, y), MARK, Some(protocol::TermStatus::Running));
                 x += GAP + MARK;
             }
-            let parts = [(&b.name, strong(), theme::TEXT, true), (&b.branch, font(), theme::TEXT_DIM, fit.branches), (&b.count, small(), theme::TEXT_DIM, true)];
+            let parts = [
+                (&b.name, strong(), theme::TEXT, true),
+                (&b.branch, font(), theme::TEXT_DIM, fit.branches),
+                (&b.count, small(), if b.problem.is_some() { theme::FAILED } else { theme::TEXT_DIM }, true),
+            ];
             for ((text, font, color, on), width) in parts.into_iter().zip(b.widths) {
                 if on && width > 0.0 {
                     let text = widgets::elide_to_width(text, width - GAP, widgets::elide_middle, |s| widgets::text_width(ui, s, &font));

@@ -586,7 +586,7 @@ impl Projects {
                 self.add_repo = None;
                 return;
             };
-            match dialog.ui(ctx, &p.name, world.new_repo_place(&p.id).as_deref(), self.cannot_add) {
+            match dialog.ui(ctx, &p.name, world.new_repo_place(&p.id).as_deref(), world.folder_problems.get(&p.id), self.cannot_add) {
                 Some(Act::Cancel) => self.add_repo = None,
                 Some(Act::Browse) => {
                     let id = p.id.clone();

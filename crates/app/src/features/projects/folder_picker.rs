@@ -11,6 +11,9 @@ use crate::shell::theme;
 use crate::shell::widgets;
 use crate::shell::world::ProjectId;
 
+/// What the window keeps for all but the list: the title, the path, the shortcuts, the buttons.
+const AROUND_LIST: f32 = 310.0;
+
 const GIT: Color32 = theme::TEXT_DIM;
 /// A linked worktree: another checkout of a repository listed elsewhere.
 const WORKTREE: Color32 = theme::FOCUS;
@@ -199,7 +202,9 @@ impl FolderPicker {
         if filter.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && visible.len() == 1 {
             *choice = Some(Choice::Navigate(join(&current, &visible[0].name)));
         }
-        ScrollArea::vertical().id_salt("folder-picker-list").max_height(300.0).min_scrolled_height(300.0).auto_shrink([false, false]).show(ui, |ui| {
+        // Its buttons stay in view in the smallest window.
+        let height = (ui.ctx().content_rect().height() - AROUND_LIST).clamp(60.0, 300.0);
+        ScrollArea::vertical().id_salt("folder-picker-list").max_height(height).min_scrolled_height(height).auto_shrink([false, false]).show(ui, |ui| {
             if self.pending.is_some() {
                 ui.label(RichText::new(t().loading).color(theme::TEXT_DIM));
                 return;

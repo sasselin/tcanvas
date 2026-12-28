@@ -13209,6 +13209,43 @@ fn the_outcome_of_a_merge_is_told_even_if_a_repository_was_added_meanwhile() {
 }
 
 #[test]
+fn a_folder_that_went_is_said_and_the_picker_fits_the_smallest_window() {
+    let dir = temp_dir("add-repo-gone");
+    let mut h = harness(&dir);
+    shop_of_repos(&mut h);
+    let gone = |key: &str, path: &str| {
+        let Event::Agent(AgentEvent::Changes(set)) = shop_repos(&[]) else { unreachable!() };
+        let error = Some(protocol::Problem::DirNotFound { path: path.into() });
+        Event::Agent(AgentEvent::Changes(protocol::ChangeSet { key: key.into(), root: None, error, ..set }))
+    };
+    h.state_mut().dispatch(vec![Event::AddRepo { project: "p-shop".into(), path: "/home/me/site".into() }]);
+    steps(&mut h, 3);
+    h.state_mut().dispatch(vec![gone(&repo_key("/home/me/site"), "/home/me/site")]);
+    steps(&mut h, 3);
+    assert!(h.query_by_label_contains("Dépôt site : ").is_some());
+    assert!(h.query_by_label_contains("Dépôt site, ").is_none(), "never all committed");
+
+    // The project's own folder: the dialog says why nothing can go there.
+    h.state_mut().dispatch(vec![Event::SetProjectCwd("p-shop".into(), Some("/home/me/away".into()))]);
+    steps(&mut h, 3);
+    h.state_mut().dispatch(vec![gone("p-shop", "/home/me/away")]);
+    steps(&mut h, 3);
+    h.get_by_label(&project_menu("shop")).click();
+    steps(&mut h, 3);
+    h.get_by_label("Ajouter un dépôt…").click();
+    steps(&mut h, 5);
+    assert!(h.query_by_label("En attente de l'agent…").is_none());
+    assert!(h.query_all_by_label_contains("/home/me/away").next().is_some());
+
+    h.set_size(Vec2::new(640.0, 400.0));
+    steps(&mut h, 3);
+    h.get_by_label("Déjà ici…").click();
+    steps(&mut h, 5);
+    let add = h.get_by_label("Ajouter ce dépôt").rect();
+    assert!(add.max.y <= 400.0, "{add:?}");
+}
+
+#[test]
 fn the_strip_tells_what_one_agent_does_in_each_repository() {
     use protocol::{ActivityKind, ActivityTarget};
     let dir = temp_dir("several-repos-strip");

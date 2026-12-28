@@ -76,7 +76,7 @@ impl AddRepo {
 
     /// `place`: the folder it goes in (`None`: the agent has not told yet). Escape or a click outside:
     /// closed, and what was asked goes on.
-    pub fn ui(&mut self, ctx: &egui::Context, group: &str, place: Option<&str>, too_old: bool) -> Option<Act> {
+    pub fn ui(&mut self, ctx: &egui::Context, group: &str, place: Option<&str>, problem: Option<&Problem>, too_old: bool) -> Option<Act> {
         let mut act = None;
         let modal = Modal::new(Id::unique("add-repo")).show(ctx, |ui| {
             ui.set_width(520.0);
@@ -117,7 +117,7 @@ impl AddRepo {
             };
             let says = match (&wanted, place) {
                 _ if too_old => t().add_repo_too_old.to_string(),
-                (_, None) => t().waiting_for_agent.to_string(),
+                (_, None) => problem.map_or_else(|| t().waiting_for_agent.to_string(), |p| t().problem(p)),
                 (Some(repo), Some(place)) => (t().add_repo_goes_to)(&widgets::visible_text(&join(place, repo.name()))),
                 (None, Some(place)) if empty => (t().add_repo_goes_in)(&widgets::visible_text(place)),
                 (None, _) if self.mode == Mode::New => t().add_repo_bad_name.to_string(),

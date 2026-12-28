@@ -484,6 +484,8 @@ pub struct World {
     /// Each project's folder as the agent resolved it (the top of its repository when it is in git), and
     /// whether it is in git (kept by the `changes` slice).
     pub roots: BTreeMap<ProjectId, (String, bool)>,
+    /// Why the agent cannot read a watched folder, by repository key (kept by the `changes` slice).
+    pub folder_problems: BTreeMap<RepoKey, protocol::Problem>,
     /// Where a new repository of each project can go (`ChangeSet::place`).
     pub places: BTreeMap<ProjectId, String>,
     /// The linked worktrees of each repository of those projects (kept by the `worktrees` slice).

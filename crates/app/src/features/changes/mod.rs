@@ -485,6 +485,7 @@ impl Changes {
             self.picked.remove(project);
         }
         world.file_activity.remove(key);
+        world.folder_problems.remove(key);
         world.change_counts.remove(key);
         self.recount(repo::project_of(key), world);
     }
@@ -536,6 +537,12 @@ impl Changes {
                     known.insert(key.clone(), told.clone());
                 }
             }
+        }
+        if own {
+            match &set.error {
+                Some(problem) => world.folder_problems.insert(key.clone(), problem.clone()),
+                None => world.folder_problems.remove(&key),
+            };
         }
         let newest = newest(&set);
         self.sets.insert(key.clone(), set);
