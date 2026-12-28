@@ -108,6 +108,7 @@ fn command_card(h: &mut Harness<'_, App>, folder: &str, command: &str) -> String
             merge_strategy: None,
             hidden_repos: Vec::new(),
             trusted_repos: Vec::new(),
+            added_repos: Vec::new(),
         };
         h.state_mut().world.projects.push(group);
     }

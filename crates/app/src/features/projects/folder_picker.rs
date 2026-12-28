@@ -26,6 +26,10 @@ pub enum Choice {
     /// Go into this folder (requests its listing from the agent).
     Navigate(String),
     Link(String),
+    /// This repository joins the project (`adding`).
+    Add(String),
+    /// From linking to adding a repository.
+    AddInstead,
     Unlink,
     Cancel,
 }
@@ -35,6 +39,10 @@ pub struct FolderPicker {
     pub title: String,
     /// The group already has a folder: also offer to unlink it.
     pub linked: bool,
+    /// Looks for a repository to add to the group, its folder left as it is.
+    pub adding: bool,
+    /// Repositories the group has already (`adding`).
+    pub present: Vec<String>,
     /// Path field, editable (Enter: go there).
     pub input: String,
     /// Requested path whose listing we are waiting for.
@@ -67,7 +75,8 @@ impl FolderPicker {
     /// Opens the picker on `start` (empty: home folder); returns the command to send.
     pub fn open(project: ProjectId, title: String, linked: bool, start: &str, shortcuts: Vec<String>) -> (Self, AgentCmd) {
         let start = if start.trim().is_empty() { "~".to_string() } else { start.trim().to_string() };
-        let picker = Self { project, title, linked, input: start.clone(), pending: Some(start.clone()), listing: None, filter: String::new(), shortcuts, fresh: true };
+        let picker =
+            Self { project, title, linked, adding: false, present: Vec::new(), input: start.clone(), pending: Some(start.clone()), listing: None, filter: String::new(), shortcuts, fresh: true };
         (picker, AgentCmd::ListDir { path: start })
     }
 
@@ -230,6 +239,37 @@ impl FolderPicker {
                 None => return,
             };
         });
+        if self.adding {
+            // A repository only, by its top folder, and not one that is there already.
+            let top = target.filter(|_| git.is_some());
+            let present = top.as_ref().is_some_and(|t| self.present.contains(t));
+            ui.horizontal(|ui| {
+                let add = ui.add_enabled(top.is_some() && !present, widgets::primary(None, t().add_this_repo));
+                let why = if present { t().repo_already_there } else { t().pick_a_repo };
+                if add.on_disabled_hover_text(why).clicked()
+                    && let Some(path) = top
+                {
+                    *choice = Some(Choice::Add(path));
+                }
+                if ui.button(t().cancel).clicked() {
+                    *choice = Some(Choice::Cancel);
+                }
+                ui.label(
+                    RichText::new(if present {
+                        t().repo_already_there
+                    } else if git.is_none() {
+                        t().pick_a_repo
+                    } else {
+                        ""
+                    })
+                    .color(theme::TEXT_DIM),
+                );
+            });
+            return;
+        }
+        if self.linked && ui.link(t().add_repo_instead).on_hover_text(t().add_repo_instead_hint).clicked() {
+            *choice = Some(Choice::AddInstead);
+        }
         ui.horizontal(|ui| {
             let link = widgets::primary(None, t().link_folder);
             if ui.add_enabled(target.is_some(), link).clicked()

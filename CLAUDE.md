@@ -111,7 +111,9 @@ Cargo workspace (`Cargo.toml`, edition 2024, resolver 3):
   `rows.rs` (those lines on screen), `list.rs` (files and commits); command
   templates and quick messages in `projects`.
   A slice owns its state, UI, logic and its unit tests.
-- **A project may hold several repositories** (`shell/repo.rs`): when its folder is outside git, the
+- **A project may hold several repositories** (`shell/repo.rs`): those the user added wherever they are
+  (`Project::added_repos`, `World::all_repos`: the project's own folder joins them when it is one, and its
+  id then names no repository any more), and, when its folder is outside git, those found in it: the
   agent lists the repositories right inside it (`ChangeSet::repos`, `changes::repos_in`; at most 20),
   kept in `World::found_repos`; `World::repos` leaves out those hidden (`Project::hidden_repos`) and
   those held: a repository found, not linked by the user, whose own configuration makes git run programs
@@ -366,6 +368,9 @@ pull request with what was done about each (fixed, or why not).
   base's worktree; it is prepared in the agent's private worktree, and the branch's worktree is
   never written. Nothing is undone there automatically: a failed fast-forward is reported, with
   the commands to finish or go back. Nothing is ever pushed or fetched.
+- Adding a repository (`AgentCmd::AddRepo`, `agent/features/add_repo.rs`) runs `git init` or `git clone` only,
+  by the user's click, on a name and an address checked on both sides (`protocol::add_repo`: no path, no
+  option, no transport that runs a command), never inside a repository nor over existing files.
 - Cleanup deletes only after the user's confirmation, and never forces git (`--force`, `-D`).
 - Task text and command text are data: never spliced into a command line. A task reaches its
   command only as exported variables (`TCANVAS_TASK`, `TCANVAS_TASK_REF`, `TCANVAS_TASK_TITLE`,

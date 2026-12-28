@@ -223,6 +223,10 @@ pub struct Project {
     /// Those the agent held (`World::held_repos`) that the user asked to follow all the same.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub trusted_repos: Vec<String>,
+    /// Repositories the user added to the project wherever they are (absolute paths), besides those
+    /// found in its folder.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub added_repos: Vec<String>,
 }
 
 /// How a group starts its tasks (see `features::tasks::start`).
@@ -477,6 +481,9 @@ pub struct World {
     pub found_repos: BTreeMap<ProjectId, Vec<String>>,
     /// Those whose own git configuration runs programs: not shown before the user says so.
     pub held_repos: BTreeMap<ProjectId, Vec<String>>,
+    /// Each project's folder as the agent resolved it (the top of its repository when it is in git), and
+    /// whether it is in git (kept by the `changes` slice).
+    pub roots: BTreeMap<ProjectId, (String, bool)>,
     /// The linked worktrees of each repository of those projects (kept by the `worktrees` slice).
     pub repo_worktrees: BTreeMap<RepoKey, Vec<String>>,
     /// Who works in each of these repositories now (kept by the `repo_work` slice; no entry: nobody).
@@ -807,6 +814,7 @@ impl World {
             merge_strategy: None,
             hidden_repos: Vec::new(),
             trusted_repos: Vec::new(),
+            added_repos: Vec::new(),
         });
         self.touch();
         id
@@ -875,6 +883,7 @@ mod tests {
                 merge_strategy: None,
                 hidden_repos: Vec::new(),
                 trusted_repos: Vec::new(),
+                added_repos: Vec::new(),
             });
         }
         let wire = |a: &str, b: &str| Wire { from: a.into(), to: b.into() };
@@ -1077,6 +1086,7 @@ mod tests {
             merge_strategy: None,
             hidden_repos: Vec::new(),
             trusted_repos: Vec::new(),
+            added_repos: Vec::new(),
         }
     }
 

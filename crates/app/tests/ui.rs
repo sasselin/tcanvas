@@ -516,6 +516,7 @@ fn add_project(h: &mut Harness<'_, App>, name: &str, area: Rect) -> String {
         merge_strategy: None,
         hidden_repos: Vec::new(),
         trusted_repos: Vec::new(),
+        added_repos: Vec::new(),
     });
     // As the app would on its next frame, without moving the view.
     h.state_mut().world.space.get_or_insert_with(|| id.clone());
@@ -12959,6 +12960,138 @@ fn the_repository_picked_holds_for_commands_zones_and_full_screen() {
     steps(&mut h, 3);
     assert_eq!(last(&h).cwd.as_deref(), Some(SHOP_WEB));
     assert_eq!((h.state().world.projects[0].tiles.full_screen.clone(), h.state().world.focused.clone()), (None, Some(last(&h).id)));
+}
+
+#[test]
+fn a_repository_is_added_without_relinking_the_folder() {
+    use protocol::AgentCmd;
+    use protocol::add_repo::NewRepo;
+    let dir = temp_dir("add-repo");
+    let mut h = harness(&dir);
+    shop_of_repos(&mut h);
+    let open = |h: &mut Harness<'_, App>| {
+        h.get_by_label(&project_menu("shop")).click();
+        steps(h, 3);
+        h.get_by_label("Ajouter un dépôt…").click();
+        steps(h, 5);
+    };
+    let asked = |h: &Harness<'_, App>| {
+        h.state().agent_sent().iter().filter_map(|c| if let AgentCmd::AddRepo { id, folder, repo } = c { Some((*id, folder.clone(), repo.clone())) } else { None }).collect::<Vec<_>>()
+    };
+
+    // A new one, in the project's folder: said before it is made.
+    open(&mut h);
+    h.event(egui::Event::Text("shop-site".into()));
+    steps(&mut h, 3);
+    assert!(h.query_by_label("Il ira dans /home/me/shop/shop-site").is_some());
+    h.key_press(Key::Enter);
+    steps(&mut h, 3);
+    let (id, folder, repo) = asked(&h).pop().expect("asked");
+    assert_eq!((folder.as_str(), repo), ("/home/me/shop", NewRepo::Create { name: "shop-site".into() }));
+    // Refused: said there, to try again.
+    let path = "/home/me/shop/shop-site";
+    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::RepoAdded { id, path: None, problem: Some(protocol::Problem::RepositoryExists { path: path.into() }) })]);
+    steps(&mut h, 3);
+    assert!(h.query_by_label_contains("il y a déjà un dépôt").is_some());
+    h.get_by_label("Créer").click();
+    steps(&mut h, 3);
+    let (id, ..) = asked(&h).pop().unwrap();
+    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::RepoAdded { id, path: Some(path.into()), problem: None })]);
+    steps(&mut h, 3);
+    assert!(h.query_by_label("Ajouter un dépôt à shop").is_none(), "closed");
+    let p = &h.state().world.projects[0];
+    assert_eq!((p.cwd.as_deref(), p.added_repos.len()), (Some("/home/me/shop"), 0), "in its folder: the agent finds it");
+
+    // A clone, the dialog closed meanwhile: a toast says how it went.
+    open(&mut h);
+    h.get_by_label("Cloner").click();
+    steps(&mut h, 3);
+    h.event(egui::Event::Text("me/shop-docs".into()));
+    steps(&mut h, 3);
+    h.key_press(Key::Enter);
+    steps(&mut h, 3);
+    let (id, _, repo) = asked(&h).pop().unwrap();
+    assert_eq!(repo, NewRepo::Clone { url: "https://github.com/me/shop-docs.git".into(), name: "shop-docs".into() });
+    h.key_press(Key::Escape);
+    steps(&mut h, 3);
+    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::RepoAdded { id, path: None, problem: Some(protocol::Problem::GitFailed { detail: "not found".into() }) })]);
+    steps(&mut h, 3);
+    assert!(h.query_all_by_label_contains("shop-docs non ajouté").next().is_some());
+}
+
+#[test]
+fn a_repository_from_elsewhere_joins_a_single_one_and_leaves_again() {
+    use protocol::{AgentCmd, DirListing};
+    let dir = temp_dir("add-repo-elsewhere");
+    let mut h = harness(&dir);
+    shop_group(&mut h);
+    h.state_mut().dispatch(vec![worktree_changes("p-shop", "/home/me/shop", "main", "front.rs"), shop_worktrees("p-shop")]);
+    steps(&mut h, 3);
+    // From the folder's own picker, where one would relink by mistake.
+    h.get_by_label("Dossier du projet shop").click();
+    steps(&mut h, 3);
+    h.get_by_label("Ajouter plutôt un dépôt à ce projet…").click();
+    steps(&mut h, 5);
+    h.get_by_label("Déjà ici…").click();
+    steps(&mut h, 3);
+    let listing = |path: &str, git: bool| {
+        Event::Agent(AgentEvent::DirListing(DirListing { request: "/home/me".into(), path: Some(path.into()), parent: Some("/home".into()), git, worktree: false, dirs: vec![], error: None }))
+    };
+    assert!(h.state().agent_sent().contains(&AgentCmd::ListDir { path: "/home/me".into() }), "beside the project's");
+    h.state_mut().dispatch(vec![listing("/home/me/site", true)]);
+    steps(&mut h, 3);
+    h.get_by_label("Ajouter ce dépôt").click();
+    steps(&mut h, 3);
+    let (own, site) = (repo_key("/home/me/shop"), repo_key("/home/me/site"));
+    assert_eq!(h.state().world.repos("p-shop"), [own.clone(), site.clone()]);
+    assert_eq!(h.state().world.projects[0].cwd.as_deref(), Some("/home/me/shop"));
+    for (key, path) in [(&own, "/home/me/shop"), (&site, "/home/me/site")] {
+        assert!(h.state().agent_sent().contains(&AgentCmd::Watch { key: key.clone(), path: path.into() }));
+    }
+    h.state_mut().dispatch(vec![worktree_changes(&own, "/home/me/shop", "main", "front.rs"), worktree_changes(&site, "/home/me/site", "main", "index.html"), Event::ShowChanges]);
+    steps(&mut h, 3);
+    repo_button(&h, "shop");
+    repo_button(&h, "site");
+    assert_eq!(h.state().world.change_counts["p-shop"], 2, "its own files once");
+    assert!(h.query_by_label("Hors des dépôts").is_none());
+
+    // Kept after a restart, then taken out: a single repository again.
+    h.state_mut().save_now();
+    drop(h);
+    let mut h = harness(&dir);
+    steps(&mut h, 3);
+    assert_eq!(h.state().world.projects[0].added_repos, ["/home/me/site"]);
+    h.state_mut().dispatch(vec![worktree_changes("p-shop", "/home/me/shop", "main", "front.rs"), shop_worktrees("p-shop")]);
+    steps(&mut h, 3);
+    assert_eq!(h.state().world.repos("p-shop").len(), 2);
+    h.state_mut().dispatch(vec![Event::RemoveRepo { project: "p-shop".into(), path: "/home/me/site".into() }]);
+    steps(&mut h, 3);
+    assert!(h.state().world.repos("p-shop").is_empty());
+    assert_eq!(h.state().world.change_counts["p-shop"], 1);
+    assert!(h.query_by_label_contains("Branche main").is_some(), "its branch button is back");
+}
+
+#[test]
+fn relinking_keeps_the_repositories_added_and_watches_them_again() {
+    use protocol::AgentCmd;
+    let dir = temp_dir("add-repo-relink");
+    let mut h = harness_in(&dir, Lang::En);
+    shop_of_repos(&mut h);
+    h.state_mut().dispatch(vec![Event::AddRepo { project: "p-shop".into(), path: "/home/me/site".into() }]);
+    steps(&mut h, 3);
+    let site = repo_key("/home/me/site");
+    assert!(h.state().world.repos("p-shop").contains(&site));
+    let before = h.state().agent_sent().len();
+    h.state_mut().dispatch(vec![Event::SetProjectCwd("p-shop".into(), Some("/home/me/other".into()))]);
+    steps(&mut h, 3);
+    let sent = &h.state().agent_sent()[before..];
+    let at = |c: &AgentCmd| sent.iter().position(|s| s == c);
+    let (gone, back) = (at(&AgentCmd::Unwatch { key: site.clone() }), at(&AgentCmd::Watch { key: site.clone(), path: "/home/me/site".into() }));
+    assert!(gone.is_some() && gone < back, "{sent:?}");
+    assert_eq!(h.state().world.repos("p-shop"), [site]);
+    h.get_by_label(&project_menu("shop")).click();
+    steps(&mut h, 3);
+    assert!(h.query_by_label("Add a repository…").is_some());
 }
 
 #[test]

@@ -39,21 +39,48 @@ impl World {
     /// any other project: its folder is all there is.
     pub fn repos(&self, project: &str) -> Vec<RepoKey> {
         let Some(p) = self.project(project).filter(|p| p.cwd.is_some()) else { return Vec::new() };
-        let found = self.found_repos.get(project).into_iter().flatten();
-        found.filter(|path| self.shows_repo(p, path)).map(|path| key(project, path)).collect()
+        self.all_repos(p).iter().filter(|path| self.shows_repo(p, path)).map(|path| key(project, path)).collect()
     }
 
-    /// A repository found is shown and watched, unless the user hid it, or the agent held it and the user
-    /// did not say to follow it.
+    /// Every repository of a project that has several, hidden ones included, by name: those found in its
+    /// folder, those the user added, and with them the project's own when its folder is one.
+    pub fn all_repos(&self, p: &Project) -> Vec<String> {
+        if p.cwd.is_none() {
+            return Vec::new();
+        }
+        let mut all = self.found_repos.get(&p.id).cloned().unwrap_or_default();
+        let root = self.roots.get(&p.id).filter(|(_, git)| *git).map(|(path, _)| path);
+        let added: Vec<&String> = p.added_repos.iter().filter(|a| Some(*a) != root).collect();
+        if !added.is_empty() {
+            all.extend(root.into_iter().chain(added).cloned());
+            all.sort_by_key(|path| (folder_name(path).to_lowercase(), path.clone()));
+            all.dedup();
+        }
+        all
+    }
+
+    /// Where a new repository of this project goes: in its folder, or beside it when it is one itself
+    /// (never inside a repository). `None` until the agent told.
+    pub fn new_repo_place(&self, project: &str) -> Option<String> {
+        let (root, git) = self.roots.get(project)?;
+        if !git {
+            return Some(root.clone());
+        }
+        let (parent, _) = root.trim_end_matches('/').rsplit_once('/')?;
+        Some(if parent.is_empty() { "/".into() } else { parent.into() })
+    }
+
+    /// A repository is shown and watched, unless the user hid it, or the agent held one it found and the
+    /// user did not say to follow it.
     pub fn shows_repo(&self, p: &Project, path: &str) -> bool {
         let named = |list: &[String]| list.iter().any(|r| r == path);
-        !named(&p.hidden_repos) && (named(&p.trusted_repos) || !self.held_repos.get(&p.id).is_some_and(|held| named(held)))
+        !named(&p.hidden_repos) && (named(&p.trusted_repos) || named(&p.added_repos) || !self.held_repos.get(&p.id).is_some_and(|held| named(held)))
     }
 
     /// How many of a project's repositories wait for the user to say that they may be followed.
     pub fn held_count(&self, project: &str) -> usize {
         let Some(p) = self.project(project) else { return 0 };
-        self.held_repos.get(project).into_iter().flatten().filter(|r| !p.trusted_repos.contains(r) && !p.hidden_repos.contains(r)).count()
+        self.held_repos.get(project).into_iter().flatten().filter(|r| !self.shows_repo(p, r) && !p.hidden_repos.contains(r)).count()
     }
 
     /// The project of a repository key, while that repository is shown (`None` for the key of a
@@ -63,7 +90,7 @@ impl World {
             None => self.project(key),
             Some(path) => {
                 let p = self.project(project_of(key)).filter(|p| p.cwd.is_some())?;
-                (self.found_repos.get(&p.id)?.iter().any(|r| r == path) && self.shows_repo(p, path)).then_some(p)
+                (self.shows_repo(p, path) && self.all_repos(p).iter().any(|r| r == path)).then_some(p)
             }
         }
     }
@@ -142,5 +169,26 @@ mod tests {
         assert_eq!((w.repos(&id).len(), w.held_count(&id)), (2, 0));
         w.repo_worktrees.insert(api.clone(), vec!["/s/api-tax".into()]);
         assert_eq!(w.repo_holding(&id, "/s/api-tax/src"), api, "a worktree beside its repository");
+    }
+    #[test]
+    fn a_repository_added_joins_the_projects_own() {
+        let mut w = World::default();
+        let id = w.new_project("shop".into());
+        w.projects[0].cwd = Some("~/shop-api".into());
+        w.roots.insert(id.clone(), ("/h/shop-api".into(), true));
+        assert_eq!(w.new_repo_place(&id).as_deref(), Some("/h"), "beside it, never inside");
+        w.projects[0].added_repos = vec!["/h/shop-api".into()];
+        assert!(w.repos(&id).is_empty(), "itself: still a single repository");
+        w.projects[0].added_repos = vec!["/else/Site".into()];
+        assert_eq!(w.repos(&id), [key(&id, "/h/shop-api"), key(&id, "/else/Site")]);
+        assert!(w.repo_owner(&key(&id, "/h/shop-api")).is_some());
+        w.projects[0].added_repos.clear();
+        assert!(w.repos(&id).is_empty());
+        // In a folder of several: with those found, each once.
+        w.roots.insert(id.clone(), ("/s".into(), false));
+        w.found_repos.insert(id.clone(), vec!["/s/api".into(), "/s/web".into()]);
+        w.projects[0].added_repos = vec!["/s/web".into(), "/else/blog".into()];
+        assert_eq!(w.repos(&id), [key(&id, "/s/api"), key(&id, "/else/blog"), key(&id, "/s/web")]);
+        assert_eq!(w.new_repo_place(&id).as_deref(), Some("/s"));
     }
 }

@@ -21,6 +21,7 @@
 
 mod features {
     pub mod activity;
+    pub mod add_repo;
     pub mod agent_hooks;
     pub mod changes;
     pub mod cleanup;

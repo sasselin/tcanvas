@@ -671,6 +671,7 @@ mod tests {
             merge_strategy: Some(MergeStrategy::Squash),
             hidden_repos: vec![],
             trusted_repos: Vec::new(),
+            added_repos: Vec::new(),
         });
         assert!(remember(&"p".to_string(), &world, MergeStrategy::Squash).is_none());
         assert!(matches!(remember(&"p".to_string(), &world, MergeStrategy::Merge), Some(Event::SetProjectMergeStrategy(p, MergeStrategy::Merge)) if p == "p"));

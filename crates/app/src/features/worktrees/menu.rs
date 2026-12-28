@@ -143,7 +143,8 @@ impl Worktrees {
     /// What the branch button needs, to share the header's room. `None`: no button (outside git, or
     /// several repositories: `repo_widths`).
     pub fn button_widths(&self, ui: &Ui, world: &World) -> Option<ButtonWidths> {
-        let list = self.list(&world.open_group()?.id)?;
+        let p = world.open_group()?;
+        let list = self.list(&p.id).filter(|_| world.repos(&p.id).is_empty())?;
         let (branch, others) = summary(list, world.folder_of(&list.key));
         let dot = if Elsewhere::of(list, world).calls() { DOT + GAP } else { 0.0 };
         Some(ButtonWidths {

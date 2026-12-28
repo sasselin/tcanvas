@@ -522,7 +522,7 @@ impl Projects {
         };
         widgets::menu_title(ui, &(t().placement_default)(how), 3.0, 5.0);
         widgets::menu_rule(ui);
-        if world.git_groups.contains(&p.id) && widgets::menu_row(ui, Some(Icon::Branch), t().terminal_in_worktree).on_hover_text(t().new_worktree_hint).clicked() {
+        if world.git_groups.contains(&p.id) && world.repos(&p.id).is_empty() && widgets::menu_row(ui, Some(Icon::Branch), t().terminal_in_worktree).on_hover_text(t().new_worktree_hint).clicked() {
             events.push(Event::NewWorktree(p.id.clone()));
             ui.close();
         }

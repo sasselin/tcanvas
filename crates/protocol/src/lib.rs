@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 pub mod activity;
+pub mod add_repo;
 pub mod coding_agent;
 pub mod task_command;
 pub mod usage;
@@ -198,6 +199,16 @@ pub enum Problem {
     /// Worktree not created: git still records a worktree at this path whose folder is missing
     /// (`git worktree prune`, from the cleanup window, forgets it).
     WorktreeRegistered {
+        path: String,
+    },
+    /// A new repository's name or address is not one the agent takes (`add_repo::NewRepo::valid`).
+    NewRepoRefused,
+    /// A new repository would be inside this one.
+    InsideRepository {
+        path: String,
+    },
+    /// There is a repository there already.
+    RepositoryExists {
         path: String,
     },
     /// A git command that writes was still running after `secs` seconds: the agent stopped
@@ -2078,6 +2089,14 @@ pub enum AgentEvent {
     /// Worktrees of a watched folder's repository (follows `AgentCmd::Watch`). An app that
     /// predates this event fails to decode the line and skips it.
     Worktrees(WorktreeList),
+    /// Answer to `AgentCmd::AddRepo`: where the repository is, or why there is none.
+    RepoAdded {
+        id: u64,
+        #[serde(default)]
+        path: Option<String>,
+        #[serde(default)]
+        problem: Option<Problem>,
+    },
     /// Answer to `AgentCmd::RefreshWorktrees`: a scan of `key` that started after the request is
     /// done, and its worktree list, if it changed, was sent before this.
     WorktreesRefreshed {
@@ -2308,6 +2327,13 @@ pub enum AgentCmd {
         id: u64,
         key: String,
         request: CreateWorktree,
+    },
+    /// Creates or clones a repository in a subfolder of `folder`. Response: `AgentEvent::RepoAdded` with
+    /// the same `id`, once done (a clone takes as long as it takes).
+    AddRepo {
+        id: u64,
+        folder: String,
+        repo: add_repo::NewRepo,
     },
     /// Scans the watched folder `key` again as soon as possible, and says so when done
     /// (`AgentEvent::WorktreesRefreshed`), even when nothing changed.
@@ -2934,6 +2960,9 @@ mod tests {
             Problem::InvalidFolder { folder: "../x".into() },
             Problem::WorktreeRegistered { path: "/w".into() },
             Problem::GitStillRunning { secs: 60 },
+            Problem::NewRepoRefused,
+            Problem::InsideRepository { path: "/x".into() },
+            Problem::RepositoryExists { path: "/x".into() },
         ]);
         for problem in problems {
             let ev = AgentEvent::WorktreeCreated { id: 1, key: "p".into(), path: None, problem: Some(problem), excluded: false, recipe_pending: false };

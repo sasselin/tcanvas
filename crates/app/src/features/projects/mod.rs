@@ -1,8 +1,11 @@
 //! Projects (groups): a card explicitly belongs to a group (`Card::project`), and the open group
 //! is the only one shown, its terminals as tiles. A group can be linked to a folder.
 
+use std::collections::BTreeMap;
+
 use egui::{Align2, CornerRadius, FontId, Id, Key, Painter, Rect, Sense, TextEdit, Ui, Vec2, pos2, vec2};
 
+mod add_repo;
 mod folder_picker;
 pub mod header;
 
@@ -14,7 +17,9 @@ use crate::shell::repo;
 use crate::shell::theme;
 use crate::shell::widgets::{self, confirm};
 use crate::shell::world::{CardId, CommandTemplate, PROJECT_COLORS, Project, ProjectId, QuickMessage, World};
+use add_repo::{Act, AddRepo};
 use folder_picker::{Choice, FolderPicker};
+use protocol::AgentCmd;
 
 /// A row of a group's named list, edited in a dialog: a command template or a quick message.
 trait Row: Clone + Default + PartialEq {
@@ -299,6 +304,11 @@ struct Editing {
 pub struct Projects {
     /// Linked-folder picker, open for a group.
     picker: Option<FolderPicker>,
+    /// "Add a repository", while it is open.
+    add_repo: Option<AddRepo>,
+    /// The repositories asked for and not answered, by request: their project and name.
+    adding: BTreeMap<u64, (ProjectId, String)>,
+    next_add: u64,
     editing: Option<Editing>,
     /// Group close requested, awaiting confirmation.
     confirm_close: Option<ProjectId>,
@@ -399,7 +409,7 @@ fn assign(world: &mut World, card: &str, project: &str, out: &mut Vec<Event>) {
 
 impl Projects {
     pub fn has_dialog(&self) -> bool {
-        self.picker.is_some() || self.editing.is_some() || self.confirm_close.is_some() || self.templates.is_some() || self.messages.is_some()
+        self.picker.is_some() || self.add_repo.is_some() || self.editing.is_some() || self.confirm_close.is_some() || self.templates.is_some() || self.messages.is_some()
     }
 
     /// Opens the editor of a group's command templates.
@@ -443,6 +453,18 @@ impl Projects {
         events.push(Event::ToAgent(cmd));
     }
 
+    /// The folder picker, looking for a repository to add: starts beside the project's folder.
+    fn open_repo_picker(&mut self, world: &World, id: &str, events: &mut Vec<Event>) {
+        let Some(p) = world.project(id) else { return };
+        let start = world.new_repo_place(id).or(p.cwd.clone()).unwrap_or_default();
+        let (mut picker, cmd) = FolderPicker::open(id.to_string(), (t().add_repo_title)(&p.name), false, &start, shortcuts(world, id));
+        picker.adding = true;
+        let own = world.roots.get(id).filter(|(_, git)| *git).map(|(root, _)| root.clone());
+        picker.present = world.all_repos(p).into_iter().filter(|r| world.shows_repo(p, r)).chain(own).collect();
+        self.picker = Some(picker);
+        events.push(Event::ToAgent(cmd));
+    }
+
     /// The group menu, of the open group (on its name) or of any one (in the rail).
     pub fn menu(&mut self, ui: &mut Ui, world: &World, p: &Project, events: &mut Vec<Event>) {
         if ui.button(t().new_terminal_here).clicked() {
@@ -450,7 +472,7 @@ impl Projects {
             ui.close();
         }
         // Its folder is in a git repository: a new worktree is offered.
-        if world.git_groups.contains(&p.id) && widgets::icon_button(ui, Icon::Branch, t().new_worktree_menu, true).on_hover_text(t().new_worktree_hint).clicked() {
+        if world.git_groups.contains(&p.id) && world.repos(&p.id).is_empty() && widgets::icon_button(ui, Icon::Branch, t().new_worktree_menu, true).on_hover_text(t().new_worktree_hint).clicked() {
             events.push(Event::NewWorktree(p.id.clone()));
             ui.close();
         }
@@ -466,19 +488,27 @@ impl Projects {
             self.open_picker(world, &p.id, events);
             ui.close();
         }
-        if let Some(found) = world.found_repos.get(&p.id).filter(|f| p.cwd.is_some() && !f.is_empty()) {
+        if p.cwd.is_some() && ui.button(t().add_repo_menu).on_hover_text(t().add_repo_menu_hint).clicked() {
+            self.add_repo = Some(AddRepo::new(p.id.clone()));
+            ui.close();
+        }
+        let all = world.all_repos(p);
+        if !all.is_empty() {
             // It stays open: several are often shown or hidden in a row.
             let config = egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
             egui::containers::menu::SubMenuButton::new(t().repos_menu).config(config).ui(ui, |ui| {
                 ui.label(egui::RichText::new(t().repos_menu_hint).color(theme::TEXT_DIM));
                 egui::ScrollArea::vertical().max_height(ui.ctx().content_rect().height() * 0.6).show(ui, |ui| {
-                    for path in found {
+                    for path in &all {
                         let mut shown = world.shows_repo(p, path);
                         let held = world.held_repos.get(&p.id).is_some_and(|h| h.contains(path));
                         let folder = widgets::visible_text(path);
                         let hint = if held { format!("{folder}\n{}", t().repo_held_hint) } else { folder };
                         if ui.checkbox(&mut shown, widgets::visible_text(repo::folder_name(path))).on_hover_text(hint).changed() {
                             events.push(Event::ShowRepo { project: p.id.clone(), path: path.clone(), shown });
+                        }
+                        if p.added_repos.contains(path) && ui.small_button(t().remove_repo).on_hover_text(t().remove_repo_hint).clicked() {
+                            events.push(Event::RemoveRepo { project: p.id.clone(), path: path.clone() });
                         }
                         if held && !shown {
                             ui.label(egui::RichText::new(t().repo_held).small().color(theme::WARNING));
@@ -549,6 +579,29 @@ impl Projects {
             }
             return;
         }
+        if let Some(dialog) = &mut self.add_repo {
+            let Some(p) = world.project(&dialog.project).filter(|p| p.cwd.is_some()) else {
+                self.add_repo = None;
+                return;
+            };
+            match dialog.ui(ctx, &p.name, world.new_repo_place(&p.id).as_deref()) {
+                Some(Act::Cancel) => self.add_repo = None,
+                Some(Act::Browse) => {
+                    let id = p.id.clone();
+                    self.add_repo = None;
+                    self.open_repo_picker(world, &id, events);
+                }
+                Some(Act::Add { folder, repo }) => {
+                    self.next_add += 1;
+                    let id = self.next_add;
+                    (dialog.pending, dialog.problem) = (Some(id), None);
+                    self.adding.insert(id, (p.id.clone(), repo.name().to_string()));
+                    events.push(Event::ToAgent(AgentCmd::AddRepo { id, folder, repo }));
+                }
+                None => {}
+            }
+            return;
+        }
         let Some(picker) = &mut self.picker else { return };
         if world.project(&picker.project).is_none() {
             self.picker = None;
@@ -558,6 +611,14 @@ impl Projects {
             Some(Choice::Navigate(path)) => events.push(Event::ToAgent(picker.navigate(&path))),
             Some(Choice::Link(path)) => {
                 events.push(Event::SetProjectCwd(picker.project.clone(), Some(path)));
+                self.picker = None;
+            }
+            Some(Choice::Add(path)) => {
+                events.push(Event::AddRepo { project: picker.project.clone(), path });
+                self.picker = None;
+            }
+            Some(Choice::AddInstead) => {
+                self.add_repo = Some(AddRepo::new(picker.project.clone()));
                 self.picker = None;
             }
             Some(Choice::Unlink) => {
@@ -591,6 +652,56 @@ impl Projects {
                     p.cwd = cwd.clone();
                 }
                 world.touch();
+            }
+            Event::AddRepo { project, path } => {
+                // One of its folder's comes by itself: it is only shown again if it was hidden.
+                let found = world.found_repos.get(project).map_or(&[][..], Vec::as_slice);
+                // (The agent tells 20 of them at most.)
+                let inside = found.contains(path) || found.len() < 20 && world.roots.get(project).is_some_and(|(root, git)| !git && path.rsplit_once('/').is_some_and(|(parent, _)| parent == root));
+                let held = world.held_repos.get(project).is_some_and(|h| h.contains(path));
+                if let Some(p) = world.projects.iter_mut().find(|p| &p.id == project) {
+                    p.hidden_repos.retain(|r| r != path);
+                    for (list, on) in [(&mut p.added_repos, !inside), (&mut p.trusted_repos, inside && held)] {
+                        if on && !list.contains(path) {
+                            list.push(path.clone());
+                        }
+                    }
+                    world.touch();
+                }
+            }
+            Event::RemoveRepo { project, path } => {
+                if let Some(p) = world.projects.iter_mut().find(|p| &p.id == project) {
+                    p.added_repos.retain(|r| r != path);
+                    p.hidden_repos.retain(|r| r != path);
+                    world.touch();
+                }
+            }
+            Event::Agent(protocol::AgentEvent::RepoAdded { id, path, problem }) => {
+                let Some((project, name)) = self.adding.remove(id) else { return };
+                let asked_here = self.add_repo.as_ref().is_some_and(|d| d.pending == Some(*id));
+                match (path, problem) {
+                    (Some(path), _) => {
+                        if asked_here {
+                            self.add_repo = None;
+                        }
+                        out.push(Event::AddRepo { project: project.clone(), path: path.clone() });
+                        out.push(Event::GroupNotice { project, title: (t().repo_added)(&name), body: widgets::visible_text(path) });
+                    }
+                    (None, problem) => {
+                        let problem = problem.clone().unwrap_or(protocol::Problem::NewRepoRefused);
+                        match self.add_repo.as_mut().filter(|_| asked_here) {
+                            Some(dialog) => (dialog.pending, dialog.problem) = (None, Some(problem)),
+                            None => out.push(Event::GroupNotice { project, title: (t().repo_not_added)(&name), body: t().problem(&problem) }),
+                        }
+                    }
+                }
+            }
+            // What was asked will never be answered; a clone may still end by itself.
+            Event::AgentLost => {
+                self.adding.clear();
+                if let Some(dialog) = self.add_repo.as_mut() {
+                    dialog.pending = None;
+                }
             }
             Event::ShowRepo { project, path, shown } => {
                 if let Some(p) = world.projects.iter_mut().find(|p| &p.id == project) {
@@ -717,6 +828,7 @@ mod tests {
             merge_strategy: None,
             hidden_repos: Vec::new(),
             trusted_repos: Vec::new(),
+            added_repos: Vec::new(),
         });
         let mut a = Card::new(None);
         a.name = Some("server".into());
@@ -766,6 +878,7 @@ mod tests {
                 merge_strategy: None,
                 hidden_repos: Vec::new(),
                 trusted_repos: Vec::new(),
+                added_repos: Vec::new(),
             });
         }
         let mut c = Card::new(None);

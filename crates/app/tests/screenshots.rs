@@ -383,6 +383,7 @@ fn add_project(h: &mut Harness<'_, App>, name: &str, color: [u8; 3]) -> String {
         merge_strategy: None,
         hidden_repos: Vec::new(),
         trusted_repos: Vec::new(),
+        added_repos: Vec::new(),
     });
     id
 }
@@ -595,6 +596,7 @@ fn demo_projects(h: &mut Harness<'_, App>, api_terminals: bool) {
         merge_strategy: None,
         hidden_repos: Vec::new(),
         trusted_repos: Vec::new(),
+        added_repos: Vec::new(),
     });
     h.state_mut().dispatch(vec![Event::AddWire(api.clone(), web), Event::AddWire(api, infra), Event::Agent(AgentEvent::Changes(api_changes()))]);
     // What the Claude Code sessions used: their model, tokens and estimated cost.
@@ -899,6 +901,15 @@ fn repositories() {
     reshow(&mut h);
     h.event(egui::Event::PointerGone);
     save(&mut h, "repositories");
+
+    // Adding one: the project's folder stays as it is.
+    h.get_by_label("Menu of project shop").click();
+    steps(&mut h, 3);
+    h.get_by_label("Add a repository…").click();
+    steps(&mut h, 5);
+    h.event(egui::Event::Text("shop-site".into()));
+    h.event(egui::Event::PointerGone);
+    save(&mut h, "add-repository");
 }
 
 const INDEX_COMMIT: &str = r#"commit 8b17d0e000000000000000000000000000000000

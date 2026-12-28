@@ -525,6 +525,9 @@ impl Changes {
             world.change_counts.insert(key.clone(), set.files.len());
         }
         if repo::path_of(&key).is_none() && set.error.is_none() {
+            if let Some(root) = &set.root {
+                world.roots.insert(key.clone(), (root.clone(), set.git));
+            }
             for (known, told) in [(&mut world.found_repos, &set.repos), (&mut world.held_repos, &set.repos_held)] {
                 if known.get(&key).map_or(&[][..], Vec::as_slice) != told {
                     known.insert(key.clone(), told.clone());
@@ -629,6 +632,11 @@ impl Changes {
                 let view = list.and_then(|l| worktrees::view_of(worktrees::worktree_of(path, &l.worktrees)?, l, world.folder_of(repo)));
                 out.push(Event::ViewWorktree(repo.clone(), view));
             }
+            // The group's own folder becomes one of several: it is shown as such from now on.
+            Event::AddRepo { project, .. } => {
+                self.view(project, None, world);
+                self.reviewing.remove(project);
+            }
             Event::PickRepo(key) => match repo::path_of(key) {
                 Some(_) if world.repo_owner(key).is_some() => self.pick(key),
                 Some(_) => {}
@@ -671,8 +679,14 @@ impl Changes {
                     return;
                 }
                 world.held_repos.remove(id);
-                for path in world.found_repos.remove(id).unwrap_or_default() {
-                    self.forget(&repo::key(id, &path), world);
+                world.found_repos.remove(id);
+                world.roots.remove(id);
+                // Those added to the group stay: watched again from the start.
+                let keys: Vec<String> = self.watched.keys().filter(|k| repo::project_of(k) == id && repo::path_of(k).is_some()).cloned().collect();
+                for key in keys {
+                    self.watched.remove(&key);
+                    self.forget(&key, world);
+                    out.push(Event::ToAgent(AgentCmd::Unwatch { key }));
                 }
                 self.forget(id, world);
                 self.chosen.remove(id);
@@ -1043,6 +1057,7 @@ mod tests {
             merge_strategy: None,
             hidden_repos: Vec::new(),
             trusted_repos: Vec::new(),
+            added_repos: Vec::new(),
         }
     }
 

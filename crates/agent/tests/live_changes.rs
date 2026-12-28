@@ -342,3 +342,69 @@ fn a_folder_of_repositories_tells_them_and_each_is_watched_on_its_own() {
     assert_eq!(agent.wait_changes("p", "the new repository", |s| s.repos.len() == 3).repos, [api, docs, web]);
     let _ = std::fs::remove_dir_all(&folder);
 }
+
+#[test]
+fn a_repository_is_created_or_cloned_and_nothing_is_written_over() {
+    use protocol::add_repo::NewRepo;
+    if !has_git() {
+        eprintln!("git missing: test skipped");
+        return;
+    }
+    let root = std::fs::canonicalize(temp_dir("add-repo")).unwrap();
+    let (folder, source) = (root.join("shop"), root.join("source"));
+    for dir in [&folder, &source] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    git(&source, &["init", "-q", "-b", "main"]);
+    std::fs::write(source.join("a.txt"), "x\n").unwrap();
+    git(&source, &["add", "."]);
+    git(&source, &["commit", "-q", "-m", "init"]);
+
+    let mut agent = Agent::spawn();
+    agent.wait_for("Hello", |ev| matches!(ev, AgentEvent::Hello { .. }));
+    let mut next = 0;
+    let mut add = |folder: &Path, repo: NewRepo| {
+        next += 1;
+        let asked = next;
+        agent.send(&AgentCmd::AddRepo { id: asked, folder: folder.display().to_string(), repo });
+        match agent.wait_for("the answer", |ev| matches!(ev, AgentEvent::RepoAdded { id, .. } if *id == asked)) {
+            AgentEvent::RepoAdded { path, problem, .. } => problem.map_or_else(|| Ok(path.unwrap()), Err),
+            _ => unreachable!(),
+        }
+    };
+    let create = |name: &str| NewRepo::Create { name: name.into() };
+    let clone = |url: String, name: &str| NewRepo::Clone { url, name: name.into() };
+    let branch = |dir: &str| std::fs::read_to_string(Path::new(dir).join(".git/HEAD")).unwrap();
+
+    // A new one; one in a folder that is there, empty or with files, which stay.
+    let site = add(&folder, create("shop site")).unwrap();
+    assert_eq!((site.as_str(), branch(&site).trim()), (folder.join("shop site").to_str().unwrap(), "ref: refs/heads/main"));
+    std::fs::create_dir(folder.join("notes")).unwrap();
+    std::fs::write(folder.join("notes/todo.md"), "keep").unwrap();
+    let notes = add(&folder, create("notes")).unwrap();
+    assert_eq!(std::fs::read_to_string(Path::new(&notes).join("todo.md")).unwrap(), "keep");
+    assert_eq!(add(&folder, create("notes")), Err(Problem::RepositoryExists { path: notes.clone() }));
+
+    // A clone, into a new folder only.
+    let url = format!("file://{}", source.display());
+    let cloned = add(&folder, clone(url.clone(), "cloned")).unwrap();
+    assert!(Path::new(&cloned).join("a.txt").exists());
+    std::fs::create_dir(folder.join("full")).unwrap();
+    std::fs::write(folder.join("full/mine"), "keep").unwrap();
+    assert_eq!(add(&folder, clone(url.clone(), "full")), Err(Problem::DestinationExists { path: folder.join("full").display().to_string() }));
+    // A link, wherever it goes; a clone that fails leaves nothing.
+    std::os::unix::fs::symlink(&root, folder.join("link")).unwrap();
+    assert!(matches!(add(&folder, create("link")), Err(Problem::DestinationExists { .. })));
+    assert!(matches!(add(&folder, clone(format!("file://{}/missing", root.display()), "gone")), Err(Problem::GitFailed { .. })));
+    assert!(!folder.join("gone").exists());
+
+    // Refused before anything runs: a path elsewhere, a transport that runs a command, inside a repository.
+    let marker = root.join("ran");
+    for bad in [create("../out"), create(".."), create("-x"), clone(format!("ext::touch {}", marker.display()), "x"), clone("--upload-pack=x".into(), "x")] {
+        assert_eq!(add(&folder, bad), Err(Problem::NewRepoRefused));
+    }
+    assert!(!marker.exists() && !root.join("out").exists());
+    assert_eq!(add(&source, create("inner")), Err(Problem::InsideRepository { path: source.display().to_string() }));
+    assert!(!source.join("inner").exists());
+    let _ = std::fs::remove_dir_all(&root);
+}

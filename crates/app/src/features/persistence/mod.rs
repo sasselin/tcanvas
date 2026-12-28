@@ -364,6 +364,7 @@ mod tests {
             merge_strategy: Some(protocol::MergeStrategy::Rebase),
             hidden_repos: Vec::new(),
             trusted_repos: Vec::new(),
+            added_repos: Vec::new(),
         });
         w.projects.push(Project {
             id: "p2".into(),
@@ -378,6 +379,7 @@ mod tests {
             merge_strategy: None,
             hidden_repos: Vec::new(),
             trusted_repos: Vec::new(),
+            added_repos: Vec::new(),
         });
         w.wires.push(Wire { from: "p1".into(), to: "p2".into() });
         w.room = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 900.0)));

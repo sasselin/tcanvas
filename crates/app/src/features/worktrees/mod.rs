@@ -547,6 +547,7 @@ mod tests {
             merge_strategy: None,
             hidden_repos: Vec::new(),
             trusted_repos: Vec::new(),
+            added_repos: Vec::new(),
         });
         let mut ids = vec![];
         for cwd in cwds {
