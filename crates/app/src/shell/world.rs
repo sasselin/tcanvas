@@ -11,6 +11,7 @@ use protocol::{Priority, SESSION_PREFIX, SessionInfo, TaskList, TermStatus, Wait
 use serde::{Deserialize, Serialize};
 
 use super::i18n::t;
+use super::repo::RepoKey;
 
 pub type CardId = String;
 pub type ProjectId = String;
@@ -215,6 +216,13 @@ pub struct Project {
     /// (`None`: never; missing from older layouts).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merge_strategy: Option<protocol::MergeStrategy>,
+    /// Repositories of its folder that are not shown nor watched (absolute paths; see `shell::repo`;
+    /// missing from older layouts).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden_repos: Vec<String>,
+    /// Those the agent held (`World::held_repos`) that the user asked to follow all the same.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trusted_repos: Vec<String>,
 }
 
 /// How a group starts its tasks (see `features::tasks::start`).
@@ -458,16 +466,33 @@ pub struct World {
     pub diff_side_by_side: bool,
     /// The app's settings (saved; only the `settings` slice changes them).
     pub settings: crate::features::settings::Settings,
-    /// Last file modification seen in each project's linked folder (Unix seconds).
+    /// Last file modification seen in each project's linked folder (Unix seconds), and in each of its
+    /// repositories (`shell::repo::key`).
     pub file_activity: BTreeMap<ProjectId, u64>,
-    /// Number of uncommitted files in each project's linked folder.
+    /// Number of uncommitted files in each project's linked folder (all its repositories together),
+    /// and in each of its repositories (`shell::repo::key`).
     pub change_counts: BTreeMap<ProjectId, usize>,
+    /// The repositories found in the folder of each project that is outside git, hidden ones included
+    /// (absolute paths, kept by the `changes` slice; read them with `shell::repo`).
+    pub found_repos: BTreeMap<ProjectId, Vec<String>>,
+    /// Those whose own git configuration runs programs: not shown before the user says so.
+    pub held_repos: BTreeMap<ProjectId, Vec<String>>,
+    /// The linked worktrees of each repository of those projects (kept by the `worktrees` slice).
+    pub repo_worktrees: BTreeMap<RepoKey, Vec<String>>,
+    /// Who works in each of these repositories now (kept by the `repo_work` slice; no entry: nobody).
+    pub repo_work: BTreeMap<RepoKey, Vec<crate::features::repo_work::Work>>,
+    /// In the projects with several repositories: the one the "Changes" tab shows (kept by the
+    /// `changes` slice): the header always has its button.
+    pub shown_repos: BTreeMap<ProjectId, RepoKey>,
+    /// The one the user picked (kept by the `changes` slice; no entry: the whole folder): new terminals
+    /// open in it (`World::active_repo`, `active_folder`).
+    pub active_repos: BTreeMap<ProjectId, RepoKey>,
     /// Worktree folder the "Changes" tab shows instead of the group's folder (kept by the
-    /// `changes` slice, picked in the branch menu).
-    pub viewed_worktrees: BTreeMap<ProjectId, String>,
+    /// `changes` slice, picked in the branch menu). By repository key, like the two below.
+    pub viewed_worktrees: BTreeMap<RepoKey, String>,
     /// Worktree folder whose branch that tab reviews, for the groups in review mode (kept by the
     /// `changes` slice).
-    pub reviewed_worktrees: BTreeMap<ProjectId, String>,
+    pub reviewed_worktrees: BTreeMap<RepoKey, String>,
     /// The git worktree each card's folder is in (kept by the `worktrees` slice).
     pub card_worktrees: BTreeMap<CardId, CardWorktree>,
     /// What each card's coding agent used, priced (kept by the `usage` slice; no entry: nothing known).
@@ -482,9 +507,10 @@ pub struct World {
     pub task_lists_rev: u64,
     /// What needs the user now, in order (kept by the `queue` slice).
     pub queue: Vec<QueueEntry>,
-    /// Groups whose folder is in a git repository (kept by the `worktrees` slice): they offer
+    /// Repository keys known to be in git: the groups whose folder is, and each repository of those
+    /// whose folder holds several (kept by the `worktrees` slice): they offer
     /// to create a worktree.
-    pub git_groups: std::collections::BTreeSet<ProjectId>,
+    pub git_groups: std::collections::BTreeSet<RepoKey>,
     /// The connected agent cannot review branches (an older one; kept by the `changes` slice):
     /// the "Review" actions are disabled.
     pub review_unsupported: bool,
@@ -779,6 +805,8 @@ impl World {
             worktree_location: None,
             task_settings: TaskSettings::default(),
             merge_strategy: None,
+            hidden_repos: Vec::new(),
+            trusted_repos: Vec::new(),
         });
         self.touch();
         id
@@ -845,6 +873,8 @@ mod tests {
                 worktree_location: None,
                 task_settings: Default::default(),
                 merge_strategy: None,
+                hidden_repos: Vec::new(),
+                trusted_repos: Vec::new(),
             });
         }
         let wire = |a: &str, b: &str| Wire { from: a.into(), to: b.into() };
@@ -1045,6 +1075,8 @@ mod tests {
             worktree_location: None,
             task_settings: Default::default(),
             merge_strategy: None,
+            hidden_repos: Vec::new(),
+            trusted_repos: Vec::new(),
         }
     }
 

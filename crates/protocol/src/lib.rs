@@ -1012,6 +1012,25 @@ pub struct ChangeSet {
     /// Latest commits of the branch, newest first (empty outside git).
     #[serde(default)]
     pub commits: Vec<CommitInfo>,
+    /// Outside git: the repositories right inside the folder (absolute paths, sorted by name). Their
+    /// files are not in `files`: each one is watched on its own. Empty in git, and from older agents.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repos: Vec<String>,
+    /// How many more there are than `repos` lists.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub repos_omitted: usize,
+    /// Those of `repos` whose own git configuration makes git run programs (a filter, a file system
+    /// monitor): nobody asked for them by name, so they are not to be watched before the user says so.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repos_held: Vec<String>,
+    /// The folder as it was asked for (`AgentCmd::Watch`): tells a late answer about the folder the key
+    /// named before (`None` from older agents).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watched: Option<String>,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 /// A recent commit of the watched repository.
@@ -2507,6 +2526,10 @@ mod tests {
             ],
             truncated: false,
             commits: vec![],
+            repos: vec![],
+            repos_omitted: 0,
+            repos_held: vec![],
+            watched: None,
         });
         assert_eq!(decode::<AgentEvent>(&encode(&ev)).unwrap(), ev);
         let ev = AgentEvent::DirListing(DirListing {

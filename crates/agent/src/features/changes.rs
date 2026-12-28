@@ -15,6 +15,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use protocol::{AgentEvent, ChangeKind, ChangeSet, CommitInfo, DirEntry, DirListing, FileChange, Problem, WorktreeList};
 
+use super::programs;
 use super::{cleanup, create, merge, recipe, review, tmux, worktrees};
 
 const SCAN_EVERY: Duration = Duration::from_secs(2);
@@ -28,6 +29,8 @@ pub const MAX_DIFF: usize = 512 * 1024;
 const MAX_COUNT: u64 = 1024 * 1024;
 /// git's empty tree: diff base for a repository without commits.
 pub const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+/// Repositories told of a folder outside git: each one is scanned like a linked folder.
+const MAX_REPOS: usize = 20;
 /// Folders skipped outside git (dependencies, build outputs).
 const SKIP_DIRS: [&str; 4] = ["node_modules", "target", "dist", "build"];
 
@@ -450,7 +453,7 @@ fn run(rx: Receiver<Cmd>, send: Sink, workers: Workers) {
                 let answering = std::mem::take(&mut refreshes);
                 let mut inputs = Vec::new();
                 for (key, w) in watched.iter_mut() {
-                    let set = scan(key, &w.path, w.since);
+                    let set = scan(key, &w.path, w.since, w.last_sent.as_ref());
                     // A git folder's top is one of its repository's worktrees. When the folder is
                     // that top, the status just run covers the whole worktree: no second one.
                     let top = set.root.clone().filter(|_| set.git);
@@ -524,7 +527,8 @@ pub const GIT_REDIRECTS: [&str; 5] = ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DI
 /// starts here.
 pub fn git_command(dir: &Path) -> Command {
     let mut cmd = Command::new("git");
-    cmd.arg("-C").arg(dir);
+    // Reading a repository starts no program of its configuration: no monitor, no signature check.
+    cmd.args(["-c", "core.fsmonitor=false", "-c", "log.showSignature=false", "-C"]).arg(dir);
     for var in GIT_REDIRECTS {
         cmd.env_remove(var);
     }
@@ -590,8 +594,24 @@ fn repo(dir: &Path) -> Option<Repo> {
     Some(Repo { top: PathBuf::from(top.trim_end()), base })
 }
 
-pub fn scan(key: &str, path: &str, since: u64) -> ChangeSet {
-    let mut set = ChangeSet { key: key.into(), root: None, git: false, branch: None, detached: false, error: None, files: Vec::new(), truncated: false, commits: Vec::new() };
+/// The state of a watched folder. `last`: what was told of it before (the repositories it holds stay
+/// among those told when there are too many).
+pub fn scan(key: &str, path: &str, since: u64, last: Option<&ChangeSet>) -> ChangeSet {
+    let mut set = ChangeSet {
+        key: key.into(),
+        root: None,
+        git: false,
+        branch: None,
+        detached: false,
+        error: None,
+        files: Vec::new(),
+        truncated: false,
+        commits: Vec::new(),
+        repos: Vec::new(),
+        repos_omitted: 0,
+        repos_held: vec![],
+        watched: Some(path.into()),
+    };
     let dir = match resolve(path) {
         Ok(d) => d,
         Err(e) => {
@@ -610,7 +630,24 @@ pub fn scan(key: &str, path: &str, since: u64) -> ChangeSet {
         }
         None => {
             set.root = Some(dir.to_string_lossy().into_owned());
-            walk_recent(&dir, since)
+            let inside = match repos_in(&dir) {
+                Ok(inside) => inside,
+                // Not "none any more": what was told stays.
+                Err(e) => {
+                    set.error = Some(Problem::Unreadable { detail: e.to_string() });
+                    return set;
+                }
+            };
+            let known = last.map_or(&[][..], |l| l.repos.as_slice());
+            let mut told: Vec<&PathBuf> = inside.repos.iter().collect();
+            told.sort_by_key(|p| !known.iter().any(|k| Path::new(k) == p.as_path()));
+            told.truncate(MAX_REPOS);
+            set.repos_omitted = inside.repos.len() - told.len() + inside.unnamed;
+            let told: Vec<&PathBuf> = inside.repos.iter().filter(|p| told.contains(p)).collect();
+            let text = |p: &PathBuf| p.to_string_lossy().into_owned();
+            set.repos = told.iter().map(|p| text(p)).collect();
+            set.repos_held = told.iter().filter(|p| programs::held(p)).map(|p| text(p)).collect();
+            walk_recent(&dir, since, &inside.checkouts)
         }
     };
     files.sort_by(|a, b| b.mtime.cmp(&a.mtime).then_with(|| a.path.cmp(&b.path)));
@@ -618,6 +655,73 @@ pub fn scan(key: &str, path: &str, since: u64) -> ChangeSet {
     files.truncate(MAX_FILES);
     set.files = files;
     set
+}
+
+/// What a folder outside git holds of git, right inside it.
+#[derive(Default)]
+struct Inside {
+    /// Its repositories, sorted by name: a linked worktree next to its own repository is not one
+    /// more (that repository lists it).
+    repos: Vec<PathBuf>,
+    /// Every subfolder that is a checkout, as named in the folder: its files are not the folder's.
+    checkouts: Vec<PathBuf>,
+    /// Repositories whose path is no plain text: the app could not name them.
+    unnamed: usize,
+}
+
+/// The repositories in the direct subfolders of `dir` (visible ones; a link to a folder counts,
+/// under the path it leads to). Never deeper: this runs at every scan.
+fn repos_in(dir: &Path) -> std::io::Result<Inside> {
+    let mut inside = Inside::default();
+    // (its path, the repository a linked worktree belongs to)
+    let mut found: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
+    for entry in fs::read_dir(dir)?.flatten().take(MAX_DIRS) {
+        let path = entry.path();
+        if entry.file_name().to_string_lossy().starts_with('.') || !is_checkout(&path) {
+            continue;
+        }
+        let Ok(real) = fs::canonicalize(&path) else { continue };
+        inside.checkouts.push(path);
+        // The app names repositories by their path, as text.
+        if real.to_str().is_some_and(|p| !p.chars().any(char::is_control)) && !found.iter().any(|(p, _)| *p == real) {
+            let main = worktree_main(&real);
+            found.push((real, main));
+        } else if !found.iter().any(|(p, _)| *p == real) {
+            inside.unnamed += 1;
+        }
+    }
+    let all: Vec<PathBuf> = found.iter().map(|(p, _)| p.clone()).collect();
+    inside.repos = found.into_iter().filter(|(_, main)| !main.as_ref().is_some_and(|m| all.contains(m))).map(|(p, _)| p).collect();
+    inside.repos.sort_by_key(|p| (p.file_name().map(|n| n.to_string_lossy().to_lowercase()), p.clone()));
+    Ok(inside)
+}
+
+/// `dir` is the top of a checkout: a `.git` folder that is a repository's (not any folder of that
+/// name), or the `.git` file of a linked worktree or a submodule.
+fn is_checkout(dir: &Path) -> bool {
+    let git = dir.join(".git");
+    git.join("HEAD").exists() || (is_regular(&git) && gitdir(&git).is_some())
+}
+
+/// The text of a `.git` file: a line or two, whatever a file of that name may hold.
+fn git_file(file: &Path) -> Option<String> {
+    let mut text = Vec::new();
+    fs::File::open(file).ok()?.take(8 * 1024).read_to_end(&mut text).ok()?;
+    String::from_utf8(text).ok()
+}
+
+/// The folder a `.git` file points to.
+fn gitdir(file: &Path) -> Option<PathBuf> {
+    let text = git_file(file)?;
+    let target = text.lines().find_map(|l| l.strip_prefix("gitdir:"))?;
+    Some(file.parent()?.join(target.trim()))
+}
+
+/// The main checkout of the linked worktree `dir` (`<main>/.git/worktrees/<name>`), if it is one.
+fn worktree_main(dir: &Path) -> Option<PathBuf> {
+    let git = dir.join(".git");
+    let text = is_regular(&git).then(|| git_file(&git)).flatten()?;
+    is_worktree_gitdir(&text).then(|| gitdir(&git)).flatten()?.ancestors().nth(3).and_then(|main| fs::canonicalize(main).ok())
 }
 
 fn git_files(dir: &Path, repo: &Repo) -> Vec<FileChange> {
@@ -793,8 +897,8 @@ fn mtime(path: &Path) -> u64 {
     fs::symlink_metadata(path).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0)
 }
 
-/// Outside git: files modified since `since` (start of watching).
-fn walk_recent(root: &Path, since: u64) -> Vec<FileChange> {
+/// Outside git: files modified since `since` (start of watching), but for those of the `checkouts`.
+fn walk_recent(root: &Path, since: u64, checkouts: &[PathBuf]) -> Vec<FileChange> {
     let mut files = Vec::new();
     let mut stack = vec![root.to_path_buf()];
     let mut seen = 0;
@@ -809,7 +913,7 @@ fn walk_recent(root: &Path, since: u64) -> Vec<FileChange> {
             let name = name.to_string_lossy();
             let Ok(ty) = entry.file_type() else { continue };
             if ty.is_dir() {
-                if !name.starts_with('.') && !SKIP_DIRS.contains(&name.as_ref()) {
+                if !name.starts_with('.') && !SKIP_DIRS.contains(&name.as_ref()) && !checkouts.contains(&entry.path()) {
                     stack.push(entry.path());
                 }
             } else if ty.is_file() {
@@ -956,6 +1060,51 @@ mod tests {
     }
 
     #[test]
+    fn repositories_right_inside_a_folder_are_found_once_each() {
+        let root = std::env::temp_dir().join(format!("tcanvas-inside-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let folder = root.join("shop");
+        for repo in ["shop/web", "shop/Api", "shop/group/deep", "elsewhere"] {
+            fs::create_dir_all(root.join(repo).join(".git/worktrees/x")).unwrap();
+            fs::write(root.join(repo).join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        }
+        fs::create_dir_all(folder.join("notes/.git")).unwrap();
+        fs::create_dir_all(folder.join(".hidden/.git")).unwrap();
+        fs::write(folder.join(".hidden/.git/HEAD"), "x").unwrap();
+        for (tree, main) in [("web-login", "shop/web"), ("other-x", "elsewhere")] {
+            fs::create_dir_all(folder.join(tree)).unwrap();
+            fs::write(folder.join(tree).join(".git"), format!("gitdir: {}/.git/worktrees/x\n", root.join(main).display())).unwrap();
+        }
+        std::os::unix::fs::symlink(root.join("elsewhere"), folder.join("link")).unwrap();
+        std::os::unix::fs::symlink(folder.join("web"), folder.join("web-again")).unwrap();
+        let real = fs::canonicalize(&root).unwrap();
+        let names = |f: &Path| repos_in(f).unwrap().repos.iter().map(|p| p.strip_prefix(&real).unwrap().to_string_lossy().into_owned()).collect::<Vec<_>>();
+        // `web-login` is listed by `web`; `other-x` by `elsewhere`, linked here.
+        assert_eq!(names(&folder), ["shop/Api", "elsewhere", "shop/web"]);
+        fs::remove_file(folder.join("link")).unwrap();
+        assert_eq!(names(&folder), ["shop/Api", "shop/other-x", "shop/web"], "a worktree whose repository is not there stands for it");
+
+        // The files of the checkouts are not the folder's; the others are.
+        for file in ["web/a.rs", "web-login/b.rs", "notes/todo.md", "plan.md"] {
+            fs::write(folder.join(file), "x").unwrap();
+        }
+        let set = scan("p", folder.to_str().unwrap(), 0, None);
+        let mut files: Vec<&str> = set.files.iter().map(|f| f.path.as_str()).collect();
+        files.sort_unstable();
+        assert_eq!(files, ["notes/todo.md", "plan.md"]);
+        assert_eq!((set.git, set.repos.len(), set.repos_omitted), (false, 3, 0));
+        // Beyond the limit, those already told stay.
+        for i in 0..MAX_REPOS {
+            fs::create_dir_all(folder.join(format!("a{i:02}/.git"))).unwrap();
+            fs::write(folder.join(format!("a{i:02}/.git/HEAD")), "ref: refs/heads/main\n").unwrap();
+        }
+        let more = scan("p", folder.to_str().unwrap(), 0, Some(&set));
+        assert_eq!((more.repos.len(), more.repos_omitted), (MAX_REPOS, 3));
+        assert!(set.repos.iter().all(|r| more.repos.contains(r)), "{:?}", more.repos);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn porcelain_kinds_and_renames() {
         let out = " M src/a.rs\0A  new.rs\0R  b.rs\0old b.rs\0 D gone.rs\0?? notes/todo.md\0MM both.rs\0";
         assert_eq!(
@@ -1098,7 +1247,7 @@ mod tests {
 
     #[test]
     fn missing_folder_reports_an_error() {
-        let set = scan("k", "/does/not/exist/at/all", 0);
+        let set = scan("k", "/does/not/exist/at/all", 0, None);
         assert_eq!(set.error, Some(Problem::DirNotFound { path: "/does/not/exist/at/all".into() }));
         assert!(set.root.is_none() && set.files.is_empty());
     }

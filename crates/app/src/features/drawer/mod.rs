@@ -69,7 +69,8 @@ impl Drawer {
     /// room from it.
     pub fn ui(&self, ui: &mut Ui, world: &World, events: &mut Vec<Event>, body: impl FnOnce(&mut Ui, Tab, &mut Vec<Event>)) {
         let Some(tab) = open_tab(world) else { return };
-        let avail = ui.available_height();
+        // The line of a project with several repositories stands between it and the tiles.
+        let avail = ui.available_height() - crate::features::repo_work::strip_height(world);
         let panel = Panel::bottom("drawer").resizable(false).exact_size(height(avail, world.drawer_height, self.enlarged)).frame(Frame::new().fill(theme::SURFACE));
         panel.show(ui, |ui| {
             let area = ui.max_rect();

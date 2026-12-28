@@ -110,11 +110,14 @@ impl Changes {
                 let row = self.commit_row(ui, c, now, on);
                 if row.clicked {
                     self.follow = false;
-                    // The one shown keeps the file chosen in it.
-                    if !(on && self.diff.as_ref().is_some_and(|d| d.key == key && d.answer.is_some())) {
+                    if on {
+                        // Again: folded, and nothing shown until something is picked.
+                        self.deselect(key);
+                    } else {
                         self.select(key, Target::Commit { sha: c.sha.clone(), file: None }, events);
                     }
                 }
+                let on = on && !row.clicked;
                 if on && let Some(file) = self.commit_details_ui(ui, key, &c.sha, row.cut, now) {
                     self.follow = false;
                     self.select(key, Target::Commit { sha: c.sha.clone(), file: Some(file) }, events);
@@ -286,7 +289,7 @@ pub(super) fn message_ui(ui: &mut Ui, sha: &str, commit: &diff::Commit, cut: boo
 }
 
 /// "Show all n", or "Show fewer" once they are. Returns `true` if it was clicked.
-fn more_row(ui: &mut Ui, key: &str, n: usize, all: bool) -> bool {
+pub(super) fn more_row(ui: &mut Ui, key: &str, n: usize, all: bool) -> bool {
     let text = if all { t().show_fewer_files.to_string() } else { (t().show_all_files)(n) };
     let id = ui.scope_id().with(("more-files", key));
     let resp = widgets::area_button(ui, id, vec2(ui.available_width(), MORE_H), &text);

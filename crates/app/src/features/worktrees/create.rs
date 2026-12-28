@@ -30,6 +30,7 @@ use super::trust::Trust;
 use crate::shell::event::{Event, RecipeSummary, TaskCard, TaskWorktreeOrder, TaskWorktreePlan, TaskWorktreeSpec};
 use crate::shell::fonts;
 use crate::shell::i18n::t;
+use crate::shell::repo;
 use crate::shell::theme;
 use crate::shell::widgets;
 use crate::shell::world::{ProjectId, World};
@@ -291,8 +292,9 @@ pub fn on_created(sent: &Sent, path: Option<&str>, problem: Option<&Problem>, ho
         (_, Some(Problem::GitStillRunning { .. })) => (Vec::new(), true),
         (Some(path), None) => {
             let mut events = Vec::new();
-            if world.project(&sent.project).is_some() {
-                events.push(Event::SetProjectWorktreeLocation(sent.project.clone(), sent.location.clone()));
+            let group = repo::project_of(&sent.project);
+            if world.project(group).is_some() {
+                events.push(Event::SetProjectWorktreeLocation(group.to_string(), sent.location.clone()));
             }
             if !hold {
                 events.extend(open_card(sent, path, world));
@@ -306,14 +308,15 @@ pub fn on_created(sent: &Sent, path: Option<&str>, problem: Option<&Problem>, ho
 /// The card of a worktree created: in its group, with its start; the group gone meanwhile: a
 /// notice names the folder.
 pub fn open_card(sent: &Sent, path: &str, world: &World) -> Vec<Event> {
-    if world.project(&sent.project).is_none() {
+    let group = repo::project_of(&sent.project);
+    if world.project(group).is_none() {
         return vec![Event::Inform { title: t().worktree_created_title.into(), body: (t().worktree_group_gone)(path) }];
     }
     if let Some(task) = &sent.task {
         let card = TaskCard { cwd: path.to_string(), setup: sent.setup.clone(), ..task.card.clone() };
         return vec![Event::NewTaskCard(Box::new(card))];
     }
-    vec![Event::NewCard { project: Some(sent.project.clone()), command: sent.command.clone(), setup: sent.setup.clone(), cwd: Some(path.to_string()) }]
+    vec![Event::NewCard { project: Some(group.to_string()), command: sent.command.clone(), setup: sent.setup.clone(), cwd: Some(path.to_string()) }]
 }
 
 /// The form a task's worktree is checked as, like the dialog's.
@@ -571,7 +574,7 @@ impl CreateDialog {
         if self.pending.is_some() {
             return None;
         }
-        let command = self.template.and_then(|i| world.project(&self.project)?.templates.get(i)).map(|tpl| tpl.command.clone());
+        let command = self.template.and_then(|i| world.project(repo::project_of(&self.project))?.templates.get(i)).map(|tpl| tpl.command.clone());
         let setup = setup_to_run(self.recipe(), self.setup_choice.as_ref(), trust);
         let repo = setup.as_ref().and(self.recipe()).map(|r| r.main.clone());
         let id = next_id();
@@ -615,8 +618,8 @@ impl CreateDialog {
         if waiting || self.pending.is_some() {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
-        let Some(project) = world.project(&self.project) else { return false };
-        let group = project.name.clone();
+        let Some(project) = world.project(repo::project_of(&self.project)) else { return false };
+        let group = world.repo_name(&self.project);
         let templates: Vec<String> = project.templates.iter().map(|t| t.name.clone()).collect();
         let mut open = true;
         let mut submit = false;
@@ -923,6 +926,8 @@ mod tests {
             worktree_location: None,
             task_settings: Default::default(),
             merge_strategy: None,
+            hidden_repos: Vec::new(),
+            trusted_repos: Vec::new(),
         });
         world
     }

@@ -10,6 +10,7 @@ use crate::shell::event::{Event, Notice};
 use crate::shell::fonts;
 use crate::shell::i18n::t;
 use crate::shell::icons::{self, Icon};
+use crate::shell::repo;
 use crate::shell::theme;
 use crate::shell::widgets::{self, confirm};
 use crate::shell::world::{CardId, CommandTemplate, PROJECT_COLORS, Project, ProjectId, QuickMessage, World};
@@ -465,6 +466,27 @@ impl Projects {
             self.open_picker(world, &p.id, events);
             ui.close();
         }
+        if let Some(found) = world.found_repos.get(&p.id).filter(|f| p.cwd.is_some() && !f.is_empty()) {
+            // It stays open: several are often shown or hidden in a row.
+            let config = egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+            egui::containers::menu::SubMenuButton::new(t().repos_menu).config(config).ui(ui, |ui| {
+                ui.label(egui::RichText::new(t().repos_menu_hint).color(theme::TEXT_DIM));
+                egui::ScrollArea::vertical().max_height(ui.ctx().content_rect().height() * 0.6).show(ui, |ui| {
+                    for path in found {
+                        let mut shown = world.shows_repo(p, path);
+                        let held = world.held_repos.get(&p.id).is_some_and(|h| h.contains(path));
+                        let folder = widgets::visible_text(path);
+                        let hint = if held { format!("{folder}\n{}", t().repo_held_hint) } else { folder };
+                        if ui.checkbox(&mut shown, widgets::visible_text(repo::folder_name(path))).on_hover_text(hint).changed() {
+                            events.push(Event::ShowRepo { project: p.id.clone(), path: path.clone(), shown });
+                        }
+                        if held && !shown {
+                            ui.label(egui::RichText::new(t().repo_held).small().color(theme::WARNING));
+                        }
+                    }
+                });
+            });
+        }
         if p.cwd.is_some() && ui.button(t().unlink_folder).clicked() {
             events.push(Event::SetProjectCwd(p.id.clone(), None));
             ui.close();
@@ -567,6 +589,18 @@ impl Projects {
             Event::SetProjectCwd(id, cwd) => {
                 if let Some(p) = world.projects.iter_mut().find(|p| &p.id == id) {
                     p.cwd = cwd.clone();
+                }
+                world.touch();
+            }
+            Event::ShowRepo { project, path, shown } => {
+                if let Some(p) = world.projects.iter_mut().find(|p| &p.id == project) {
+                    p.hidden_repos.retain(|r| r != path);
+                    p.trusted_repos.retain(|r| r != path);
+                    if !shown {
+                        p.hidden_repos.push(path.clone());
+                    } else if world.held_repos.get(project).is_some_and(|held| held.contains(path)) {
+                        p.trusted_repos.push(path.clone());
+                    }
                 }
                 world.touch();
             }
@@ -681,6 +715,8 @@ mod tests {
             worktree_location: None,
             task_settings: Default::default(),
             merge_strategy: None,
+            hidden_repos: Vec::new(),
+            trusted_repos: Vec::new(),
         });
         let mut a = Card::new(None);
         a.name = Some("server".into());
@@ -728,6 +764,8 @@ mod tests {
                 worktree_location: None,
                 task_settings: Default::default(),
                 merge_strategy: None,
+                hidden_repos: Vec::new(),
+                trusted_repos: Vec::new(),
             });
         }
         let mut c = Card::new(None);

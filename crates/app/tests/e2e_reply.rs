@@ -260,6 +260,8 @@ fn a_reply_reaches_only_an_agent_that_expects_it() {
         worktree_location: None,
         task_settings: Default::default(),
         merge_strategy: None,
+        hidden_repos: Vec::new(),
+        trusted_repos: Vec::new(),
     });
     wait(&mut h, "agent connected", 30, |h| matches!(h.state().agent_state(), LinkState::Connected { .. }));
     h.state_mut().dispatch(vec![Event::NewCard { project: Some("blog".into()), command: None, setup: None, cwd: None }]);

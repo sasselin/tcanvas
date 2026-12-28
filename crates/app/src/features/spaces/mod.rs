@@ -167,6 +167,8 @@ mod tests {
                 worktree_location: None,
                 task_settings: Default::default(),
                 merge_strategy: None,
+                hidden_repos: Vec::new(),
+                trusted_repos: Vec::new(),
             });
             let mut c = Card::with_id(format!("{id}-1"), None);
             c.name = Some(id.into());
@@ -225,6 +227,8 @@ mod tests {
             worktree_location: None,
             task_settings: Default::default(),
             merge_strategy: None,
+            hidden_repos: Vec::new(),
+            trusted_repos: Vec::new(),
         });
         let mut s = Spaces::default();
         let rev = w.revision;
@@ -252,6 +256,8 @@ mod tests {
                 worktree_location: None,
                 task_settings: Default::default(),
                 merge_strategy: None,
+                hidden_repos: Vec::new(),
+                trusted_repos: Vec::new(),
             });
         }
         let mut s = Spaces::default();

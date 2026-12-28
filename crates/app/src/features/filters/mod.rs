@@ -335,6 +335,8 @@ mod tests {
             worktree_location: None,
             task_settings: Default::default(),
             merge_strategy: None,
+            hidden_repos: Vec::new(),
+            trusted_repos: Vec::new(),
         });
         let mut a = Card::new(Some("/srv/api".into()));
         a.info = Some(SessionInfo {
@@ -465,6 +467,8 @@ mod tests {
             worktree_location: None,
             task_settings: Default::default(),
             merge_strategy: None,
+            hidden_repos: Vec::new(),
+            trusted_repos: Vec::new(),
         });
         w.space = Some("other".into());
         assert_eq!(counts(&w), [0; 5], "the waiting terminal is in another space");

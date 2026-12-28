@@ -23,6 +23,7 @@ use crate::shell::event::Event;
 use crate::shell::fonts;
 use crate::shell::i18n::t;
 use crate::shell::icons::{self, Icon};
+use crate::shell::repo;
 use crate::shell::theme;
 use crate::shell::widgets;
 use crate::shell::world::{ProjectId, World, unix_now};
@@ -348,7 +349,7 @@ impl Changes {
 
     /// Changes of the folder the tab shows for the group: its own, or the worktree picked.
     fn shown_set(&self, project: &str) -> Option<&ChangeSet> {
-        let key = self.last_panel.as_deref().filter(|k| super::project_of(k) == project).unwrap_or(project);
+        let key = self.last_panel.as_ref().filter(|(of, _)| of == project).map_or(project, |(_, key)| key);
         self.sets.get(key)
     }
 
@@ -573,7 +574,9 @@ impl Changes {
     }
 
     pub(super) fn forget_review(&mut self, project: &str) {
-        self.reviews.remove(project);
+        if let Some(merge::State::Running { id, draft, .. }) = self.reviews.remove(project).map(|r| r.merge) {
+            self.orphans.insert(id, draft);
+        }
         self.reviewing.remove(project);
         self.lists.remove(project);
     }
@@ -666,7 +669,7 @@ impl Changes {
 
     /// The task linked to the review's worktree (or branch), as the group's list shows it now.
     fn merge_task(&self, world: &World, project: &str, r: &Review) -> Option<merge::LinkedTask> {
-        let tasks = &world.task_lists.get(project)?.tasks;
+        let tasks = &world.task_lists.get(repo::project_of(project))?.tasks;
         let branch = r.summary.as_ref().and_then(|s| s.branch.as_deref());
         merge::linked_task(tasks, r.summary.as_ref().map_or(r.worktree.as_str(), |s| s.worktree.as_str()), branch)
     }
@@ -676,7 +679,7 @@ impl Changes {
     fn ask_merge(&mut self, world: &World, project: &str) {
         let Some(r) = self.reviews.get(project) else { return };
         let (Some(summary), Some(list)) = (r.summary.as_ref(), self.lists.get(project)) else { return };
-        let strategy = world.project(project).and_then(|p| p.merge_strategy);
+        let strategy = world.project(repo::project_of(project)).and_then(|p| p.merge_strategy);
         let task = self.merge_task(world, project, r);
         if let Some(draft) = merge::draft(summary, list, strategy, task)
             && let Some(r) = self.reviews.get_mut(project)
@@ -710,16 +713,23 @@ impl Changes {
     }
 
     /// The agent's answer to a merge; a later one with the same id follows a `StillRunning`.
-    pub(super) fn on_merged(&mut self, id: u64, key: &str, outcome: &MergeOutcome) {
-        let Some(r) = self.reviews.get_mut(key) else { return };
-        let merge::State::Running { id: sent, draft, still } = &mut r.merge else { return };
+    pub(super) fn on_merged(&mut self, id: u64, key: &str, outcome: &MergeOutcome) -> Option<Event> {
+        if !matches!(outcome, MergeOutcome::StillRunning { .. })
+            && let Some(draft) = self.orphans.remove(&id)
+        {
+            let lines: Vec<String> = merge::outcome_lines(&draft, outcome).into_iter().map(|(text, _)| text).collect();
+            return Some(Event::Inform { title: draft.summary.worktree.clone(), body: lines.join("\n") });
+        }
+        let r = self.reviews.get_mut(key)?;
+        let merge::State::Running { id: sent, draft, still } = &mut r.merge else { return None };
         if *sent != id {
-            return;
+            return None;
         }
         match outcome {
             MergeOutcome::StillRunning { secs } => *still = Some(*secs),
             outcome => r.merge = merge::State::Done { draft: draft.clone(), outcome: outcome.clone() },
         }
+        None
     }
 }
 
@@ -828,8 +838,9 @@ fn commits_ui(changes: &Changes, ui: &mut Ui, r: &Review, s: &ReviewSummary, now
         // The same commit again, its files lost with the agent: asked again.
         let lost = on && r.commit_files.as_ref().is_some_and(|f| f.id == 0);
         let row = changes.commit_row(ui, shown, now, on);
-        if row.clicked && (!on || lost) {
-            acts.push(Act::Commit(c.sha.clone()));
+        if row.clicked {
+            // Again: folded, the whole branch shown.
+            acts.push(if on && !lost { Act::All } else { Act::Commit(c.sha.clone()) });
         }
         if let Some((sha, commit)) = r.message.as_ref().filter(|(sha, _)| on && sha == &c.sha) {
             message_ui(ui, sha, commit, row.cut);
@@ -992,7 +1003,21 @@ mod tests {
     }
 
     fn set(root: &str, branch: Option<&str>) -> ChangeSet {
-        ChangeSet { key: "p".into(), root: Some(root.into()), git: true, branch: branch.map(String::from), detached: branch.is_none(), error: None, files: vec![], truncated: false, commits: vec![] }
+        ChangeSet {
+            key: "p".into(),
+            root: Some(root.into()),
+            git: true,
+            branch: branch.map(String::from),
+            detached: branch.is_none(),
+            error: None,
+            files: vec![],
+            truncated: false,
+            commits: vec![],
+            repos: vec![],
+            repos_omitted: 0,
+            repos_held: vec![],
+            watched: None,
+        }
     }
 
     #[test]

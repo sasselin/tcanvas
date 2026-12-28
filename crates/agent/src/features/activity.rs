@@ -175,7 +175,7 @@ pub fn event_of(event: &str, value: Option<&Value>, at_ms: u64) -> Option<Activi
         (Some(tool), Some(o)) => delegated_to(tool, o),
         _ => None,
     };
-    let cwd = matches!(kind, ActivityKind::Prompt | ActivityKind::SubagentStart).then(|| field(&["cwd"]).and_then(|c| short_path(c, None))).flatten();
+    let cwd = (kind != ActivityKind::SubagentStop).then(|| field(&["cwd"]).and_then(|c| short_path(c, None))).flatten();
     let event = ActivityEvent {
         at_ms,
         kind,
@@ -908,7 +908,7 @@ mod tests {
                 agent_session: Some("4f1c".into()),
                 subagent: None,
                 subagent_type: None,
-                cwd: None,
+                cwd: Some("/home/me/api".into()),
                 tool: Some("Edit".into()),
                 tool_use_id: Some("toolu_01ABC".into()),
                 target: Some(ActivityTarget::File { path: "src/pdf.rs".into() }),
@@ -917,7 +917,7 @@ mod tests {
             }
         );
         let line = serde_json::to_string(&e).unwrap();
-        assert!(!line.contains("secret") && !line.contains("success") && !line.contains("/home/me/api\""), "never the input's contents nor the output: {line}");
+        assert!(!line.contains("secret") && !line.contains("success"), "never the input's contents nor the output: {line}");
 
         let mut sub = main.clone();
         sub["agent_id"] = json!("a1b2c3");

@@ -7,10 +7,12 @@ use egui::{Align, Button, Color32, CornerRadius, FontId, Id, Layout, Rect, RichT
 use protocol::{Worktree, WorktreeList};
 
 use super::{MERGED, Worktrees, age, cleanup, folder_name, view_of, worktree_of};
+use crate::features::projects::header::{self, ReposFit, ReposWanted};
 use crate::shell::event::Event;
 use crate::shell::fonts;
 use crate::shell::i18n::t;
 use crate::shell::icons::{self, Icon};
+use crate::shell::repo::{self, RepoKey};
 use crate::shell::theme;
 use crate::shell::widgets::{self, CONTROL_H, ICON, MENU_ICON, MENU_PAD};
 use crate::shell::world::{World, unix_now};
@@ -64,7 +66,7 @@ pub struct Elsewhere {
 
 impl Elsewhere {
     pub fn of(list: &WorktreeList, world: &World) -> Self {
-        let home = home(list, world.project(&list.key).and_then(|p| p.cwd.as_deref())).map(|w| &w.path);
+        let home = home(list, world.folder_of(&list.key)).map(|w| &w.path);
         let count = |keep: fn(&Worktree) -> bool| list.worktrees.iter().filter(|w| !w.bare && Some(&w.path) != home && keep(w)).count();
         Self { to_review: if world.review_unsupported { 0 } else { count(reviewable) }, to_clean_up: cleanup::offered(list, world), changed: count(|w| w.dirty == Some(true)) }
     }
@@ -86,7 +88,7 @@ impl Elsewhere {
 
 /// The worktree whose changes or review the tab shows, if it is open.
 fn in_panel<'a>(list: &'a WorktreeList, world: &World) -> Option<&'a Worktree> {
-    let cwd = world.project(&list.key).and_then(|p| p.cwd.as_deref());
+    let cwd = world.folder_of(&list.key);
     let path = world.reviewed_worktrees.get(&list.key).or(world.viewed_worktrees.get(&list.key)).map(String::as_str);
     world.changes_open.then(|| path.map_or_else(|| home(list, cwd), |path| worktree_of(path, &list.worktrees))).flatten()
 }
@@ -103,16 +105,46 @@ fn font() -> FontId {
     FontId::proportional(14.0)
 }
 
-impl Worktrees {
-    /// The list of the open project, when its folder is in a git repository.
-    pub(super) fn open_list(&self, world: &World) -> Option<&WorktreeList> {
-        self.list(&world.open_group()?.id)
-    }
+fn strong() -> FontId {
+    FontId::new(14.0, fonts::strong())
+}
 
-    /// What the branch button needs, to share the header's room. `None`: no button.
+fn small() -> FontId {
+    FontId::proportional(12.0)
+}
+
+/// Side of the mark of a repository an agent works in.
+const MARK: f32 = 9.0;
+/// Widest name and branch in the button of one of several repositories.
+const REPO_NAME_MAX: f32 = 160.0;
+const REPO_BRANCH_MAX: f32 = 140.0;
+
+/// The button of one of several repositories.
+struct RepoButton {
+    name: String,
+    branch: String,
+    count: String,
+    changes: usize,
+    elsewhere: Elsewhere,
+    /// An agent works in it.
+    working: bool,
+    /// Of the name, the branch and the count (0: not there), each with the gap before it.
+    widths: [f32; 3],
+}
+
+impl RepoButton {
+    fn width(&self, branch: bool) -> f32 {
+        let [name, branch_w, count] = self.widths;
+        2.0 * (PAD + ICON) + GAP + name + if branch { branch_w } else { 0.0 } + count + if self.elsewhere.calls() { DOT + GAP } else { 0.0 } + if self.working { MARK + GAP } else { 0.0 }
+    }
+}
+
+impl Worktrees {
+    /// What the branch button needs, to share the header's room. `None`: no button (outside git, or
+    /// several repositories: `repo_widths`).
     pub fn button_widths(&self, ui: &Ui, world: &World) -> Option<ButtonWidths> {
-        let list = self.open_list(world)?;
-        let (branch, others) = summary(list, world.open_group()?.cwd.as_deref());
+        let list = self.list(&world.open_group()?.id)?;
+        let (branch, others) = summary(list, world.folder_of(&list.key));
         let dot = if Elsewhere::of(list, world).calls() { DOT + GAP } else { 0.0 };
         Some(ButtonWidths {
             branch: GAP + widgets::text_width(ui, &branch, &font()).ceil().min(BRANCH_MAX),
@@ -123,13 +155,14 @@ impl Worktrees {
 
     /// The branch button and its menu, in the widths left by the header.
     pub fn menu_ui(&mut self, ui: &mut Ui, world: &World, widths: ButtonWidths, events: &mut Vec<Event>) {
-        let (Some(list), Some(p)) = (self.open_list(world), world.open_group()) else { return };
-        let (branch, others) = summary(list, p.cwd.as_deref());
+        let Some(list) = world.open_group().and_then(|p| self.list(&p.id)) else { return };
+        let key = &list.key;
+        let (branch, others) = summary(list, world.folder_of(key));
         let elsewhere = Elsewhere::of(list, world);
         let more = (others > 0).then(|| (t().other_worktrees)(others));
         let name = std::iter::once((t().branch_button_a11y)(&branch, more.as_deref().unwrap_or_default().trim())).chain(elsewhere.words()).collect::<Vec<_>>().join(", ");
         let size = vec2(widths.branch + widths.others + widths.fixed, CONTROL_H);
-        let button = widgets::area_button(ui, Id::unique(("branch-button", &p.id)), size, &name);
+        let button = widgets::area_button(ui, Id::unique(("branch-button", key)), size, &name);
         let (mut x, y) = (button.rect.min.x + PAD, button.rect.center().y);
         widgets::icon_at(ui, x, y, ICON, Icon::Branch, theme::TEXT);
         x += ICON;
@@ -149,10 +182,127 @@ impl Worktrees {
         let hint = std::iter::once(branch).chain((!elsewhere.words().is_empty()).then(|| elsewhere.words().join(" · "))).chain([t().branch_button_hint.to_string()]).collect::<Vec<_>>().join("\n");
         let button = button.on_hover_text(hint);
 
+        let key = key.clone();
+        self.worktrees_menu(ui, world, &key, &button, events);
+    }
+
+    /// What the buttons of the open project's repositories need, when it has several.
+    pub fn repo_widths(&self, ui: &Ui, world: &World) -> Option<ReposWanted> {
+        let id = &world.open_group()?.id;
+        let repos = world.repos(id);
+        if repos.is_empty() {
+            return None;
+        }
+        let buttons = repos.iter().map(|key| self.repo_button(ui, world, key)).map(|b| [b.width(true), b.width(false)]).collect();
+        let kept = world.shown_repos.get(id).and_then(|k| repos.iter().position(|r| r == k));
+        Some(ReposWanted { buttons, kept, more: 2.0 * PAD + widgets::text_width(ui, &(t().more_repos)(repos.len()), &font()).ceil() + GAP + ICON })
+    }
+
+    fn repo_button(&self, ui: &Ui, world: &World, key: &str) -> RepoButton {
+        let list = self.list(key);
+        let branch = widgets::visible_text(&list.map(|l| summary(l, world.folder_of(key)).0).unwrap_or_default());
+        let elsewhere = list.map(|l| Elsewhere::of(l, world)).unwrap_or_default();
+        let name = world.repo_name(key);
+        let changes = world.change_counts.get(key).copied().unwrap_or_default();
+        let count = if changes > 0 { format!("±{changes}") } else { String::new() };
+        let part = |text: &str, font: &FontId, max: f32| if text.is_empty() { 0.0 } else { GAP + widgets::text_width(ui, text, font).ceil().min(max) };
+        let widths = [part(&name, &strong(), REPO_NAME_MAX), part(&branch, &font(), REPO_BRANCH_MAX), part(&count, &small(), f32::INFINITY)];
+        RepoButton { name, branch, count, changes, elsewhere, working: world.repo_work.contains_key(key), widths }
+    }
+
+    /// The buttons of the open project's repositories, each with its branch menu, then "+N" for those
+    /// left out. The one the Changes tab shows always has its button.
+    pub fn repos_ui(&mut self, ui: &mut Ui, world: &World, fit: ReposFit, events: &mut Vec<Event>) {
+        let Some(p) = world.open_group() else { return };
+        let repos = world.repos(&p.id);
+        let kept = world.shown_repos.get(&p.id).and_then(|k| repos.iter().position(|r| r == k));
+        let picked = header::repos_shown(repos.len(), kept, fit.shown);
+        let shown: Vec<&RepoKey> = picked.iter().map(|&i| &repos[i]).collect();
+        let left: Vec<&RepoKey> = repos.iter().enumerate().filter(|(i, _)| !picked.contains(i)).map(|(_, r)| r).collect();
+        for key in shown {
+            let b = self.repo_button(ui, world, key);
+            let words = b.elsewhere.words();
+            let label = (t().repo_a11y)(&b.name, &b.branch, b.changes);
+            let label = std::iter::once(label).chain(b.working.then(|| t().repo_working.to_string())).chain(words.clone()).collect::<Vec<_>>().join(", ");
+            // The one picked is where terminals open: said by its fill and outline, and to assistive tools.
+            let picked = world.active_repo(&p.id) == Some(key);
+            let label = if picked { format!("{label}, {}", t().repo_picked) } else { label };
+            let button = widgets::area_button(ui, Id::unique(("branch-button", key)), vec2(b.width(fit.branches), CONTROL_H), &label);
+            if button.clicked() && !picked {
+                events.push(Event::PickRepo(key.clone()));
+            }
+            let rect = button.rect;
+            if picked && !button.hovered() {
+                ui.painter().rect_filled(rect, CornerRadius::same(theme::RADIUS), theme::SURFACE_HI);
+            }
+            if !button.has_focus() {
+                ui.painter().rect_stroke(rect, CornerRadius::same(theme::RADIUS), Stroke::new(1.0, if picked { theme::FOCUS } else { theme::LINE }), StrokeKind::Inside);
+            }
+            let (mut x, y) = (rect.min.x + PAD, rect.center().y);
+            widgets::icon_at(ui, x, y, ICON, Icon::Branch, if picked { theme::FOCUS } else { theme::TEXT_DIM });
+            x += ICON;
+            if b.working {
+                widgets::status_mark(ui.painter(), pos2(x + GAP + MARK / 2.0, y), MARK, Some(protocol::TermStatus::Running));
+                x += GAP + MARK;
+            }
+            let parts = [(&b.name, strong(), theme::TEXT, true), (&b.branch, font(), theme::TEXT_DIM, fit.branches), (&b.count, small(), theme::TEXT_DIM, true)];
+            for ((text, font, color, on), width) in parts.into_iter().zip(b.widths) {
+                if on && width > 0.0 {
+                    let text = widgets::elide_to_width(text, width - GAP, widgets::elide_middle, |s| widgets::text_width(ui, s, &font));
+                    widgets::text_at(ui, x + GAP, y, widgets::line(ui, &text, font, color, width));
+                    x += width;
+                }
+            }
+            if b.elsewhere.calls() {
+                ui.painter().circle_filled(pos2(x + GAP + DOT / 2.0, y), DOT / 2.0, theme::FOCUS);
+            }
+            widgets::icon_at(ui, rect.max.x - PAD - ICON, y, ICON, Icon::Down, theme::TEXT);
+            let hint = [widgets::visible_text(world.folder_of(key).unwrap_or_default()), b.branch]
+                .into_iter()
+                .chain(words)
+                .chain([t().pick_repo_button_hint.to_string(), t().branch_button_hint.to_string()])
+                .collect::<Vec<_>>()
+                .join("\n");
+            let button = button.on_hover_text(hint);
+            self.worktrees_menu(ui, world, key, &button, events);
+        }
+        if left.is_empty() {
+            return;
+        }
+        let text = (t().more_repos)(left.len());
+        let width = 2.0 * PAD + widgets::text_width(ui, &text, &font()).ceil() + GAP + ICON;
+        let more = widgets::area_button(ui, Id::unique(("more-repos", &p.id)), vec2(width, CONTROL_H), &text);
+        ui.painter().rect_stroke(more.rect, CornerRadius::same(theme::RADIUS), Stroke::new(1.0, theme::LINE), StrokeKind::Inside);
+        widgets::text_at(ui, more.rect.min.x + PAD, more.rect.center().y, widgets::line(ui, &text, font(), theme::TEXT, width));
+        widgets::icon_at(ui, more.rect.max.x - PAD - ICON, more.rect.center().y, ICON, Icon::Down, theme::TEXT);
+        widgets::menu(&more, MENU_W, false, |ui| {
+            widgets::menu_title(ui, t().other_repos, 5.0, 6.0);
+            let room = (ui.ctx().content_rect().height() - AROUND_LIST).max(LINE_H * 3.0);
+            ScrollArea::vertical().id_salt("more-repos").max_height(room).show(ui, |ui| {
+                for key in &left {
+                    let b = self.repo_button(ui, world, key);
+                    let text = [b.name.as_str(), &b.branch, &b.count].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("  ");
+                    // No room for its button: the picked one is said here.
+                    let picked = world.active_repo(&p.id) == Some(*key);
+                    let row = ui.push_id(key, |ui| widgets::menu_row(ui, Some(if picked { Icon::Check } else { Icon::Branch }), &widgets::elide_middle(&text, 40))).inner;
+                    let row = if picked { widgets::named(row, &format!("{text}, {}", t().repo_picked)) } else { row };
+                    if row.on_hover_text(t().pick_repo_hint).clicked() {
+                        events.extend([Event::ViewWorktree(key.to_string(), None), Event::PickRepo(key.to_string())]);
+                        ui.close();
+                    }
+                }
+            });
+        });
+    }
+
+    /// The menu of a branch button: the worktrees of the repository `key`, a new one, their cleanup.
+    fn worktrees_menu(&mut self, ui: &mut Ui, world: &World, key: &str, button: &egui::Response, events: &mut Vec<Event>) {
+        let Some(list) = self.list(key) else { return };
+        let elsewhere = Elsewhere::of(list, world);
         let (mut open_create, mut open_cleanup) = (false, false);
         // Measured only for an open menu.
         let width = if egui::Popup::is_any_open(ui.ctx()) || button.clicked() { menu_width(ui, list) } else { MENU_W };
-        widgets::menu(&button, width, false, |ui| {
+        widgets::menu(button, width, false, |ui| {
             widgets::menu_title(ui, t().worktrees_menu, 5.0, 6.0).on_hover_text(list.repo.as_deref().unwrap_or_default());
             let shown = in_panel(list, world).map(|w| &w.path);
             let room = (ui.ctx().content_rect().height() - AROUND_LIST).max(LINE_H * 3.0);
@@ -166,6 +316,15 @@ impl Worktrees {
                 });
             });
             widgets::menu_rule(ui);
+            if repo::path_of(key).is_some() && widgets::menu_row(ui, Some(Icon::Plus), t().new_terminal_here).clicked() {
+                events.push(Event::NewCardIn { repo: key.to_string(), command: None });
+                ui.close();
+            }
+            let project = repo::project_of(key);
+            if world.active_repo(project).is_some_and(|k| k == key) && widgets::menu_row(ui, Some(Icon::Folder), t().unpick_repo).on_hover_text(t().unpick_repo_hint).clicked() {
+                events.push(Event::PickRepo(project.to_string()));
+                ui.close();
+            }
             open_create = widgets::menu_row(ui, Some(Icon::Plus), t().new_worktree_menu).on_hover_text(t().new_worktree_hint).clicked();
             open_cleanup = widgets::menu_row(ui, Some(Icon::Close), &(t().cleanup_button)(elsewhere.to_clean_up)).on_hover_text(t().cleanup_button_hint).clicked();
             if open_create || open_cleanup {
@@ -173,10 +332,10 @@ impl Worktrees {
             }
         });
         if open_cleanup {
-            self.open_cleanup(&p.id, world);
+            self.open_cleanup(key, world);
         }
         if open_create {
-            self.open_create(world, &p.id);
+            self.open_create(world, key);
         }
     }
 }
@@ -257,7 +416,7 @@ fn worktree_row(ui: &mut Ui, world: &World, list: &WorktreeList, wt: &Worktree, 
     let over_disabled = pointer.is_some_and(|p| disabled.is_some_and(|r| r.contains(p)));
     let resp = if over_hinted { resp } else { resp.on_hover_text(hint) };
     if resp.clicked() && !over_disabled {
-        let view = view_of(wt, list, world.project(&list.key).and_then(|p| p.cwd.as_deref()));
+        let view = view_of(wt, list, world.folder_of(&list.key));
         events.push(Event::ViewWorktree(list.key.clone(), view));
         ui.close();
     }
@@ -334,6 +493,7 @@ fn second_line(ui: &mut Ui, world: &World, wt: &Worktree, folder: &str, base: &s
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use crate::shell::i18n::{self, Lang};
     use crate::shell::world::Project;
 

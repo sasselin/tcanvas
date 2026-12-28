@@ -362,6 +362,8 @@ mod tests {
             worktree_location: Some("../{repo}-{name}".into()),
             task_settings: crate::shell::world::TaskSettings { prompt: Some("Do {task_title}".into()), branch_prefix: Some("work/".into()), skip_confirm: true },
             merge_strategy: Some(protocol::MergeStrategy::Rebase),
+            hidden_repos: Vec::new(),
+            trusted_repos: Vec::new(),
         });
         w.projects.push(Project {
             id: "p2".into(),
@@ -374,6 +376,8 @@ mod tests {
             worktree_location: None,
             task_settings: Default::default(),
             merge_strategy: None,
+            hidden_repos: Vec::new(),
+            trusted_repos: Vec::new(),
         });
         w.wires.push(Wire { from: "p1".into(), to: "p2".into() });
         w.room = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 900.0)));

@@ -28,6 +28,7 @@ mod features {
     pub mod hooks;
     pub mod kill;
     pub mod merge;
+    pub mod programs;
     pub mod recipe;
     pub mod review;
     pub mod send;

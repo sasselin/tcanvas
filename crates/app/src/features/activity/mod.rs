@@ -75,6 +75,8 @@ pub struct Activity {
     watched_ms: Option<u64>,
     /// Where the toasts go while the view is open (`None`: where they always go).
     toast_room: Option<Rect>,
+    /// The activity is asked for the open project's repositories (`repo_work`), the view closed.
+    for_repos: bool,
 }
 
 impl Default for Activity {
@@ -95,6 +97,7 @@ impl Default for Activity {
             told: false,
             watched_ms: None,
             toast_room: None,
+            for_repos: false,
         }
     }
 }
@@ -201,6 +204,16 @@ impl Activity {
         self.told = true;
     }
 
+    /// Every frame: the activity is also asked while a project with several repositories is open, to
+    /// say who works in which one (`repo_work`). Only this slice asks for it, or stops it.
+    pub fn poll(&mut self, world: &World, out: &mut Vec<Event>) {
+        let wanted = world.open_group().is_some_and(|p| !world.repos(&p.id).is_empty());
+        if !world.activity_open && self.source == Some(true) && wanted != self.for_repos {
+            self.for_repos = wanted;
+            out.push(Event::ToAgent(AgentCmd::WatchActivity { on: wanted }));
+        }
+    }
+
     /// Asks the agent for the activity (again: it sends the last events of each journal first).
     fn watch(&mut self, out: &mut Vec<Event>) {
         if self.source == Some(true) {
@@ -231,12 +244,14 @@ impl Activity {
             }
             Event::ToggleActivity => {
                 world.activity_open = true;
+                self.for_repos = false;
                 // Nothing is typed in a terminal out of sight; it gets the keyboard back on the way out.
                 out.push(Event::BorrowKeyboard);
                 self.watch(out);
             }
             Event::Agent(AgentEvent::Hello { activity, .. }) => {
                 self.source = Some(*activity);
+                self.for_repos = false;
                 // A new agent (a restart): it is asked again while the view is open.
                 if world.activity_open {
                     self.watch(out);
@@ -252,6 +267,7 @@ impl Activity {
             | Event::EnterSpace(_)
             | Event::NewCard { cwd: None, .. }
             | Event::NewCardAt(_)
+            | Event::NewCardIn { .. }
             | Event::SplitCard { .. }
             | Event::NewProject
             | Event::ToggleTasks

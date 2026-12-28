@@ -17,6 +17,7 @@ use crate::shell::event::{Event, alert};
 use crate::shell::fonts;
 use crate::shell::i18n::t;
 use crate::shell::icons::{self, Icon};
+use crate::shell::repo;
 use crate::shell::theme;
 use crate::shell::widgets;
 pub use crate::shell::widgets::{line, row_background, text_at};
@@ -237,10 +238,15 @@ fn project_menu(resp: &Response, world: &World, p: &Project, menu: GroupMenu<'_>
 }
 
 /// Opens the project (or frames it again). The second click of a double-click does nothing: opening
-/// a project moves the rows below it, another one may be under the pointer by then.
-fn open_on_click(ui: &Ui, resp: &Response, p: &Project, events: &mut Vec<Event>) {
+/// a project moves the rows below it, another one may be under the pointer by then. On the open one,
+/// with a repository picked: its whole folder again (but the click that leaves the activity view only
+/// does that).
+fn open_on_click(ui: &Ui, resp: &Response, world: &World, p: &Project, events: &mut Vec<Event>) {
     let again = ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary) || i.pointer.button_triple_clicked(egui::PointerButton::Primary));
     if resp.clicked() && !again {
+        if world.space.as_ref() == Some(&p.id) && !world.activity_open && world.active_repo(&p.id).is_some() {
+            events.push(Event::PickRepo(p.id.clone()));
+        }
         events.push(Event::EnterSpace(p.id.clone()));
     }
 }
@@ -329,13 +335,16 @@ impl Rail {
                     if resp.dragged() || resp.drag_stopped() {
                         dragged = Some((k, resp.drag_stopped()));
                     }
-                    open_on_click(ui, &resp, p, events);
+                    open_on_click(ui, &resp, world, p, events);
                     project_menu(&resp, world, p, &mut *menu, events);
                     rects.push(resp.rect);
                     let mut block = resp.rect;
                     if open {
                         for c in world.members(&p.id) {
                             block = block.union(card_row(ui, c, &world.told_apart(c), events));
+                        }
+                        for key in world.repos(&p.id) {
+                            block = block.union(repo_row(ui, world, &key, events));
                         }
                         if reveal {
                             // Its terminals too, when they all fit.
@@ -422,7 +431,7 @@ impl Rail {
                         if open && reveal {
                             resp.scroll_to_me(None);
                         }
-                        open_on_click(ui, &resp, p, events);
+                        open_on_click(ui, &resp, world, p, events);
                         project_menu(&resp, world, p, &mut *menu, events);
                     }
                 });
@@ -481,6 +490,43 @@ const TITLE_MIN_W: f32 = 72.0;
 /// enough by their mark (and the queue lists what waits).
 fn calm_word(card: &Card) -> Option<&'static str> {
     (card.wait_seen() || card.in_background()).then(|| card.status_word()).flatten()
+}
+
+/// A repository of the open project, under its terminals: its name and its uncommitted files. A click
+/// picks it: they show, and new terminals open there.
+fn repo_row(ui: &mut Ui, world: &World, key: &str, events: &mut Vec<Event>) -> Rect {
+    let (_, rect) = ui.allocate_space(vec2(ui.available_width(), CARD_ROW_H));
+    let resp = ui.interact(rect, Id::unique(("rail-repo", key)), Sense::click());
+    let (name, n) = (world.repo_name(key), world.change_counts.get(key).copied().unwrap_or_default());
+    let working = world.repo_work.contains_key(key).then_some(t().repo_working);
+    let picked = world.active_repo(repo::project_of(key)).is_some_and(|k| k == key);
+    let label = std::iter::once((t().rail_repo_a11y)(&name, n)).chain(working.map(String::from)).chain(picked.then(|| t().repo_picked.to_string())).collect::<Vec<_>>().join(", ");
+    let resp = widgets::named(resp, &label);
+    if ui.is_rect_visible(rect) {
+        row_background(ui, &resp, rect, picked);
+        let y = rect.center().y;
+        let mut right = rect.max.x - ROW_PAD;
+        if n > 0 {
+            let count = line(ui, &format!("±{n}"), FontId::proportional(12.0), theme::TEXT_DIM, f32::INFINITY);
+            right -= count.size().x;
+            text_at(ui, right, y, count);
+            right -= ROW_PAD;
+        }
+        if world.repo_work.contains_key(key) {
+            right -= MARK;
+            widgets::status_mark(ui.painter(), pos2(right + MARK / 2.0, y), MARK, Some(TermStatus::Running));
+            right -= ROW_PAD;
+        }
+        let x = rect.min.x + 28.0 - 3.0;
+        widgets::icon_at(ui, x, y, widgets::ICON, Icon::Branch, theme::TEXT_DIM);
+        let x = x + widgets::ICON + 6.0;
+        text_at(ui, x, y, line(ui, &name, FontId::proportional(14.0), if picked { theme::TEXT } else { theme::TEXT_DIM }, right - x));
+    }
+    let resp = resp.on_hover_text(format!("{}\n{}", widgets::visible_text(world.folder_of(key).unwrap_or_default()), t().pick_repo_hint));
+    if resp.clicked() {
+        events.extend([Event::ViewWorktree(key.to_string(), None), Event::PickRepo(key.to_string())]);
+    }
+    rect
 }
 
 /// A terminal of the open project: its status and its `title`; a click goes to it. Returns its

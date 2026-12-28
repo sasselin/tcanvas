@@ -20,6 +20,7 @@ use crate::shell::event::Event;
 use crate::shell::fonts;
 use crate::shell::i18n::t;
 use crate::shell::icons::Icon;
+use crate::shell::repo;
 use crate::shell::world::{ProjectId, World};
 use crate::shell::{theme, widgets};
 
@@ -34,7 +35,7 @@ pub const PENDING_TIMEOUT: Duration = Duration::from_secs(120);
 /// The window of `project` stays open only while that group is the one shown (`space`, from
 /// `World::space`): another group closes it.
 pub fn stays_open(project: &str, space: Option<&str>) -> bool {
-    space == Some(project)
+    space == Some(repo::project_of(project))
 }
 
 /// The safe-to-remove rule as the app sees it: another worktree inside, a card's folder in it,
@@ -42,8 +43,8 @@ pub fn stays_open(project: &str, space: Option<&str>) -> bool {
 pub fn verdict(wt: &Worktree, list: &WorktreeList, world: &World) -> Option<KeepReason> {
     let usage = Usage {
         holds_worktree: holds_worktree(wt, &list.worktrees),
-        terminal: world.card_worktrees.values().any(|w| w.path == wt.path),
-        group_folder: world.projects.iter().any(|p| p.cwd.as_deref().is_some_and(|c| contains(&wt.path, c))),
+        terminal: world.card_worktrees.values().any(|w| w.path == wt.path) || world.repo_work.values().flatten().any(|w| contains(&wt.path, &w.path)),
+        group_folder: world.projects.iter().any(|p| p.cwd.as_deref().is_some_and(|c| contains(&wt.path, c))) || world.found_repos.values().flatten().any(|r| contains(&wt.path, r)),
         ..Usage::default()
     };
     keep_reason(wt, &usage)
@@ -181,7 +182,7 @@ fn still_listed(action: &Cleanup, list: &WorktreeList) -> bool {
 
 /// A group's name, for titles (its id if it is gone).
 pub fn group_name(world: &World, project: &str) -> String {
-    world.project(project).map_or_else(|| project.to_string(), |p| p.name.clone())
+    world.repo_name(project)
 }
 
 /// Actions sent from a window that closed before the agent answered (another group was shown,
@@ -229,7 +230,7 @@ impl Unattended {
 }
 
 fn notice(project: ProjectId, group: &str, outcome: &Outcome) -> Event {
-    Event::GroupNotice { project, title: (t().cleanup_title)(group), body: outcome.text() }
+    Event::GroupNotice { project: repo::project_of(&project).to_string(), title: (t().cleanup_title)(group), body: outcome.text() }
 }
 
 /// The open cleanup window of one group.
@@ -565,6 +566,8 @@ mod tests {
             worktree_location: None,
             task_settings: Default::default(),
             merge_strategy: None,
+            hidden_repos: Vec::new(),
+            trusted_repos: Vec::new(),
         });
         assert_eq!(verdict(&l.worktrees[1], &l, &w), Some(KeepReason::GroupFolder));
         assert!(paths(&l, &w).is_empty());
