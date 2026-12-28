@@ -1378,6 +1378,12 @@ impl TerminalCards {
         project.and_then(|p| world.project(p)).or_else(|| world.open_group()).or(world.projects.first()).map(|p| p.id.clone())
     }
 
+    /// The folder of the repository picked in the project a new terminal is born in, if there is one.
+    fn picked_folder(world: &World, project: Option<&str>) -> Option<String> {
+        let project = Self::project_for(world, project)?;
+        world.active_repo(&project).and_then(|key| repo::path_of(key)).map(String::from)
+    }
+
     /// Whether a new terminal in `project` waits for the user to choose its place: only when asked
     /// to, in the open project and next to tiles, and while no other one waits (a second one is
     /// placed by the setting: the first is never dropped).
@@ -1496,14 +1502,18 @@ impl TerminalCards {
                 let start = Start::new(setup.as_deref(), command.as_deref());
                 let place = Self::place_of_new_card(world, project.as_deref(), cwd.as_ref());
                 // A folder given: a worktree's, a recipe's, a merge's terminal, opening by itself.
-                self.new_card(world, None, project.as_deref(), cwd.clone(), start, place, cwd.is_none(), out);
+                let folder = cwd.clone().or_else(|| Self::picked_folder(world, project.as_deref()));
+                self.new_card(world, None, project.as_deref(), folder, start, place, cwd.is_none(), out);
             }
             Event::NewCardIn { repo, command } => {
                 let Some(project) = world.repo_owner(repo).map(|p| p.id.clone()) else { return };
                 let (cwd, place) = (repo::path_of(repo).map(String::from), Self::place_of_new_card(world, Some(&project), None));
                 self.new_card(world, None, Some(&project), cwd, Start::new(None, command.as_deref()), place, true, out);
             }
-            Event::NewCardAt(place) => self.new_card(world, None, None, None, None, *place, true, out),
+            Event::NewCardAt(place) => {
+                let folder = Self::picked_folder(world, None);
+                self.new_card(world, None, None, folder, None, *place, true, out);
+            }
             Event::NewCardSpot(spot) => {
                 let Some(pending) = self.arrange.pending.take() else { return };
                 if let Some(spot) = spot

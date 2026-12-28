@@ -175,20 +175,24 @@ pub enum Event {
     /// New terminal, placed in its group's tiles by the placement setting. `command`: a
     /// command line its shell runs once, in its folder, when its session is created (`None`:
     /// just the shell). `setup`: run by its shell first, the command only if it succeeded (a
-    /// worktree recipe's, accepted by the user). `cwd`: its folder (`None`: the group's linked
-    /// folder).
+    /// worktree recipe's, accepted by the user). `cwd`: its folder (`None`: the repository picked in
+    /// the group, else its linked folder).
     NewCard {
         project: Option<ProjectId>,
         command: Option<String>,
         setup: Option<String>,
         cwd: Option<String>,
     },
-    /// A new terminal made by hand in one repository of a project that has several (its key), running
+    /// A new terminal made by hand in one repository of a project that has several (its key), or in its
+    /// whole folder whichever repository is picked (the project's id), running
     /// `command` if there is one: placed, and given the keyboard, as `NewCard` without a folder.
     NewCardIn {
         repo: RepoKey,
         command: Option<String>,
     },
+    /// Picks one repository of a project that has several (its key), or its whole folder again (the
+    /// project's id): the "Changes" tab lists it alone, new terminals open in it (`changes` slice).
+    PickRepo(RepoKey),
     /// Shows and follows a repository of the project's folder (its path), or no longer does (saved).
     ShowRepo {
         project: ProjectId,

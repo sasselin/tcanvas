@@ -484,6 +484,9 @@ pub struct World {
     /// In the projects with several repositories: the one the "Changes" tab shows (kept by the
     /// `changes` slice): the header always has its button.
     pub shown_repos: BTreeMap<ProjectId, RepoKey>,
+    /// The one picked, shown alone there (kept by the `changes` slice; no entry: the whole folder): new
+    /// terminals open in it (`World::active_repo`).
+    pub active_repos: BTreeMap<ProjectId, RepoKey>,
     /// Worktree folder the "Changes" tab shows instead of the group's folder (kept by the
     /// `changes` slice, picked in the branch menu). By repository key, like the two below.
     pub viewed_worktrees: BTreeMap<RepoKey, String>,

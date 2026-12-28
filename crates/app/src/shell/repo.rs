@@ -68,6 +68,12 @@ impl World {
         }
     }
 
+    /// The repository picked in a project that has several, while it is shown: a terminal made by hand
+    /// opens there. `None`: the whole folder.
+    pub fn active_repo(&self, project: &str) -> Option<&RepoKey> {
+        self.active_repos.get(project).filter(|key| path_of(key).is_some() && self.repo_owner(key).is_some())
+    }
+
     /// The folder a key names: the repository's, or the project's.
     pub fn folder_of<'a>(&'a self, key: &'a str) -> Option<&'a str> {
         path_of(key).or_else(|| self.project(key)?.cwd.as_deref())

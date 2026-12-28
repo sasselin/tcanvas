@@ -451,7 +451,7 @@ impl Projects {
             let galley = widgets::line(ui, t().new_terminal_button, terminal_font(), theme::ON_ACCENT, text + 1.0);
             widgets::text_at(ui, main.min.x + MENU_PAD + MENU_ICON + PLUS_GAP, main.center().y, galley);
         }
-        let add = add.on_hover_text(t().new_terminal_hint);
+        let add = add.on_hover_text(project.and_then(|p| world.active_repo(&p.id)).map_or_else(|| t().new_terminal_hint.to_string(), |key| (t().new_terminal_in_repo_hint)(&world.repo_name(key))));
         if add.clicked() {
             // Reached with Tab and Enter: the keyboard goes to the new terminal.
             add.surrender_focus();
@@ -466,12 +466,12 @@ impl Projects {
         rect
     }
 
-    /// Where to open a terminal in a project with several repositories: its whole folder (what the
-    /// button does), one of them, or a coding agent in each.
+    /// Where to open a terminal in a project with several repositories: its whole folder,
+    /// one of them, or a coding agent in each.
     fn repos_menu(&mut self, ui: &mut Ui, world: &World, p: &Project, repos: &[RepoKey], events: &mut Vec<Event>) {
         widgets::menu_title(ui, t().new_terminal_in, 7.0, 3.0);
         if widgets::menu_row(ui, Some(Icon::Folder), t().whole_folder).on_hover_text(t().whole_folder_hint).clicked() {
-            events.push(Event::NewCard { project: Some(p.id.clone()), command: None, setup: None, cwd: None });
+            events.push(Event::NewCardIn { repo: p.id.clone(), command: None });
             ui.close();
         }
         egui::ScrollArea::vertical().id_salt("terminal-repos").max_height(6.0 * CONTROL_H).show(ui, |ui| {

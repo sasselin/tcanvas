@@ -12764,6 +12764,65 @@ fn a_terminal_opens_in_the_whole_folder_or_in_a_repository() {
 }
 
 #[test]
+fn a_repository_picked_is_where_new_terminals_open() {
+    let dir = temp_dir("several-repos-pick");
+    let mut h = harness(&dir);
+    shop_of_repos(&mut h);
+    let last = |h: &Harness<'_, App>| h.state().world.cards.last().unwrap().cwd.clone().unwrap_or_default();
+    let new_terminal = |h: &mut Harness<'_, App>| {
+        ctrl_shift(h, Key::N);
+        steps(h, 3);
+    };
+    new_terminal(&mut h);
+    assert_eq!(last(&h), "/home/me/shop", "none picked");
+    // "Follow" chooses what the panel shows, never where terminals open.
+    h.state_mut().dispatch(vec![worktree_changes(&repo_key(SHOP_WEB), SHOP_WEB, "main", "other.svelte")]);
+    new_terminal(&mut h);
+    assert_eq!(last(&h), "/home/me/shop");
+
+    // In the header: its menu opens too.
+    let at = repo_button(&h, "shop-api").center();
+    click_at(&mut h, at);
+    steps(&mut h, 3);
+    assert!(h.query_by_label("Nouveau worktree…").is_some());
+    new_terminal(&mut h);
+    assert_eq!(last(&h), SHOP_API);
+    assert!(h.query_by_label_contains("Dépôt shop-api").is_some_and(|n| label_of(&n).contains("les nouveaux terminaux s'y ouvrent")));
+    // The button, and a place said in its arrow's menu.
+    h.get_by_label("Terminal").click();
+    steps(&mut h, 3);
+    assert_eq!(last(&h), SHOP_API);
+    h.state_mut().dispatch(vec![Event::NewCardAt(tcanvas::features::tiles::Place::At(tcanvas::features::tiles::Spot::Tab))]);
+    steps(&mut h, 3);
+    assert_eq!(last(&h), SHOP_API);
+
+    // In the rail; then the project's row brings the whole folder back.
+    h.get_by_label_contains("Changements de shop-web").click();
+    steps(&mut h, 3);
+    new_terminal(&mut h);
+    assert_eq!(last(&h), SHOP_WEB);
+    h.get_by_label("Commandes du projet shop").click();
+    steps(&mut h, 3);
+    h.get_by_label("Tout le dossier").click();
+    steps(&mut h, 3);
+    assert_eq!(last(&h), "/home/me/shop", "said for this one");
+    new_terminal(&mut h);
+    assert_eq!(last(&h), SHOP_WEB, "still picked");
+    h.get_by_label_contains("Ouvrir le projet shop").click();
+    steps(&mut h, 3);
+    new_terminal(&mut h);
+    assert_eq!(last(&h), "/home/me/shop");
+
+    // Hidden while picked: the whole folder.
+    h.state_mut().dispatch(vec![Event::PickRepo(repo_key(SHOP_WEB))]);
+    steps(&mut h, 3);
+    h.state_mut().dispatch(vec![Event::ShowRepo { project: "p-shop".into(), path: SHOP_WEB.into(), shown: false }]);
+    steps(&mut h, 3);
+    new_terminal(&mut h);
+    assert_eq!(last(&h), "/home/me/shop");
+}
+
+#[test]
 fn the_strip_tells_what_one_agent_does_in_each_repository() {
     use protocol::{ActivityKind, ActivityTarget};
     let dir = temp_dir("several-repos-strip");

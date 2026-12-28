@@ -17,6 +17,7 @@ use crate::shell::event::{Event, alert};
 use crate::shell::fonts;
 use crate::shell::i18n::t;
 use crate::shell::icons::{self, Icon};
+use crate::shell::repo;
 use crate::shell::theme;
 use crate::shell::widgets;
 pub use crate::shell::widgets::{line, row_background, text_at};
@@ -330,6 +331,10 @@ impl Rail {
                         dragged = Some((k, resp.drag_stopped()));
                     }
                     open_on_click(ui, &resp, p, events);
+                    if open && resp.clicked() && world.active_repo(&p.id).is_some() {
+                        // Open already: its whole folder again, no repository picked.
+                        events.push(Event::PickRepo(p.id.clone()));
+                    }
                     project_menu(&resp, world, p, &mut *menu, events);
                     rects.push(resp.rect);
                     let mut block = resp.rect;
@@ -487,16 +492,17 @@ fn calm_word(card: &Card) -> Option<&'static str> {
 }
 
 /// A repository of the open project, under its terminals: its name and its uncommitted files. A click
-/// shows them.
+/// picks it: they show, and new terminals open there.
 fn repo_row(ui: &mut Ui, world: &World, key: &str, events: &mut Vec<Event>) -> Rect {
     let (_, rect) = ui.allocate_space(vec2(ui.available_width(), CARD_ROW_H));
     let resp = ui.interact(rect, Id::unique(("rail-repo", key)), Sense::click());
     let (name, n) = (world.repo_name(key), world.change_counts.get(key).copied().unwrap_or_default());
     let working = world.repo_work.contains_key(key).then_some(t().repo_working);
-    let label = std::iter::once((t().rail_repo_a11y)(&name, n)).chain(working.map(String::from)).collect::<Vec<_>>().join(", ");
+    let picked = world.active_repo(repo::project_of(key)).is_some_and(|k| k == key);
+    let label = std::iter::once((t().rail_repo_a11y)(&name, n)).chain(working.map(String::from)).chain(picked.then(|| t().repo_picked.to_string())).collect::<Vec<_>>().join(", ");
     let resp = widgets::named(resp, &label);
     if ui.is_rect_visible(rect) {
-        row_background(ui, &resp, rect, false);
+        row_background(ui, &resp, rect, picked);
         let y = rect.center().y;
         let mut right = rect.max.x - ROW_PAD;
         if n > 0 {
@@ -513,9 +519,9 @@ fn repo_row(ui: &mut Ui, world: &World, key: &str, events: &mut Vec<Event>) -> R
         let x = rect.min.x + 28.0 - 3.0;
         widgets::icon_at(ui, x, y, widgets::ICON, Icon::Branch, theme::TEXT_DIM);
         let x = x + widgets::ICON + 6.0;
-        text_at(ui, x, y, line(ui, &name, FontId::proportional(14.0), theme::TEXT_DIM, right - x));
+        text_at(ui, x, y, line(ui, &name, FontId::proportional(14.0), if picked { theme::TEXT } else { theme::TEXT_DIM }, right - x));
     }
-    let resp = resp.on_hover_text(format!("{}\n{}", widgets::visible_text(world.folder_of(key).unwrap_or_default()), t().show_repo_hint));
+    let resp = resp.on_hover_text(format!("{}\n{}", widgets::visible_text(world.folder_of(key).unwrap_or_default()), t().pick_repo_hint));
     if resp.clicked() {
         events.push(Event::ViewWorktree(key.to_string(), None));
     }

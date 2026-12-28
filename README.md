@@ -440,8 +440,11 @@ shows its branch in a badge (with the worktree's folder when it is not the main 
 Link a project to a folder that is not in git itself but holds repositories (`shop/shop-api`,
 `shop/shop-web`): they are found right inside it (never deeper, 20 at most), a new one shows up by
 itself, and a worktree next to its repository is not counted twice. Each has its own branch button,
-worktrees, review, merge and cleanup: nothing done in one touches another. A terminal opens in the whole
-folder, unless the arrow next to **Terminal** says a repository, or **One Claude per repository**.
+worktrees, review, merge and cleanup: nothing done in one touches another. Click a repository
+(its button in the header, its row in the rail or in the Changes panel) to pick it: its changes show
+alone and new terminals open in it, until **All** or a click on the project's row in the rail. With none
+picked they open in the whole folder. The arrow next to **Terminal** also says where, for one terminal,
+or opens **One Claude per repository**.
 
 The line under the tiles comes from the coding agents' hooks (see "Hooks"): a tool call shows once it is
 over, in the repository of the file it touched; a command counts for the repository it names, else for

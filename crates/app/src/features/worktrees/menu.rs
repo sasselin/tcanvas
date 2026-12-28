@@ -224,9 +224,16 @@ impl Worktrees {
             let words = b.elsewhere.words();
             let label = (t().repo_a11y)(&b.name, &b.branch, b.changes);
             let label = std::iter::once(label).chain(b.working.then(|| t().repo_working.to_string())).chain(words.clone()).collect::<Vec<_>>().join(", ");
+            // The one picked is where terminals open: said by its outline, and to assistive tools.
+            let picked = world.active_repo(&p.id) == Some(key);
+            let label = if picked { format!("{label}, {}", t().repo_picked) } else { label };
             let button = widgets::area_button(ui, Id::unique(("branch-button", key)), vec2(b.width(fit.branches), CONTROL_H), &label);
+            if button.clicked() && !picked {
+                events.push(Event::PickRepo(key.clone()));
+            }
             let rect = button.rect;
-            ui.painter().rect_stroke(rect, CornerRadius::same(theme::RADIUS), Stroke::new(1.0, theme::LINE), StrokeKind::Inside);
+            let outline = if picked { Stroke::new(1.5, theme::FOCUS) } else { Stroke::new(1.0, theme::LINE) };
+            ui.painter().rect_stroke(rect, CornerRadius::same(theme::RADIUS), outline, StrokeKind::Inside);
             let (mut x, y) = (rect.min.x + PAD, rect.center().y);
             widgets::icon_at(ui, x, y, ICON, Icon::Branch, theme::TEXT_DIM);
             x += ICON;
@@ -246,7 +253,12 @@ impl Worktrees {
                 ui.painter().circle_filled(pos2(x + GAP + DOT / 2.0, y), DOT / 2.0, theme::FOCUS);
             }
             widgets::icon_at(ui, rect.max.x - PAD - ICON, y, ICON, Icon::Down, theme::TEXT);
-            let hint = [widgets::visible_text(world.folder_of(key).unwrap_or_default()), b.branch].into_iter().chain(words).chain([t().branch_button_hint.to_string()]).collect::<Vec<_>>().join("\n");
+            let hint = [widgets::visible_text(world.folder_of(key).unwrap_or_default()), b.branch]
+                .into_iter()
+                .chain(words)
+                .chain([t().pick_repo_hint.to_string(), t().branch_button_hint.to_string()])
+                .collect::<Vec<_>>()
+                .join("\n");
             let button = button.on_hover_text(hint);
             self.worktrees_menu(ui, world, key, &button, events);
         }

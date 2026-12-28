@@ -396,6 +396,10 @@ impl Changes {
         if world.reviewed_worktrees != reviewed {
             world.reviewed_worktrees = reviewed;
         }
+        let active: BTreeMap<ProjectId, RepoKey> = self.chosen.iter().filter(|(p, _)| self.narrowed.contains(*p)).map(|(p, k)| (p.clone(), k.clone())).collect();
+        if world.active_repos != active {
+            world.active_repos = active;
+        }
         if world.shown_repos != self.chosen {
             world.shown_repos = self.chosen.clone();
         }
@@ -611,6 +615,11 @@ impl Changes {
                 let view = list.and_then(|l| worktrees::view_of(worktrees::worktree_of(path, &l.worktrees)?, l, world.folder_of(repo)));
                 out.push(Event::ViewWorktree(repo.clone(), view));
             }
+            Event::PickRepo(key) => match repo::path_of(key) {
+                Some(_) if world.repo_owner(key).is_some() => self.narrow(key),
+                Some(_) => {}
+                None => self.list_all(key, world),
+            },
             Event::ViewWorktree(id, path) => {
                 if world.repo_owner(id).is_some_and(|p| p.cwd.is_some()) {
                     self.view(id, path.clone(), world);
