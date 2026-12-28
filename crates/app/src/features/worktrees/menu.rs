@@ -282,7 +282,10 @@ impl Worktrees {
                 for key in &left {
                     let b = self.repo_button(ui, world, key);
                     let text = [b.name.as_str(), &b.branch, &b.count].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("  ");
-                    let row = ui.push_id(key, |ui| widgets::menu_row(ui, Some(Icon::Branch), &widgets::elide_middle(&text, 40))).inner;
+                    // No room for its button: the picked one is said here.
+                    let picked = world.active_repo(&p.id) == Some(*key);
+                    let row = ui.push_id(key, |ui| widgets::menu_row(ui, Some(if picked { Icon::Check } else { Icon::Branch }), &widgets::elide_middle(&text, 40))).inner;
+                    let row = if picked { widgets::named(row, &format!("{text}, {}", t().repo_picked)) } else { row };
                     if row.on_hover_text(t().pick_repo_hint).clicked() {
                         events.extend([Event::ViewWorktree(key.to_string(), None), Event::PickRepo(key.to_string())]);
                         ui.close();

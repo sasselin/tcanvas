@@ -12866,6 +12866,21 @@ fn only_a_click_on_a_repository_picks_it() {
     steps(&mut h, 3);
     assert_eq!(picked(&h), Some(repo_key(SHOP_WEB)), "kept across projects, and by a double click");
 
+    // In a very narrow window, "+n repositories" says which one; the collapsed rail's square unpicks it.
+    h.set_size(Vec2::new(560.0, 700.0));
+    steps(&mut h, 4);
+    h.get_by_label("+2 dépôts").click();
+    steps(&mut h, 3);
+    assert!(h.query_by_label_contains("s'y ouvrent").is_some());
+    h.key_press(Key::Escape);
+    steps(&mut h, 3);
+    h.get_by_label_contains("Ouvrir le projet shop").click();
+    steps(&mut h, 3);
+    assert_eq!(picked(&h), None, "the square of the collapsed rail");
+    h.set_size(Vec2::new(1400.0, 900.0));
+    h.state_mut().dispatch(vec![Event::PickRepo(repo_key(SHOP_WEB))]);
+    steps(&mut h, 60);
+
     // Its menu says the way back.
     let at = repo_button(&h, "shop-web").center();
     click_at(&mut h, at);
@@ -12899,6 +12914,51 @@ fn a_second_click_on_a_commit_folds_it() {
     h.get_by_label("Commit Taxes").click();
     steps(&mut h, 3);
     assert!(selected(&h).is_some());
+}
+
+#[test]
+fn the_repository_picked_holds_for_commands_zones_and_full_screen() {
+    use tcanvas::features::settings::Placement;
+    let dir = temp_dir("several-repos-pick-placed");
+    let mut h = harness_in(&dir, Lang::En);
+    let agent = shop_of_repos(&mut h);
+    let last = |h: &Harness<'_, App>| h.state().world.cards.last().unwrap().clone();
+    // A window whose rail shows collapsed: the header picks.
+    h.set_size(Vec2::new(900.0, 700.0));
+    steps(&mut h, 3);
+    let api = |h: &Harness<'_, App>| h.get_by_label_contains("Repository shop-api").rect();
+    let at = api(&h).center();
+    click_at(&mut h, at);
+    steps(&mut h, 3);
+    h.key_press(Key::Escape);
+    steps(&mut h, 3);
+    assert!(label_of(&h.get_by_label_contains("Repository shop-api")).contains("new terminals open there"));
+    assert!(header_rect(&h).contains_rect(api(&h)));
+
+    // "Choose each time", a project's command: the folder is the one picked when it was asked for.
+    h.state_mut().world.settings.placement = Placement::Ask;
+    h.state_mut().world.projects[0].templates = vec![tcanvas::shell::world::CommandTemplate { name: "Tests".into(), command: "cargo test".into(), task: false }];
+    let n = h.state().world.cards.len();
+    h.get_by_label("Commands of project shop").click();
+    steps(&mut h, 3);
+    h.get_by_label("Tests").click();
+    steps(&mut h, 3);
+    assert!(h.state().cards.asking_place());
+    h.state_mut().dispatch(vec![Event::PickRepo(repo_key(SHOP_WEB))]);
+    steps(&mut h, 3);
+    h.get_by_label("As a tab here").click();
+    steps(&mut h, 3);
+    assert_eq!((h.state().world.cards.len(), last(&h).cwd.as_deref()), (n + 1, Some(SHOP_API)));
+
+    // Next to a terminal full screen: it leaves full screen, in the repository picked.
+    h.state_mut().world.settings.placement = Placement::Split;
+    h.state_mut().dispatch(vec![Event::ToggleFullScreen(agent)]);
+    steps(&mut h, 3);
+    assert!(h.state().world.projects[0].tiles.full_screen.is_some());
+    ctrl_shift(&h, Key::N);
+    steps(&mut h, 3);
+    assert_eq!(last(&h).cwd.as_deref(), Some(SHOP_WEB));
+    assert_eq!((h.state().world.projects[0].tiles.full_screen.clone(), h.state().world.focused.clone()), (None, Some(last(&h).id)));
 }
 
 #[test]

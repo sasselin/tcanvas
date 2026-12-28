@@ -4,7 +4,8 @@
 //!
 //! Checks: two repositories with the same branch and the same worktree name are never mixed up, a
 //! merge and a cleanup in one leave the other byte for byte as it was; a repository that comes or goes
-//! is followed or forgotten, even while it is reviewed; more of them than the agent lists.
+//! is followed or forgotten, even while it is reviewed; more of them than the agent lists; a terminal
+//! really starts in the repository picked.
 //!
 //! On Windows, the Linux agent must be provided: `TCANVAS_E2E_AGENT=/wsl/path/tcanvas-agent`
 //! (see `scripts/test-windows.sh`). Without it, the test is skipped.
@@ -143,6 +144,8 @@ fn repositories_of_one_folder_are_merged_cleaned_up_and_forgotten_on_their_own()
     let mut cleanup = Cleanup { socket: socket.clone(), dir: dir.clone(), folders: Vec::new() };
     let home = sh("mktemp -d /tmp/tcanvas-e2e-repos-home-XXXXXX", &[]);
     cleanup.folders.push(home.clone());
+    // No first-run questions from the shells, nor the user's own startup files.
+    sh(r#"cd "$1" && : > .zshrc && : > .bashrc"#, &[&home]);
     // SAFETY: only test in this binary, set before any other app thread exists.
     unsafe {
         std::env::set_var("TCANVAS_TMUX_SOCKET", &socket);
@@ -186,6 +189,15 @@ fn repositories_of_one_folder_are_merged_cleaned_up_and_forgotten_on_their_own()
     assert!(matches!(h.state().agent_state(), LinkState::Connected { .. }));
     assert_eq!(h.state().world.repos("shop"), [key(API), key(WEB)]);
     let before = state(&folder(API));
+
+    // 0. The shell of a new terminal starts in the repository picked, then in the whole folder again.
+    for (picked, at) in [(key(WEB), folder(WEB)), ("shop".to_string(), shop.clone())] {
+        h.state_mut().dispatch(vec![Event::PickRepo(picked)]);
+        h.step();
+        h.state_mut().dispatch(vec![Event::NewCard { project: None, command: None, setup: None, cwd: None }]);
+        let card = h.state().world.cards.last().expect("a new terminal").id.clone();
+        wait(&mut h, &format!("a shell in {at}"), 60, |h| h.state().world.card(&card).and_then(|c| c.info.as_ref()).and_then(|i| i.cwd.as_deref()) == Some(at.as_str()));
+    }
 
     // 1. The branch "login" of one is merged: the other one's stays as it is.
     h.state_mut().dispatch(vec![Event::ReviewWorktree { project: key(WEB), path: login(WEB) }]);
