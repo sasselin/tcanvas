@@ -309,6 +309,8 @@ pub struct Projects {
     /// The repositories asked for and not answered, by request: their project and name.
     adding: BTreeMap<u64, (ProjectId, String)>,
     next_add: u64,
+    /// The agent is too old to create or clone one.
+    cannot_add: bool,
     editing: Option<Editing>,
     /// Group close requested, awaiting confirmation.
     confirm_close: Option<ProjectId>,
@@ -584,7 +586,7 @@ impl Projects {
                 self.add_repo = None;
                 return;
             };
-            match dialog.ui(ctx, &p.name, world.new_repo_place(&p.id).as_deref()) {
+            match dialog.ui(ctx, &p.name, world.new_repo_place(&p.id).as_deref(), self.cannot_add) {
                 Some(Act::Cancel) => self.add_repo = None,
                 Some(Act::Browse) => {
                     let id = p.id.clone();
@@ -654,10 +656,7 @@ impl Projects {
                 world.touch();
             }
             Event::AddRepo { project, path } => {
-                // One of its folder's comes by itself: it is only shown again if it was hidden.
-                let found = world.found_repos.get(project).map_or(&[][..], Vec::as_slice);
-                // (The agent tells 20 of them at most.)
-                let inside = found.contains(path) || found.len() < 20 && world.roots.get(project).is_some_and(|(root, git)| !git && path.rsplit_once('/').is_some_and(|(parent, _)| parent == root));
+                let inside = world.found_repos.get(project).is_some_and(|f| f.contains(path));
                 let held = world.held_repos.get(project).is_some_and(|h| h.contains(path));
                 if let Some(p) = world.projects.iter_mut().find(|p| &p.id == project) {
                     p.hidden_repos.retain(|r| r != path);
@@ -684,23 +683,33 @@ impl Projects {
                         if asked_here {
                             self.add_repo = None;
                         }
-                        out.push(Event::AddRepo { project: project.clone(), path: path.clone() });
+                        // Right in its folder: the agent finds it by itself (it is only shown again, if one
+                        // of that name was hidden).
+                        let inside = world.roots.get(&project).is_some_and(|(root, git)| !git && path.rsplit_once('/').is_some_and(|(parent, _)| parent == root));
+                        out.push(match inside {
+                            true => Event::ShowRepo { project: project.clone(), path: path.clone(), shown: true },
+                            false => Event::AddRepo { project: project.clone(), path: path.clone() },
+                        });
                         out.push(Event::GroupNotice { project, title: (t().repo_added)(&name), body: widgets::visible_text(path) });
                     }
                     (None, problem) => {
                         let problem = problem.clone().unwrap_or(protocol::Problem::NewRepoRefused);
                         match self.add_repo.as_mut().filter(|_| asked_here) {
-                            Some(dialog) => (dialog.pending, dialog.problem) = (None, Some(problem)),
+                            Some(dialog) => dialog.refused(problem),
                             None => out.push(Event::GroupNotice { project, title: (t().repo_not_added)(&name), body: t().problem(&problem) }),
                         }
                     }
                 }
             }
+            Event::Agent(protocol::AgentEvent::Hello { add_repo, .. }) => self.cannot_add = !add_repo,
             // What was asked will never be answered; a clone may still end by itself.
             Event::AgentLost => {
-                self.adding.clear();
-                if let Some(dialog) = self.add_repo.as_mut() {
-                    dialog.pending = None;
+                let open = self.add_repo.as_mut().and_then(|d| d.lost().then(|| d.project.clone()));
+                for (project, name) in std::mem::take(&mut self.adding).into_values() {
+                    // The open dialog says it itself.
+                    if open.as_ref() != Some(&project) {
+                        out.push(Event::GroupNotice { project, title: (t().repo_not_added)(&name), body: t().add_repo_lost.into() });
+                    }
                 }
             }
             Event::ShowRepo { project, path, shown } => {

@@ -39,12 +39,27 @@ pub struct AddRepo {
     pub pending: Option<u64>,
     /// Why the last one failed.
     pub problem: Option<Problem>,
+    /// The agent stopped before it answered.
+    lost: bool,
+    /// The field takes the keyboard at the next frame.
     fresh: bool,
 }
 
 impl AddRepo {
     pub fn new(project: ProjectId) -> Self {
-        Self { project, mode: Mode::New, name: String::new(), url: String::new(), pending: None, problem: None, fresh: true }
+        Self { project, mode: Mode::New, name: String::new(), url: String::new(), pending: None, problem: None, lost: false, fresh: true }
+    }
+
+    /// The request failed: said there, the field ready to try again.
+    pub fn refused(&mut self, problem: Problem) {
+        (self.pending, self.problem, self.fresh) = (None, Some(problem), true);
+    }
+
+    /// The agent stopped. Returns whether something was asked of it here.
+    pub fn lost(&mut self) -> bool {
+        self.lost = self.pending.take().is_some();
+        self.fresh |= self.lost;
+        self.lost
     }
 
     /// What the fields ask for, once they make sense.
@@ -61,7 +76,7 @@ impl AddRepo {
 
     /// `place`: the folder it goes in (`None`: the agent has not told yet). Escape or a click outside:
     /// closed, and what was asked goes on.
-    pub fn ui(&mut self, ctx: &egui::Context, group: &str, place: Option<&str>) -> Option<Act> {
+    pub fn ui(&mut self, ctx: &egui::Context, group: &str, place: Option<&str>, too_old: bool) -> Option<Act> {
         let mut act = None;
         let modal = Modal::new(Id::unique("add-repo")).show(ctx, |ui| {
             ui.set_width(520.0);
@@ -86,11 +101,12 @@ impl AddRepo {
             ui.label(RichText::new(label).color(theme::TEXT_DIM));
             let field = ui.add_enabled(!busy, TextEdit::singleline(text).id(Id::unique("add-repo-field")).desired_width(f32::INFINITY).hint_text(hint));
             let field = widgets::named(field, label);
-            if std::mem::take(&mut self.fresh) {
+            // Not while it is disabled: it would not take it.
+            if !busy && std::mem::take(&mut self.fresh) {
                 field.request_focus();
             }
             if field.changed() {
-                self.problem = None;
+                (self.problem, self.lost) = (None, false);
             }
             let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
             let wanted = self.wanted();
@@ -100,6 +116,7 @@ impl AddRepo {
                 Mode::Clone => self.url.trim().is_empty(),
             };
             let says = match (&wanted, place) {
+                _ if too_old => t().add_repo_too_old.to_string(),
                 (_, None) => t().waiting_for_agent.to_string(),
                 (Some(repo), Some(place)) => (t().add_repo_goes_to)(&widgets::visible_text(&join(place, repo.name()))),
                 (None, Some(place)) if empty => (t().add_repo_goes_in)(&widgets::visible_text(place)),
@@ -110,16 +127,21 @@ impl AddRepo {
             if let Some(problem) = &self.problem {
                 widgets::warning(ui, t().problem(problem), theme::FAILED);
             }
+            if self.lost {
+                widgets::warning(ui, t().add_repo_lost, theme::WARNING);
+            }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 let ok = if self.mode == Mode::New { t().add_repo_create } else { t().add_repo_do_clone };
-                let ready = wanted.is_some() && place.is_some() && !busy;
+                let ready = wanted.is_some() && place.is_some() && !busy && !too_old;
                 let clicked = ui.add_enabled(ready, widgets::primary(None, ok)).clicked();
                 if (clicked || (enter && ready))
                     && let (Some(repo), Some(place)) = (wanted, place)
                 {
                     act = Some(Act::Add { folder: place.to_string(), repo });
                 }
+                // Not ready: the field keeps the keyboard.
+                self.fresh |= enter && !ready && !busy;
                 if ui.button(if busy { t().close } else { t().cancel }).clicked() {
                     act = Some(Act::Cancel);
                 }

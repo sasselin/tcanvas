@@ -243,6 +243,9 @@ impl FolderPicker {
             // A repository only, by its top folder, and not one that is there already.
             let top = target.filter(|_| git.is_some());
             let present = top.as_ref().is_some_and(|t| self.present.contains(t));
+            if git.is_some_and(|l| l.held) && !present {
+                widgets::warning(ui, t().repo_held_add, theme::WARNING);
+            }
             ui.horizontal(|ui| {
                 let add = ui.add_enabled(top.is_some() && !present, widgets::primary(None, t().add_this_repo));
                 let why = if present { t().repo_already_there } else { t().pick_a_repo };
@@ -300,6 +303,7 @@ mod tests {
             parent: Some("/home".into()),
             git: false,
             worktree: false,
+            held: false,
             dirs: dirs.iter().map(|(n, g)| DirEntry { name: (*n).into(), git: *g, worktree: false }).collect(),
             error: None,
         }
@@ -355,6 +359,7 @@ mod tests {
             parent: None,
             git: false,
             worktree: false,
+            held: false,
             dirs: vec![],
             error: Some(protocol::Problem::DirNotFound { path: "/missing".into() }),
         });

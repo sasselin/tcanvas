@@ -533,6 +533,7 @@ fn api_changes() -> ChangeSet {
         repos_omitted: 0,
         repos_held: vec![],
         watched: None,
+        place: None,
     }
 }
 
@@ -1118,6 +1119,7 @@ fn tasks() {
     let board = TaskBoard { key: "p-shop-api".into(), list: Some(api_tasks()), read_only: false, problem: None, found: vec![] };
     let hello = AgentEvent::Hello {
         version: "X.X.X".into(),
+        add_repo: true,
         hooks: protocol::Hooks::Installed,
         send_text: true,
         tasks: true,
@@ -1152,6 +1154,7 @@ fn queue() {
     let board = TaskBoard { key: "p-shop-api".into(), list: Some(api_tasks()), read_only: false, problem: None, found: vec![] };
     let hello = AgentEvent::Hello {
         version: "X.X.X".into(),
+        add_repo: true,
         hooks: protocol::Hooks::Installed,
         send_text: true,
         tasks: true,
@@ -1188,6 +1191,7 @@ fn reply() {
     demo_canvas(&mut h);
     let hello = AgentEvent::Hello {
         version: "X.X.X".into(),
+        add_repo: true,
         hooks: protocol::Hooks::Installed,
         send_text: true,
         tasks: true,
@@ -1235,6 +1239,7 @@ fn task_start() {
     let board = TaskBoard { key: "p-shop-api".into(), list: Some(tasks), read_only: false, problem: None, found: vec![] };
     let hello = AgentEvent::Hello {
         version: "X.X.X".into(),
+        add_repo: true,
         hooks: protocol::Hooks::Installed,
         send_text: true,
         tasks: true,
@@ -1395,6 +1400,7 @@ fn folder() {
             parent: Some(parent.into()),
             git,
             worktree: false,
+            held: false,
             dirs: dirs.iter().map(|(n, g)| protocol::DirEntry { name: (*n).into(), git: *g, worktree: false }).collect(),
             error: None,
         };
@@ -2162,6 +2168,7 @@ fn mockup_canvas(name: &str) -> Harness<'static, App> {
     };
     let hello = AgentEvent::Hello {
         version: "0.1.10".into(),
+        add_repo: true,
         hooks: protocol::Hooks::Installed,
         send_text: true,
         tasks: true,

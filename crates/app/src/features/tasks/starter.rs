@@ -327,7 +327,8 @@ impl Tasks {
         let checks_out = matches!(p.branch, Some(Branch::Existing { .. }));
         // Asked when a dependency is not finished, a branch would be checked out again, there would
         // be no worktree, something went wrong, or the group wants it.
-        let ask = s.ask || !p.waits.is_empty() || checks_out || p.target == Target::Plain || !project.task_settings.skip_confirm || s.error.is_some();
+        // With several repositories, the worktree is the project's own one's: said before it is made.
+        let ask = s.ask || !world.repos(&project.id).is_empty() || !p.waits.is_empty() || checks_out || p.target == Target::Plain || !project.task_settings.skip_confirm || s.error.is_some();
         if !ask && ready {
             self.launch(s, project, task, &p, events);
             return false;

@@ -474,7 +474,9 @@ impl Projects {
     /// one of them, or a coding agent in each.
     fn repos_menu(&mut self, ui: &mut Ui, world: &World, p: &Project, repos: &[RepoKey], events: &mut Vec<Event>) {
         widgets::menu_title(ui, t().new_terminal_in, 7.0, 3.0);
-        if widgets::menu_row(ui, Some(Icon::Folder), t().whole_folder).on_hover_text(t().whole_folder_hint).clicked() {
+        // The project's own repository has its row below.
+        let whole = world.roots.get(&p.id).is_none_or(|(_, git)| !git);
+        if whole && widgets::menu_row(ui, Some(Icon::Folder), t().whole_folder).on_hover_text(t().whole_folder_hint).clicked() {
             events.push(Event::NewCardIn { repo: p.id.clone(), command: None });
             ui.close();
         }

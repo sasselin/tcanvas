@@ -188,9 +188,10 @@ fn project_of_folder(world: &World, cwd: &str) -> Option<ProjectId> {
         !folder.is_empty() && (cwd == folder || cwd.strip_prefix(folder).is_some_and(|rest| rest.starts_with('/')))
     };
     let by_project = world.projects.iter().filter_map(|p| p.cwd.as_deref().filter(|f| within(f)).map(|f| (f.len(), p.id.clone())));
+    let by_repo = world.projects.iter().flat_map(|p| world.all_repos(p).into_iter().filter(|f| within(f)).map(|f| (f.len(), p.id.clone())));
     let by_card = world.cards.iter().filter_map(|c| Some((c.info.as_ref()?.cwd.as_deref().filter(|f| within(f))?.len(), c.project.clone()?)));
     let mut found: BTreeMap<usize, ProjectId> = BTreeMap::new();
-    for (len, id) in by_project.chain(by_card) {
+    for (len, id) in by_project.chain(by_repo).chain(by_card) {
         found.entry(len).or_insert(id);
     }
     found.into_iter().next_back().map(|(_, id)| id)
@@ -306,6 +307,7 @@ mod tests {
         // A new agent: the midnight holds until it tells its own (its activity may come first).
         let hello = |usage| AgentEvent::Hello {
             version: "1".into(),
+            add_repo: true,
             hooks: protocol::Hooks::Installed,
             send_text: true,
             tasks: true,

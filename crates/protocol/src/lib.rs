@@ -1034,6 +1034,9 @@ pub struct ChangeSet {
     /// monitor): nobody asked for them by name, so they are not to be watched before the user says so.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub repos_held: Vec<String>,
+    /// Where a new repository can go: the folder, or the first one above its repository that is in none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<String>,
     /// The folder as it was asked for (`AgentCmd::Watch`): tells a late answer about the folder the key
     /// named before (`None` from older agents).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1421,6 +1424,9 @@ pub struct DirListing {
     /// The folder is a linked worktree (`.git` is a file).
     #[serde(default)]
     pub worktree: bool,
+    /// Its own git configuration makes git run programs just by being read (`ChangeSet::repos_held`).
+    #[serde(default)]
+    pub held: bool,
     /// Visible subfolders (hidden folders are omitted), sorted by name.
     pub dirs: Vec<DirEntry>,
     pub error: Option<Problem>,
@@ -2006,6 +2012,9 @@ pub enum AgentEvent {
         /// older agents).
         #[serde(default)]
         review: bool,
+        /// The agent takes `AgentCmd::AddRepo` (missing from older agents).
+        #[serde(default)]
+        add_repo: bool,
         /// The agent takes `AgentCmd::Merge` (missing from older agents).
         #[serde(default)]
         merge: bool,
@@ -2556,6 +2565,7 @@ mod tests {
             repos_omitted: 0,
             repos_held: vec![],
             watched: None,
+            place: None,
         });
         assert_eq!(decode::<AgentEvent>(&encode(&ev)).unwrap(), ev);
         let ev = AgentEvent::DirListing(DirListing {
@@ -2564,6 +2574,7 @@ mod tests {
             parent: Some("/home".into()),
             git: false,
             worktree: false,
+            held: false,
             dirs: vec![DirEntry { name: "api".into(), git: true, worktree: false }, DirEntry { name: "api-fix".into(), git: true, worktree: true }],
             error: Some(Problem::Unreadable { detail: "denied".into() }),
         });
@@ -3060,6 +3071,7 @@ mod tests {
         for hooks in [Hooks::Installed, Hooks::Missing, Hooks::Unsupported] {
             let ev = AgentEvent::Hello {
                 version: "1".into(),
+                add_repo: true,
                 hooks,
                 send_text: true,
                 tasks: true,

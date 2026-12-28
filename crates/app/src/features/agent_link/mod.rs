@@ -356,6 +356,7 @@ mod tests {
             let hello = |hooks_outdated| {
                 Event::Agent(AgentEvent::Hello {
                     version: "1".into(),
+                    add_repo: true,
                     hooks: Hooks::Missing,
                     send_text: true,
                     tasks: true,

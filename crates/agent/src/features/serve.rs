@@ -70,6 +70,7 @@ fn serve() -> io::Result<()> {
     let (hooks, hooks_outdated) = hooks::state();
     send(&AgentEvent::Hello {
         version: env!("CARGO_PKG_VERSION").into(),
+        add_repo: true,
         hooks,
         hooks_outdated,
         send_text: true,

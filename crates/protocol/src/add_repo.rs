@@ -48,9 +48,12 @@ pub fn clone_url(text: &str) -> Option<String> {
     }
     let word = |s: &str| !s.is_empty() && !s.starts_with(['-', '.']) && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
     if let Some((scheme, rest)) = text.split_once("://") {
-        let host = rest.split('/').next().unwrap_or_default();
+        // What git would show whole in an error, or take otherwise than it reads: a password with a `/`, a
+        // query.
+        let (host, path) = rest.split_once('/')?;
         let host = host.rsplit('@').next().unwrap_or_default();
-        let remote = ["https", "http", "ssh"].contains(&scheme) && !host.is_empty() && !host.starts_with('-');
+        let port = host.rsplit_once(':').filter(|_| !host.ends_with(']')).is_none_or(|(_, port)| port.chars().all(|c| c.is_ascii_digit()));
+        let remote = ["https", "http", "ssh"].contains(&scheme) && !host.is_empty() && !host.starts_with('-') && port && !path.is_empty() && !path.contains(['@', '?', '#']);
         return (remote || (scheme == "file" && rest.starts_with('/'))).then(|| text.to_string());
     }
     if text.contains("::") {
@@ -121,6 +124,9 @@ mod tests {
             "a b/c",
             "fd::3",
             "git://host/x",
+            "https://me:se/cret@host/x",
+            "https://me:tok@host",
+            "https://host/x?token=1",
         ] {
             assert_eq!(clone_url(url), None, "{url}");
         }

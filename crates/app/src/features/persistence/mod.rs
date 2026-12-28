@@ -55,6 +55,9 @@ pub struct LayoutFile {
     pub settings: Settings,
 }
 
+/// Repositories added to a project kept from the file.
+const MAX_ADDED_REPOS: usize = 100;
+
 /// `%APPDATA%\tcanvas\config` on Windows, `~/.config/tcanvas` on Linux.
 /// `TCANVAS_CONFIG_DIR` overrides it (tests, separate profiles).
 pub fn default_dir() -> PathBuf {
@@ -113,6 +116,12 @@ impl Persistence {
                 // The old orange looked like "waiting": a group that had it gets the brown.
                 for p in world.projects.iter_mut().filter(|p| p.color == RETIRED_ORANGE) {
                     p.color = PROJECT_COLORS[2];
+                }
+                // Each one is watched: only what the picker gives, whatever the file says.
+                for p in &mut world.projects {
+                    let mut seen = std::collections::BTreeSet::new();
+                    p.added_repos.retain(|r| r.starts_with('/') && !r.chars().any(char::is_control) && seen.insert(r.clone()));
+                    p.added_repos.truncate(MAX_ADDED_REPOS);
                 }
                 // Wires link groups; older layouts linked terminals: those are dropped.
                 world.wires = file.wires.into_iter().filter(|w| w.from != w.to && world.project(&w.from).is_some() && world.project(&w.to).is_some()).collect();
@@ -442,6 +451,20 @@ mod tests {
     }
 
     /// Wires used to link terminals; now they link groups: old ones are dropped on load.
+    #[test]
+    fn added_repositories_are_kept_as_the_picker_gives_them_only() {
+        let dir = temp_dir("added-repos");
+        let mut w = sample_world();
+        let many = (0..200).map(|i| format!("/r/{i}"));
+        w.projects[0].added_repos = ["site", "~/site", "/r/a\nb", "/r/1", "/r/1"].into_iter().map(String::from).chain(many).collect();
+        Persistence::new(&dir).save_now(&w);
+        let mut loaded = World::default();
+        Persistence::new(&dir).load(&mut loaded);
+        let kept = &loaded.projects[0].added_repos;
+        assert_eq!((kept.len(), kept[0].as_str(), kept[1].as_str()), (MAX_ADDED_REPOS, "/r/1", "/r/0"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn wires_between_terminals_are_dropped_on_load() {
         let dir = temp_dir("old-wires");

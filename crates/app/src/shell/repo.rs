@@ -1,6 +1,7 @@
-//! The repositories of a project. A project whose folder is in git has one, named by the project's id.
-//! One whose folder only holds repositories (`shop/web`, `shop/api`) has each of them: the agent
-//! finds them (`ChangeSet::repos`), and each is watched, reviewed, merged and cleaned up on its own,
+//! The repositories of a project. A project whose folder is in git has one, named by the project's id,
+//! until the user adds another (`Project::added_repos`): then its own is one of several. One whose
+//! folder only holds repositories (`shop/web`, `shop/api`) has each of them: the agent
+//! finds them (`ChangeSet::repos`). Of several, each is watched, reviewed, merged and cleaned up on its own,
 //! under a key made of the project's id and its path. That key is what the agent's commands and events
 //! carry, and what the slices about git keep their state by: never the project alone, so that an
 //! action on a repository cannot reach the one next to it.
@@ -35,8 +36,8 @@ pub fn folder_name(path: &str) -> &str {
 }
 
 impl World {
-    /// The keys of the repositories shown for a project whose folder holds some, by name. Empty for
-    /// any other project: its folder is all there is.
+    /// The keys of the repositories shown for a project that has several (found in its folder, or added),
+    /// by name. Empty for any other project: its folder is all there is.
     pub fn repos(&self, project: &str) -> Vec<RepoKey> {
         let Some(p) = self.project(project).filter(|p| p.cwd.is_some()) else { return Vec::new() };
         self.all_repos(p).iter().filter(|path| self.shows_repo(p, path)).map(|path| key(project, path)).collect()
@@ -62,6 +63,10 @@ impl World {
     /// Where a new repository of this project goes: in its folder, or beside it when it is one itself
     /// (never inside a repository). `None` until the agent told.
     pub fn new_repo_place(&self, project: &str) -> Option<String> {
+        if let Some(place) = self.places.get(project) {
+            return Some(place.clone());
+        }
+        // An agent that does not say.
         let (root, git) = self.roots.get(project)?;
         if !git {
             return Some(root.clone());

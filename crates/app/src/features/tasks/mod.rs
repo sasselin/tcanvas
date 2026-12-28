@@ -1384,6 +1384,7 @@ mod tests {
     fn hello(tasks: bool) -> Event {
         Event::Agent(AgentEvent::Hello {
             version: "x".into(),
+            add_repo: true,
             hooks: protocol::Hooks::Installed,
             send_text: true,
             tasks,

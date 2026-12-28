@@ -33,8 +33,8 @@ fn add(folder: &str, repo: &NewRepo) -> Result<PathBuf, Problem> {
         return Err(Problem::NewRepoRefused);
     }
     let folder = resolve(folder)?;
-    if let Some(top) = git_ok(&folder, &["rev-parse", "--show-toplevel"]) {
-        return Err(Problem::InsideRepository { path: top.trim_end().to_string() });
+    if let Some(top) = enclosing(&folder) {
+        return Err(Problem::InsideRepository { path: top.to_string_lossy().into_owned() });
     }
     let path = folder.join(repo.name());
     let shown = || path.to_string_lossy().into_owned();
@@ -61,6 +61,25 @@ fn add(folder: &str, repo: &NewRepo) -> Result<PathBuf, Problem> {
     Ok(path)
 }
 
+/// The repository `dir` is in, by its `.git` even when git cannot read it (broken, someone else's), or
+/// as git sees it (a bare one).
+fn enclosing(dir: &Path) -> Option<PathBuf> {
+    if let Some(top) = dir.ancestors().find(|d| fs::symlink_metadata(d.join(".git")).is_ok()) {
+        return Some(top.to_path_buf());
+    }
+    git_ok(dir, &["rev-parse", "--git-dir"]).map(|_| dir.to_path_buf())
+}
+
+/// Where a new repository can go for a project on the repository `top`: the first folder above it that
+/// is in none.
+pub fn place_beside(top: &Path) -> Option<PathBuf> {
+    let mut at = top.to_path_buf();
+    while let Some(inside) = at.ancestors().find(|d| fs::symlink_metadata(d.join(".git")).is_ok()).map(Path::to_path_buf) {
+        at = inside.parent()?.to_path_buf();
+    }
+    Some(at)
+}
+
 fn is_empty(dir: &Path) -> bool {
     fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_none())
 }
@@ -76,7 +95,7 @@ fn clone(folder: &Path, url: &str, name: &str) -> Result<(), Problem> {
     }
     match run_within(cmd, CLONE_LIMIT) {
         Written::Done(result) => result.map_err(|p| match p {
-            Problem::GitFailed { detail } => Problem::GitFailed { detail: without_credentials(&detail) },
+            Problem::GitFailed { detail } => Problem::GitFailed { detail: without_credentials(&detail.replace(url, &without_credentials(url))) },
             p => p,
         }),
         Written::Running(running) => {

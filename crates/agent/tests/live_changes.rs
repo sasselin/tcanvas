@@ -406,5 +406,15 @@ fn a_repository_is_created_or_cloned_and_nothing_is_written_over() {
     assert!(!marker.exists() && !root.join("out").exists());
     assert_eq!(add(&source, create("inner")), Err(Problem::InsideRepository { path: source.display().to_string() }));
     assert!(!source.join("inner").exists());
+    // Even when git cannot read the outer one.
+    let broken = root.join("broken");
+    std::fs::create_dir_all(broken.join("sub")).unwrap();
+    std::fs::write(broken.join(".git"), "gitdir: /nowhere\n").unwrap();
+    assert_eq!(add(&broken.join("sub"), create("inner")), Err(Problem::InsideRepository { path: broken.display().to_string() }));
+    // Where one can go for a project on a repository: above it, out of any other.
+    let tree = source.join("nested/tree");
+    git(&source, &["worktree", "add", "-q", tree.to_str().unwrap(), "-b", "tree"]);
+    agent.send(&AgentCmd::Watch { key: "tree".into(), path: tree.display().to_string() });
+    assert_eq!(agent.wait_changes("tree", "the worktree", |s| s.git).place.as_deref(), root.to_str());
     let _ = std::fs::remove_dir_all(&root);
 }

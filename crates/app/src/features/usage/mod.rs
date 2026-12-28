@@ -319,6 +319,7 @@ mod tests {
         assert!(w.card_usage[&a.id].hint.contains("Today in this terminal: 2.0M tokens, ~$20.00"), "{}", w.card_usage[&a.id].hint);
         slice.handle(&Event::Agent(AgentEvent::Hello {
             version: "1".into(),
+            add_repo: true,
             hooks: protocol::Hooks::Installed,
             send_text: true,
             tasks: true,

@@ -2004,6 +2004,7 @@ mod tests {
         cards.handle(
             &Event::Agent(AgentEvent::Hello {
                 version: "1".into(),
+                add_repo: true,
                 hooks: protocol::Hooks::Installed,
                 send_text: true,
                 tasks: true,
@@ -2222,6 +2223,7 @@ mod tests {
         cards.handle(
             &Event::Agent(AgentEvent::Hello {
                 version: "0.1".into(),
+                add_repo: true,
                 hooks: protocol::Hooks::Installed,
                 send_text: false,
                 tasks: false,

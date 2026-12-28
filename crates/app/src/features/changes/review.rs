@@ -574,11 +574,16 @@ impl Changes {
     }
 
     pub(super) fn forget_review(&mut self, project: &str) {
+        self.drop_review(project);
+        self.lists.remove(project);
+    }
+
+    /// The review goes, but not what its merge comes to if one is running (`orphans`).
+    pub(super) fn drop_review(&mut self, project: &str) {
         if let Some(merge::State::Running { id, draft, .. }) = self.reviews.remove(project).map(|r| r.merge) {
             self.orphans.insert(id, draft);
         }
         self.reviewing.remove(project);
-        self.lists.remove(project);
     }
 
     /// The agent restarted: every review shown is asked again, once it watches the folders, with
@@ -717,8 +722,7 @@ impl Changes {
         if !matches!(outcome, MergeOutcome::StillRunning { .. })
             && let Some(draft) = self.orphans.remove(&id)
         {
-            let lines: Vec<String> = merge::outcome_lines(&draft, outcome).into_iter().map(|(text, _)| text).collect();
-            return Some(Event::Inform { title: draft.summary.worktree.clone(), body: lines.join("\n") });
+            return Some(merge::told(&draft, outcome));
         }
         let r = self.reviews.get_mut(key)?;
         let merge::State::Running { id: sent, draft, still } = &mut r.merge else { return None };
@@ -1017,6 +1021,7 @@ mod tests {
             repos_omitted: 0,
             repos_held: vec![],
             watched: None,
+            place: None,
         }
     }
 
