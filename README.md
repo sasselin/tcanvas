@@ -42,7 +42,7 @@ also keeps the **worktrees** your agents work in, a **task list** they can read 
   at work or with changes. It collapses to the projects where something waits.
 - **Linked folder**: new terminals in a project open in its folder, picked with a WSL folder browser.
 - **Live changes**: modified files, their diffs against `HEAD` with line numbers, in one column or
-  side by side, and the branch's recent commits, file by file.
+  side by side, and the branch's recent commits, whole or file by file.
 - **One header per project**: above the tiles, it holds all that is about the open project (its
   name and menu, branch and worktrees, folder, linked projects, new terminal).
 - **Status and notifications**: waiting for input, failed, long command finished,
@@ -107,7 +107,7 @@ also keeps the **worktrees** your agents work in, a **task list** they can read 
 
 ![The same file side by side: the old text on the left, the new one on the right](docs/screenshots/side-by-side.png)
 
-![A commit in the "Changes" panel: its message, its files and the diff of the first one](docs/screenshots/commit.png)
+![A commit in the "Changes" panel: its message, its files and the diff of all of them](docs/screenshots/commit.png)
 
 ![The "go to" palette (Ctrl+Shift+P), across every project](docs/screenshots/jump.png)
 
@@ -258,7 +258,7 @@ coding agent hooks), `tcanvas-agent hooks [bash|zsh]` (print the hooks without i
 | Project with **several repositories** | Its buttons in the header (**+n repositories** when they do not all fit): pick it (new terminals open there) and its branch menu · its rows in the rail: pick it, its changes · the project's row in the rail: none picked, the whole folder again · **All** or a repository in the Changes panel: list them together, or one alone with its commits · project menu, **Add a repository…**, and **Repositories**: which ones are shown |
 | Line under the tiles of such a project | Who works in each repository now, and the last thing done; a click shows the changes there (in the agent's worktree, if it works in one) |
 | Changes panel: drag the line between the list and the diff · **double-click** it | Resize them · back to the default size (kept after a restart) |
-| A commit in the Changes panel · one of its files | Unfold its message and its files, the first one shown (again: fold it) · show the diff of that file |
+| A commit in the Changes panel · one of its files · **All files** | Unfold its message and its files, and show the whole commit, one file after the other (again: fold it) · show the diff of that file alone · back to the whole commit |
 | **Show all** *n* in the Changes panel | List every uncommitted file, not only the first five (the one shown is always listed) |
 | Drag over the lines of a diff | Select them: copying takes their text, without line numbers nor signs. Side by side, the selection stays on the side it started on |
 | **Unified** · **Side by side** in the Changes panel | Show removed and added lines in one column · the old text on the left, the new one on the right (kept after a restart). Both sides scroll together |
@@ -338,8 +338,8 @@ C to keep it.
 the folder every 2 s (`git status` + `git diff HEAD`, untracked files included, without ever
 locking the index). The **Changes** panel lists uncommitted files, most recent first, with
 `+/−` counts; files touched in the last few seconds are highlighted. Below them, the branch's
-recent commits; click a file to see its diff, or a commit to unfold its message and its files. Every
-line has its old and new numbers; a file that is new, deleted, renamed, binary or too large to be
+recent commits; click a file to see its diff, or a commit to unfold its message and its files and
+read it whole, one file after the other (**All files**), or one file at a time. Every line has its old and new numbers; a file that is new, deleted, renamed, binary or too large to be
 shown whole says so. **Side by side** puts removed lines in front of those that replace them; it needs
 a panel at least 700 points wide (the list of files gives it room), and comes back by itself when
 the window is wide enough again. With **Follow** (on by default), the

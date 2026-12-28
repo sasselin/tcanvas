@@ -15,7 +15,10 @@ use egui::text::{LayoutJob, TextFormat};
 use egui::text_selection::LabelSelectionState;
 use egui::{Align2, Color32, CornerRadius, CursorIcon, FontId, Galley, Id, Pos2, Rangef, Rect, Response, ScrollArea, Sense, Stroke, Ui, UiBuilder, WidgetInfo, pos2, vec2};
 
+use protocol::{ChangeKind, FileChange};
+
 use super::diff::{self, FileDiff, FileStatus, Line, Pair, Part, pairs};
+use crate::shell::fonts;
 use crate::shell::i18n::t;
 use crate::shell::theme;
 use crate::shell::widgets;
@@ -25,6 +28,9 @@ const FONT: f32 = 12.0;
 const LINE_H: f32 = 19.0;
 const HUNK_H: f32 = 25.0;
 const ABOUT_PAD: f32 = 4.0;
+/// The same for the name of a file, and the room of its counts.
+const FILE_PAD: f32 = 8.0;
+const COUNTS_W: f32 = 120.0;
 /// Pitch of the rows a wrapped line takes. A little less than a line: two lines selected together
 /// never overlap, which egui needs to copy them one under the other.
 const WRAPPED_H: f32 = 18.0;
@@ -52,6 +58,12 @@ pub enum Kind {
     Note,
     /// A sentence about the whole file.
     About,
+    /// The name of a file, above its lines, when several are shown; the lines added and removed, if
+    /// they were counted.
+    File {
+        added: Option<u32>,
+        removed: Option<u32>,
+    },
 }
 
 /// How the rows are shown.
@@ -91,6 +103,15 @@ impl Row {
         Row { kind: Kind::About, old: None, new: None, text: text.into() }
     }
 
+    /// The name of a file among several.
+    pub fn file(f: &FileChange) -> Self {
+        let text = match &f.kind {
+            ChangeKind::Renamed(from) => format!("{} → {}", shown(from), shown(&f.path)),
+            _ => shown(&f.path),
+        };
+        Row { kind: Kind::File { added: f.added, removed: f.removed }, old: None, new: None, text }
+    }
+
     /// The row of one line of a diff.
     pub fn of(line: &Line) -> Self {
         let (kind, old, new, text) = match line {
@@ -127,7 +148,7 @@ impl Row {
     fn color(&self) -> Color32 {
         match self.kind {
             Kind::Hunk(_) => theme::FOCUS,
-            Kind::Context => theme::TEXT,
+            Kind::Context | Kind::File { .. } => theme::TEXT,
             Kind::Add => theme::ADDED,
             Kind::Del => theme::REMOVED,
             Kind::Note | Kind::About => theme::TEXT_DIM,
@@ -137,6 +158,7 @@ impl Row {
     fn background(&self) -> Option<Color32> {
         match self.kind {
             Kind::Hunk(_) => Some(theme::BG),
+            Kind::File { .. } => Some(theme::SURFACE_HI),
             Kind::Add => Some(theme::ADDED_BG),
             Kind::Del => Some(theme::REMOVED_BG),
             Kind::Context | Kind::Note | Kind::About => None,
@@ -161,7 +183,22 @@ impl Row {
 
     /// Takes the whole width, numbers included.
     fn across(&self) -> bool {
-        matches!(self.kind, Kind::Hunk(_) | Kind::About)
+        matches!(self.kind, Kind::Hunk(_)) || self.fixed()
+    }
+
+    /// Always in view whole: it wraps, and does not move when the lines are scrolled sideways.
+    fn fixed(&self) -> bool {
+        matches!(self.kind, Kind::About | Kind::File { .. })
+    }
+
+    /// What is above and below the text of a row that is `fixed`.
+    fn fixed_pad(&self) -> f32 {
+        if self.kind == Kind::About { ABOUT_PAD } else { FILE_PAD }
+    }
+
+    /// Width of the text of a row that is `fixed`, in a page this wide: a file's counts are on its right.
+    fn fixed_room(&self, width: f32) -> f32 {
+        width - 2.0 * PAD - if self.kind == Kind::About { 0.0 } else { COUNTS_W }
     }
 
     fn zone(&self, side: Option<Side>) -> Zone {
@@ -179,7 +216,7 @@ impl From<&Row> for Part {
             Kind::Add => Part::Added,
             Kind::Context => Part::Kept,
             Kind::Note => Part::Note,
-            Kind::Hunk(_) | Kind::About => Part::Head,
+            Kind::Hunk(_) | Kind::About | Kind::File { .. } => Part::Head,
         }
     }
 }
@@ -278,7 +315,7 @@ struct Measured {
     tops: Vec<f32>,
 }
 
-/// The rows of one file on screen, and where the reader is in them.
+/// The rows of a file, or of a whole commit, on screen, and where the reader is in them.
 pub struct Page {
     rows: Vec<Row>,
     /// The rows on screen when both sides show, and which one each of `rows` is in.
@@ -326,7 +363,7 @@ impl Page {
 
     fn set(&mut self, rows: Vec<Row>) {
         self.digits = rows.iter().filter_map(|r| r.old.max(r.new)).max().unwrap_or(0).to_string().len();
-        self.columns = rows.iter().filter(|r| r.kind != Kind::About).map(|r| columns(&r.text) + if r.across() { 16 } else { 0 }).max().unwrap_or(0);
+        self.columns = rows.iter().filter(|r| !r.fixed()).map(|r| columns(&r.text) + if r.across() { 16 } else { 0 }).max().unwrap_or(0);
         self.pairs = pairs(&rows);
         self.pair_of = vec![0; rows.len()];
         for (i, pair) in self.pairs.iter().enumerate() {
@@ -392,7 +429,7 @@ impl Page {
         let height = |row: usize, room: f32| {
             let row = &self.rows[row];
             match row.kind {
-                Kind::About => layout(ui, row, width - 2.0 * PAD).size().y + 2.0 * ABOUT_PAD,
+                Kind::About | Kind::File { .. } => layout(ui, row, row.fixed_room(width)).size().y + 2.0 * row.fixed_pad(),
                 Kind::Hunk(_) => HUNK_H + more(row, width - 2.0 * PAD),
                 _ => LINE_H + more(row, room),
             }
@@ -608,17 +645,17 @@ impl Page {
         }
         let (on, start) = if row.across() { (ui, PAD) } else { (&lane.texts, lane.gutter) };
         let room = match row.kind {
-            Kind::About => area.width() - 2.0 * PAD,
+            Kind::About | Kind::File { .. } => row.fixed_room(area.width()),
             _ if !frame.wrap => f32::INFINITY,
             Kind::Hunk(_) => area.width() - 2.0 * PAD,
             _ => lane.room,
         };
         let pad = match row.kind {
             Kind::Hunk(_) => (HUNK_H - WRAPPED_H) / 2.0,
-            Kind::About => ABOUT_PAD,
+            Kind::About | Kind::File { .. } => row.fixed_pad(),
             _ => (LINE_H - WRAPPED_H) / 2.0,
         };
-        let scrolled = if row.kind == Kind::About { 0.0 } else { viewport.min.x };
+        let scrolled = if row.fixed() { 0.0 } else { viewport.min.x };
         let at = pos2(lane.left - scrolled + start, area.min.y + pad);
         let rect = area.with_min_x(at.x);
         // Side by side, a selection started in another zone does not enter this row.
@@ -650,6 +687,9 @@ impl Page {
         if let Some(name) = row.numbers(lane.side) {
             let gutter = area.with_max_x(lane.left + lane.gutter);
             ui.interact(gutter, id.with("numbers"), Sense::hover()).widget_info(|| WidgetInfo::labeled(egui::Role::Label, true, &name));
+        }
+        if let Kind::File { added, removed } = row.kind {
+            draw_counts(ui, area, added, removed);
         }
         draw_numbers(ui, row, lane, area.min.y + LINE_H / 2.0);
     }
@@ -714,6 +754,16 @@ fn draw_numbers(ui: &Ui, row: &Row, lane: &Lane, y: f32) {
     }
 }
 
+/// On the right of a file's name: its lines added and removed.
+fn draw_counts(ui: &Ui, area: Rect, added: Option<u32>, removed: Option<u32>) {
+    let mut right = area.max.x - PAD;
+    for (text, color) in [(removed.map(|n| format!("−{n}")), theme::REMOVED), (added.map(|n| format!("+{n}")), theme::ADDED)] {
+        if let Some(text) = text {
+            right -= ui.painter().text(pos2(right, area.center().y), Align2::RIGHT_CENTER, text, FontId::proportional(12.0), color).width() + 8.0;
+        }
+    }
+}
+
 /// The text of a row, to select, read by assistive tools with its sign.
 fn selectable(ui: &Ui, rect: Rect, id: Id, row: &Row) -> Response {
     let resp = ui.interact(rect, id, Sense::click_and_drag() - Sense::FOCUSABLE);
@@ -740,6 +790,7 @@ fn layout(ui: &Ui, row: &Row, room: f32) -> Arc<Galley> {
 fn galley(ui: &Ui, text: String, row: &Row, room: f32) -> Arc<Galley> {
     let format = match row.kind {
         Kind::About => TextFormat::simple(FontId::proportional(13.0), row.color()),
+        Kind::File { .. } => TextFormat::simple(FontId::new(14.0, fonts::strong()), row.color()),
         _ => TextFormat { line_height: Some(WRAPPED_H), ..TextFormat::simple(FontId::monospace(FONT), row.color()) },
     };
     let mut job = LayoutJob::single_section(text, format);

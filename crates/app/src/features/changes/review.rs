@@ -17,7 +17,7 @@
 use egui::{CollapsingHeader, CornerRadius, Frame, Id, Margin, RichText, Stroke, Ui};
 use protocol::{AgentCmd, AgentEvent, BaseKind, ChangeKind, ChangeSet, CommitInfo, FileChange, MergeOutcome, Problem, ReviewFiles, ReviewScope, ReviewState, ReviewSummary, WorktreeList};
 
-use super::list::{inset, message_ui, note, title_row};
+use super::list::{all_files_row, inset, message_ui, note, title_row};
 use super::{Answer, Changes, DEL, Head, Look, answer_ui, commit_head, diff, file_lines, head_ui, merge, rows, say};
 use crate::shell::event::Event;
 use crate::shell::fonts;
@@ -62,17 +62,17 @@ pub struct ReviewDiffView {
 }
 
 impl ReviewDiffView {
-    /// The file shown: the one asked, or the first one of a whole commit.
+    /// The file shown: the one asked, or the only one of a commit (`None`: a whole commit).
     fn path(&self) -> Option<&String> {
-        self.ask.path.as_ref().or_else(|| Some(&self.answer.as_ref()?.files.first()?.path))
+        self.ask.path.as_ref().or_else(|| self.answer.as_ref()?.only_file())
     }
 
     fn read(&mut self, text: &str, truncated: bool, problem: Option<&Problem>) {
         let refreshed = self.answer.is_some();
         let answer = problem.is_none().then(|| Answer::read(text, truncated));
         // A file asked alone is all there is, however its name is written.
-        let first = answer.as_ref().filter(|_| self.ask.path.is_none()).and_then(|a| a.files.first()).map(|f| f.path.as_str());
-        let rows = answer.as_ref().map(|a| a.rows(first)).unwrap_or_default();
+        let alone = |a: &Answer| self.ask.path.is_some() || a.only_file().is_some();
+        let rows = answer.as_ref().map(|a| if alone(a) { a.rows(None) } else { a.whole_rows() }).unwrap_or_default();
         if refreshed && answer.is_some() {
             self.page.refresh(rows)
         } else {
@@ -178,7 +178,7 @@ pub struct Review {
     pub problem: Option<Problem>,
     pub selection: Selection,
     pub commit_files: Option<CommitFiles>,
-    /// The file picked (`None`: the first one, or the whole commit).
+    /// The file picked (`None`: the first one, or a commit's files all together).
     pub file: Option<String>,
     pub diff: Option<ReviewDiffView>,
     /// The last whole commit answered (sha, what it says): its message stays while its files are read.
@@ -267,7 +267,7 @@ impl Review {
     }
 
     /// The file the diff is about: the one picked if listed, else the first one (a commit is asked
-    /// whole until a file is picked, and shows its first one).
+    /// whole until a file is picked).
     pub fn shown_file(&self) -> Option<&FileChange> {
         let files = &self.shown_files()?.files;
         let picked = self.file.as_deref().and_then(|p| files.iter().find(|f| f.path == p));
@@ -327,6 +327,8 @@ pub(super) enum Act {
     Commit(String),
     Uncommitted(bool),
     File(String),
+    /// All the files of the selected commit.
+    WholeCommit,
     Base(Option<String>),
     /// The Merge button: opens its confirmation.
     MergeAsk,
@@ -484,6 +486,11 @@ impl Changes {
             Act::File(path) => {
                 if let Some(r) = self.reviews.get_mut(project) {
                     r.file = Some(path);
+                }
+            }
+            Act::WholeCommit => {
+                if let Some(r) = self.reviews.get_mut(project) {
+                    r.file = None;
                 }
             }
         }
@@ -882,14 +889,20 @@ fn files_list(changes: &Changes, ui: &mut Ui, r: &Review, files: &ReviewFiles, c
         None => (t().review_files)(n),
     };
     title_row(ui, &title, None, Some((a, d)));
-    // A whole commit shows its first file; a click on it asks that file alone.
-    let whole = r.diff.as_ref().is_some_and(|d| d.ask.path.is_none());
-    let shown = r.shown_file().or(files.files.first().filter(|_| whole)).map(|f| f.path.as_str());
-    // The diff shown, lost with the agent: a click on its file asks it again.
+    // The diff shown, lost with the agent: a click on its row asks it again.
     let lost = r.diff.as_ref().is_some_and(|d| d.id == 0);
+    let whole = r.shown_file().is_none();
+    if let Some(c) = commit.filter(|_| n > 1)
+        && all_files_row(ui, &c.sha, Some(n), 0.0, whole)
+        && (!whole || lost)
+    {
+        acts.push(Act::WholeCommit);
+    }
+    // The only file of a commit is all of it.
+    let shown = r.shown_file().or(files.files.first().filter(|_| whole && n == 1)).map(|f| f.path.as_str());
     for f in &files.files {
         let on = shown == Some(f.path.as_str());
-        if changes.file_row(ui, f, &(t().modified_file)(&f.path), 0.0, now, on) && (!on || lost || whole) {
+        if changes.file_row(ui, f, &(t().modified_file)(&f.path), 0.0, now, on) && (!on || lost) {
             acts.push(Act::File(f.path.clone()));
         }
     }
@@ -920,8 +933,12 @@ fn diff_ui(ui: &mut Ui, project: &str, r: &mut Review, look: Look, events: &mut 
         ReviewScope::Commit { sha } => {
             let info = r.summary.as_ref().and_then(|s| s.commits.iter().find(|c| &c.sha == sha));
             let head = commit_head(sha, info, d.answer.as_ref(), d.path());
-            // The agent's own count, where there is one: the text of a file asked alone has no header.
-            let counted = r.shown_file().filter(|f| Some(&f.path) == d.path()).and_then(file_lines);
+            // The agent's own count, where there is one: the text of a file asked alone has no header,
+            // and that of a big commit is cut.
+            let counted = match d.path() {
+                Some(path) => r.shown_file().filter(|f| &f.path == path).and_then(file_lines),
+                None => r.shown_files().map(totals).filter(|(n, ..)| *n > 0).map(|(_, added, removed)| (added, removed)),
+            };
             Head { lines: counted.or(head.lines), ..head }
         }
         scope => {

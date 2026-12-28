@@ -120,7 +120,7 @@ impl Changes {
                 let on = on && !row.clicked;
                 if on && let Some(file) = self.commit_details_ui(ui, key, &c.sha, row.cut, now) {
                     self.follow = false;
-                    self.select(key, Target::Commit { sha: c.sha.clone(), file: Some(file) }, events);
+                    self.select(key, Target::Commit { sha: c.sha.clone(), file }, events);
                 }
                 if on && self.diff.as_mut().is_some_and(|d| d.key == key && std::mem::take(&mut d.reveal)) {
                     // Its row stays in view, with as many of its files as there is room for.
@@ -133,17 +133,21 @@ impl Changes {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(if fading { 250 } else { 5000 }));
     }
 
-    /// Under the commit shown: the rest of its message, then its files. Returns the file clicked.
-    fn commit_details_ui(&self, ui: &mut Ui, key: &str, sha: &str, cut: bool, now: u64) -> Option<String> {
+    /// Under the commit shown: the rest of its message, then its files, under a row for all of them.
+    /// Returns what was clicked: a file, or all of them (`Some(None)`).
+    fn commit_details_ui(&self, ui: &mut Ui, key: &str, sha: &str, cut: bool, now: u64) -> Option<Option<String>> {
         let d = self.diff.as_ref().filter(|d| d.key == key && d.target.reply_key() == sha)?;
         let answer = d.answer.as_ref()?;
         if let Some(commit) = &answer.commit {
             message_ui(ui, sha, commit, cut);
         }
         let mut clicked = None;
+        if !answer.files.is_empty() && answer.only_file().is_none() && all_files_row(ui, sha, (!answer.truncated).then_some(answer.files.len() as u64), COMMIT_INDENT, d.path().is_none()) {
+            clicked = Some(None);
+        }
         for f in &answer.files {
             if self.file_row(ui, f, &(t().commit_file)(&f.path), COMMIT_INDENT, now, d.path() == Some(&f.path)) {
-                clicked = Some(f.path.clone());
+                clicked = Some(Some(f.path.clone()));
             }
         }
         if answer.truncated && !answer.files.is_empty() {
@@ -286,6 +290,20 @@ pub(super) fn message_ui(ui: &mut Ui, sha: &str, commit: &diff::Commit, cut: boo
             ui.add(egui::Label::new(RichText::new(text).size(13.0).color(theme::TEXT_DIM)).wrap().selectable(true));
         });
     });
+}
+
+/// The row above the files of the commit `sha`, `n` of them when it is known: shows them all, one after
+/// the other. Returns `true` if it was clicked.
+pub(super) fn all_files_row(ui: &mut Ui, sha: &str, n: Option<u64>, indent: f32, selected: bool) -> bool {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), FILE_H), Sense::hover());
+    let rect = rect.with_min_x(rect.min.x + indent);
+    let resp = ui.interact(rect, ui.scope_id().with(("all-files", sha)), Sense::click()).on_hover_text(t().commit_all_files_hint);
+    let text = (t().commit_all_files)(n);
+    resp.widget_info(|| WidgetInfo::selected(egui::Role::Button, true, selected, &text));
+    widgets::row_background(ui, &resp, rect, selected);
+    let x = rect.min.x + ROW_PAD;
+    widgets::text_at(ui, x, rect.center().y, widgets::line(ui, &text, FontId::proportional(14.0), theme::TEXT, rect.max.x - LIST_PAD - x));
+    resp.clicked()
 }
 
 /// "Show all n", or "Show fewer" once they are. Returns `true` if it was clicked.
