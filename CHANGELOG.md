@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.1](https://github.com/sasselin/tcanvas/compare/v0.2.0...v0.2.1) - 2026-12-28
+
+### Added
+
+- Show a whole commit, or one of its files ([#121](https://github.com/sasselin/tcanvas/pull/121))
+- Add a repository to a project without relinking its folder ([#120](https://github.com/sasselin/tcanvas/pull/120))
+- Follow every repository of a project's folder ([#119](https://github.com/sasselin/tcanvas/pull/119))
+- Tokens and cost in the activity view, today from local midnight ([#116](https://github.com/sasselin/tcanvas/pull/116))
+- Show the model, tokens and cost of each terminal and project ([#111](https://github.com/sasselin/tcanvas/pull/111))
+- Activity view, a live graph of every coding agent of every project ([#113](https://github.com/sasselin/tcanvas/pull/113))
+- *(agent)* Record the coding agents' activity and send it while the app watches ([#112](https://github.com/sasselin/tcanvas/pull/112))
+- Quieter waiting for you: settle looked-at turns, show background agents as working ([#109](https://github.com/sasselin/tcanvas/pull/109))
+- Choose the language of the interface in the settings ([#100](https://github.com/sasselin/tcanvas/pull/100))
+
+### Fixed
+
+- *(activity)* Name subagents by their task and center the active projects ([#115](https://github.com/sasselin/tcanvas/pull/115))
+- Never lose an unreadable layout nor the settings read from it ([#105](https://github.com/sasselin/tcanvas/pull/105))
+- Keep the chosen language when the layout cannot be read ([#104](https://github.com/sasselin/tcanvas/pull/104))
+
 ## [0.2.0](https://github.com/sasselin/tcanvas/compare/v0.1.12...v0.2.0) - 2026-12-18
 
 ### Added
