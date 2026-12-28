@@ -12945,3 +12945,156 @@ fn a_layout_without_hidden_repositories_shows_them_all() {
     steps(&mut h, 3);
     assert_eq!(h.state().world.repos("p-shop"), [repo_key(SHOP_API), repo_key(SHOP_WEB)]);
 }
+
+/// The figure of the "Changes" tab's button, as the status bar says it.
+fn changes_tab(h: &Harness<'_, App>) -> usize {
+    h.state().changes.tab_label(&h.state().world).count
+}
+
+#[test]
+fn hiding_every_repository_leaves_the_folder_alone_until_one_is_shown_again() {
+    let dir = temp_dir("several-repos-none");
+    let mut h = harness(&dir);
+    shop_of_repos(&mut h);
+    let show = |h: &mut Harness<'_, App>, path: &str, shown: bool| {
+        h.state_mut().dispatch(vec![Event::ShowRepo { project: "p-shop".into(), path: path.into(), shown }]);
+        steps(h, 3);
+    };
+    assert_eq!(h.state().world.change_counts["p-shop"], 2);
+    show(&mut h, SHOP_WEB, false);
+    assert_eq!(h.state().world.change_counts["p-shop"], 1);
+    show(&mut h, SHOP_API, false);
+    assert_eq!(h.state().world.change_counts["p-shop"], 0, "nothing of the hidden ones is counted");
+    h.state_mut().dispatch(vec![Event::ShowChanges]);
+    steps(&mut h, 3);
+    assert_eq!(changes_tab(&h), 0);
+    assert!(h.query_by_label_contains("shop-api").is_none() && h.query_by_label_contains("Aucun agent au travail").is_none());
+    // The project's menu still lists them: the way back.
+    let row = widget_rect(&h, &project_row("shop")).center();
+    right_click_at(&mut h, row);
+    h.get_by_label_contains("Dépôts").click();
+    steps(&mut h, 5);
+    h.get_by_label("shop-api").click();
+    steps(&mut h, 3);
+    assert_eq!(h.state().world.repos("p-shop"), [repo_key(SHOP_API)]);
+    let watched = protocol::AgentCmd::Watch { key: repo_key(SHOP_API), path: SHOP_API.into() };
+    assert_eq!(h.state().agent_sent().iter().filter(|c| **c == watched).count(), 2, "watched again");
+}
+
+#[test]
+fn a_repository_that_goes_while_it_is_reviewed_gives_the_panel_back() {
+    let dir = temp_dir("several-repos-gone");
+    let mut h = harness(&dir);
+    shop_of_repos(&mut h);
+    let login = format!("{SHOP_WEB}/.claude/worktrees/login");
+    h.state_mut().dispatch(vec![Event::ReviewWorktree { project: repo_key(SHOP_WEB), path: login.clone() }]);
+    steps(&mut h, 3);
+    assert!(h.state().changes.reviewing(&repo_key(SHOP_WEB)));
+    h.state_mut().dispatch(vec![shop_repos(&[SHOP_API])]);
+    steps(&mut h, 3);
+    assert!(!h.state().changes.reviewing(&repo_key(SHOP_WEB)) && h.state().world.reviewed_worktrees.is_empty());
+    assert_eq!(h.state().changes.panel_key(&h.state().world), Some(repo_key(SHOP_API)));
+    // Its answers come late: nothing comes back.
+    answer_review(&mut h, &repo_key(SHOP_WEB), Some(protocol::ReviewSummary { worktree: login, ..review_summary(protocol::ReviewState::Ahead) }), None);
+    h.state_mut().dispatch(vec![repo_worktrees(SHOP_WEB)]);
+    steps(&mut h, 3);
+    assert!(h.query_by_label_contains("shop-web").is_none() && h.state().worktrees.list(&repo_key(SHOP_WEB)).is_none());
+    // What is left is listed together, as before: a new one is followed there.
+    let docs = "/home/me/shop/shop-docs";
+    h.state_mut().dispatch(vec![shop_repos(&[SHOP_API, docs])]);
+    steps(&mut h, 3);
+    h.state_mut().dispatch(vec![changed_now(docs, "guide.md")]);
+    steps(&mut h, 3);
+    assert!(h.query_by_label("Fichier modifié guide.md dans shop-docs").is_some(), "every repository is listed");
+    assert_eq!(h.state().changes.panel_key(&h.state().world), Some(repo_key(docs)), "and the last one modified is followed");
+}
+
+/// A file modified just now in a repository.
+fn changed_now(path: &str, file: &str) -> Event {
+    let AgentEvent::Changes(set) = changes(&repo_key(path), &[(file, tcanvas::shell::world::unix_now())]) else { unreachable!() };
+    Event::Agent(AgentEvent::Changes(protocol::ChangeSet { root: Some(path.into()), branch: Some("main".into()), ..set }))
+}
+
+#[test]
+fn a_worktree_that_goes_in_one_repository_leaves_the_other_ones_review_on_screen() {
+    let dir = temp_dir("several-repos-other");
+    let mut h = harness(&dir);
+    shop_of_repos(&mut h);
+    let login = |path: &str| format!("{path}/.claude/worktrees/login");
+    h.state_mut().dispatch(vec![Event::ViewWorktree(repo_key(SHOP_API), Some(login(SHOP_API)))]);
+    steps(&mut h, 3);
+    h.state_mut().dispatch(vec![Event::ReviewWorktree { project: repo_key(SHOP_WEB), path: login(SHOP_WEB) }]);
+    steps(&mut h, 3);
+    // An agent removes the worktree of the first one, which was shown before.
+    let Event::Agent(AgentEvent::Worktrees(mut list)) = repo_worktrees(SHOP_API) else { unreachable!() };
+    list.worktrees.truncate(1);
+    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Worktrees(list))]);
+    steps(&mut h, 3);
+    assert!(h.state().world.viewed_worktrees.is_empty());
+    assert!(h.state().changes.reviewing(&repo_key(SHOP_WEB)));
+    assert_eq!(h.state().world.shown_repos.get("p-shop"), Some(&repo_key(SHOP_WEB)), "the review being read stays");
+}
+
+/// Every named widget is within the window's width.
+#[test]
+fn the_repositories_buttons_of_the_changes_tab_keep_their_names_on_one_line() {
+    let dir = temp_dir("several-repos-buttons");
+    let mut h = harness(&dir);
+    shop_of_repos(&mut h);
+    let names = ["shop-admin", "shop-api", "shop-mobile", "shop-web"];
+    let paths = names.map(|n| format!("/home/me/shop/{n}"));
+    h.state_mut().dispatch(vec![shop_repos(&paths.each_ref().map(String::as_str)), Event::ShowChanges]);
+    steps(&mut h, 4);
+    h.state_mut().dispatch(paths.iter().map(|path| worktree_changes(&repo_key(path), path, "main", "a.rs")).collect());
+    steps(&mut h, 4);
+    let all = widget_rect(&h, "Tous");
+    for name in names {
+        let button = widget_rect(&h, name);
+        assert!((button.height() - all.height()).abs() < 1.0, "{name}: {button:?}, next to {all:?}");
+    }
+}
+
+/// The agent of `card`, opened on the whole folder, works in `path` through a subagent.
+fn work_in(h: &mut Harness<'_, App>, card: &str, path: &str) {
+    let session = h.state().world.card(card).unwrap().session();
+    activity_hello(h, true);
+    let info = SessionInfo { command: Some("claude".into()), cwd: Some("/home/me/shop".into()), background: true, agent_session_id: Some("4f1c".into()), ..told_session(&session) };
+    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Session(info))]);
+    let now = unix_ms();
+    let prompt = protocol::ActivityEvent { cwd: Some("/home/me/shop".into()), ..journal_event(now, protocol::ActivityKind::Prompt) };
+    send_activity(h, &session, vec![prompt, subagent_read(now, "s1", "general-purpose", &format!("{path}/src/page.svelte"))]);
+}
+
+#[test]
+fn a_merge_waits_for_the_agent_of_the_whole_folder_that_works_in_the_base() {
+    let dir = temp_dir("several-repos-merge-busy");
+    let mut h = harness(&dir);
+    let card = shop_of_repos(&mut h);
+    let login = format!("{SHOP_WEB}/.claude/worktrees/login");
+    h.state_mut().dispatch(vec![Event::ReviewWorktree { project: repo_key(SHOP_WEB), path: login.clone() }]);
+    steps(&mut h, 3);
+    answer_review(&mut h, &repo_key(SHOP_WEB), Some(protocol::ReviewSummary { worktree: login, branch: Some("feat/login".into()), ..review_summary(protocol::ReviewState::Ahead) }), None);
+    work_in(&mut h, &card, SHOP_API);
+    assert!(click_merge(&mut h, "Fusionner…"), "at work next to it: it can be merged");
+    steps(&mut h, 30);
+    h.get_by_label("Annuler").click();
+    steps(&mut h, 30);
+    work_in(&mut h, &card, SHOP_WEB);
+    assert!(!click_merge(&mut h, "Fusionner…"), "a coding agent changes the files the merge would move");
+}
+
+#[test]
+fn a_worktree_where_a_subagent_works_is_not_offered_for_removal() {
+    let dir = temp_dir("several-repos-clean-busy");
+    let mut h = harness(&dir);
+    let card = shop_of_repos(&mut h);
+    let login = format!("{SHOP_WEB}/.claude/worktrees/login");
+    let Event::Agent(AgentEvent::Worktrees(mut list)) = repo_worktrees(SHOP_WEB) else { unreachable!() };
+    list.worktrees[1] = protocol::Worktree { dirty: Some(false), merged: Some(true), branch_deletable: true, ahead: Some(0), ..list.worktrees[1].clone() };
+    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Worktrees(list))]);
+    steps(&mut h, 3);
+    work_in(&mut h, &card, &login);
+    h.state_mut().dispatch(vec![Event::RemoveWorktree { project: repo_key(SHOP_WEB), path: login, delete_branch: true }]);
+    steps(&mut h, 3);
+    assert!(h.state().worktrees.cleanup_open() && !h.state().worktrees.has_dialog(), "kept while an agent works in it");
+}
