@@ -474,7 +474,9 @@ impl Projects {
     /// one of them, or a coding agent in each.
     fn repos_menu(&mut self, ui: &mut Ui, world: &World, p: &Project, repos: &[RepoKey], events: &mut Vec<Event>) {
         widgets::menu_title(ui, t().new_terminal_in, 7.0, 3.0);
-        if widgets::menu_row(ui, Some(Icon::Folder), t().whole_folder).on_hover_text(t().whole_folder_hint).clicked() {
+        // The project's own repository has its row below.
+        let whole = world.roots.get(&p.id).is_none_or(|(_, git)| !git);
+        if whole && widgets::menu_row(ui, Some(Icon::Folder), t().whole_folder).on_hover_text(t().whole_folder_hint).clicked() {
             events.push(Event::NewCardIn { repo: p.id.clone(), command: None });
             ui.close();
         }
@@ -522,7 +524,7 @@ impl Projects {
         };
         widgets::menu_title(ui, &(t().placement_default)(how), 3.0, 5.0);
         widgets::menu_rule(ui);
-        if world.git_groups.contains(&p.id) && widgets::menu_row(ui, Some(Icon::Branch), t().terminal_in_worktree).on_hover_text(t().new_worktree_hint).clicked() {
+        if world.git_groups.contains(&p.id) && world.repos(&p.id).is_empty() && widgets::menu_row(ui, Some(Icon::Branch), t().terminal_in_worktree).on_hover_text(t().new_worktree_hint).clicked() {
             events.push(Event::NewWorktree(p.id.clone()));
             ui.close();
         }

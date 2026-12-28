@@ -439,8 +439,7 @@ impl Changes {
             return;
         }
         // The review mode follows: it reviews the folder shown.
-        self.reviews.remove(of);
-        self.reviewing.remove(of);
+        self.drop_review(of);
         if let Some(old) = world.viewed_worktrees.remove(of) {
             // A worktree may be a repository of its own here (`shop/main` and `shop/feature`, two
             // worktrees of one repository): it stays watched, so nothing would be told again.
@@ -486,6 +485,7 @@ impl Changes {
             self.picked.remove(project);
         }
         world.file_activity.remove(key);
+        world.folder_problems.remove(key);
         world.change_counts.remove(key);
         self.recount(repo::project_of(key), world);
     }
@@ -525,11 +525,24 @@ impl Changes {
             world.change_counts.insert(key.clone(), set.files.len());
         }
         if repo::path_of(&key).is_none() && set.error.is_none() {
+            if let Some(root) = &set.root {
+                world.roots.insert(key.clone(), (root.clone(), set.git));
+            }
+            match &set.place {
+                Some(place) => world.places.insert(key.clone(), place.clone()),
+                None => world.places.remove(&key),
+            };
             for (known, told) in [(&mut world.found_repos, &set.repos), (&mut world.held_repos, &set.repos_held)] {
                 if known.get(&key).map_or(&[][..], Vec::as_slice) != told {
                     known.insert(key.clone(), told.clone());
                 }
             }
+        }
+        if own {
+            match &set.error {
+                Some(problem) => world.folder_problems.insert(key.clone(), problem.clone()),
+                None => world.folder_problems.remove(&key),
+            };
         }
         let newest = newest(&set);
         self.sets.insert(key.clone(), set);
@@ -629,6 +642,21 @@ impl Changes {
                 let view = list.and_then(|l| worktrees::view_of(worktrees::worktree_of(path, &l.worktrees)?, l, world.folder_of(repo)));
                 out.push(Event::ViewWorktree(repo.clone(), view));
             }
+            // The group's own folder becomes one of several: it is shown as such from now on.
+            Event::AddRepo { project, .. } => {
+                if world.roots.get(project).is_some_and(|(_, git)| *git) && !world.repos(project).is_empty() {
+                    // What a merge there came to, not closed yet, is told: nothing shows it any more.
+                    if let Some(merge::State::Done { draft, outcome }) = self.reviews.get(project).map(|r| &r.merge) {
+                        out.push(merge::told(draft, outcome));
+                    }
+                    self.view(project, None, world);
+                    self.drop_review(project);
+                    if self.chosen.get(project) == Some(project) {
+                        self.chosen.remove(project);
+                        self.narrowed.remove(project);
+                    }
+                }
+            }
             Event::PickRepo(key) => match repo::path_of(key) {
                 Some(_) if world.repo_owner(key).is_some() => self.pick(key),
                 Some(_) => {}
@@ -671,8 +699,15 @@ impl Changes {
                     return;
                 }
                 world.held_repos.remove(id);
-                for path in world.found_repos.remove(id).unwrap_or_default() {
-                    self.forget(&repo::key(id, &path), world);
+                world.found_repos.remove(id);
+                world.roots.remove(id);
+                world.places.remove(id);
+                // Those added to the group stay: watched again from the start.
+                let keys: Vec<String> = self.watched.keys().filter(|k| repo::project_of(k) == id && repo::path_of(k).is_some()).cloned().collect();
+                for key in keys {
+                    self.watched.remove(&key);
+                    self.forget(&key, world);
+                    out.push(Event::ToAgent(AgentCmd::Unwatch { key }));
                 }
                 self.forget(id, world);
                 self.chosen.remove(id);
@@ -768,6 +803,11 @@ impl Changes {
         // One left unfinished shows whichever repository it is of.
         let several = world.repos(repo::project_of(of));
         let mut unfinished: Vec<RepoKey> = std::iter::once(of.to_string()).chain(several.iter().filter(|k| *k != of).cloned()).collect();
+        // Its own folder's too, from when it was the project's only repository.
+        let project = repo::project_of(of);
+        if project != of {
+            unfinished.push(project.to_string());
+        }
         unfinished.retain(|k| self.interrupted.contains_key(k));
         if !merging && unfinished.is_empty() {
             return 0.0;
@@ -1043,6 +1083,7 @@ mod tests {
             merge_strategy: None,
             hidden_repos: Vec::new(),
             trusted_repos: Vec::new(),
+            added_repos: Vec::new(),
         }
     }
 
@@ -1071,6 +1112,7 @@ mod tests {
             repos_omitted: 0,
             repos_held: vec![],
             watched: None,
+            place: None,
         }
     }
 
@@ -1304,6 +1346,7 @@ mod tests {
         c.handle(
             &Event::Agent(AgentEvent::Hello {
                 version: "x".into(),
+                add_repo: true,
                 hooks: protocol::Hooks::Installed,
                 send_text: true,
                 tasks: true,
@@ -1553,6 +1596,7 @@ mod tests {
     fn hello(review: bool) -> Event {
         Event::Agent(AgentEvent::Hello {
             version: "x".into(),
+            add_repo: true,
             hooks: protocol::Hooks::Installed,
             send_text: true,
             tasks: true,
@@ -1779,6 +1823,7 @@ mod tests {
         c.handle(
             &Event::Agent(AgentEvent::Hello {
                 version: "x".into(),
+                add_repo: true,
                 hooks: protocol::Hooks::Installed,
                 send_text: true,
                 tasks: true,

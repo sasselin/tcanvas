@@ -255,7 +255,7 @@ coding agent hooks), `tcanvas-agent hooks [bash|zsh]` (print the hooks without i
 | Folder in the header | **Link a folder**: a picker that browses WSL (breadcrumb, home and parent folder, recent folders, filter, git marker, editable path), opened on the folder of one of the project's terminals; **Unlink** removes it |
 | **Changes n** · **Tasks n**, at the bottom | Open the panel above the status bar on the changed files, the recent commits and their diffs, live · on the project's tasks (`Ctrl+Shift+T`). One at a time; click again, or **Close**, to close it |
 | The panel's top edge: drag it · **double-click** it | Resize it (kept after a restart) · back to the default size. **Enlarge** gives it most of the room. It always leaves some to the tiles |
-| Project on a **folder of several repositories** | Its buttons in the header (**+n repositories** when they do not all fit): pick it (new terminals open there) and its branch menu · its rows in the rail: pick it, its changes · the project's row in the rail: none picked, the whole folder again · **All** or a repository in the Changes panel: list them together, or one alone with its commits · project menu, **Repositories**: which ones are shown |
+| Project with **several repositories** | Its buttons in the header (**+n repositories** when they do not all fit): pick it (new terminals open there) and its branch menu · its rows in the rail: pick it, its changes · the project's row in the rail: none picked, the whole folder again · **All** or a repository in the Changes panel: list them together, or one alone with its commits · project menu, **Add a repository…**, and **Repositories**: which ones are shown |
 | Line under the tiles of such a project | Who works in each repository now, and the last thing done; a click shows the changes there (in the agent's worktree, if it works in one) |
 | Changes panel: drag the line between the list and the diff · **double-click** it | Resize them · back to the default size (kept after a restart) |
 | A commit in the Changes panel · one of its files | Unfold its message and its files, the first one shown (again: fold it) · show the diff of that file |
@@ -447,6 +447,14 @@ alone and new terminals open in it (in the worktree shown, if it is one of its w
 **down** in a title bar stay in the repository of that terminal. With none
 picked they open in the whole folder. The arrow next to **Terminal** also says where, for one terminal,
 or opens **One Claude per repository**.
+
+**Add a repository…**, in the project's menu, never changes the linked folder: a new one (`git init`, also
+in a folder that is there without git: its files stay), a clone (an address, or `owner/name` for GitHub,
+with your own ssh keys and credential helpers), or one that is already on this computer, wherever it is. New ones and clones go in the
+project's folder; beside it when that folder is a repository itself, which then becomes one of several.
+**Remove from the project**, under **Repositories**, takes out one added from elsewhere; its files stay.
+
+![Adding a repository to a project: a new one, a clone or one already on the disk, and where it goes](docs/screenshots/add-repository.png)
 
 The line under the tiles comes from the coding agents' hooks (see "Hooks"): a tool call shows once it is
 over, in the repository of the file it touched; a command counts for the repository it names, else for

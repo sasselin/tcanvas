@@ -394,6 +394,7 @@ fn missing_shell_hooks_can_be_installed_from_the_status_bar() {
     let hello = |hooks| {
         Event::Agent(AgentEvent::Hello {
             version: "1".into(),
+            add_repo: true,
             hooks,
             send_text: true,
             tasks: true,
@@ -516,6 +517,7 @@ fn add_project(h: &mut Harness<'_, App>, name: &str, area: Rect) -> String {
         merge_strategy: None,
         hidden_repos: Vec::new(),
         trusted_repos: Vec::new(),
+        added_repos: Vec::new(),
     });
     // As the app would on its next frame, without moving the view.
     h.state_mut().world.space.get_or_insert_with(|| id.clone());
@@ -1093,6 +1095,7 @@ fn changes(key: &str, files: &[(&str, u64)]) -> AgentEvent {
         repos_omitted: 0,
         repos_held: vec![],
         watched: None,
+        place: None,
     })
 }
 
@@ -1133,6 +1136,7 @@ fn linking_a_folder_from_the_header_opens_new_terminals_there_and_watches_it() {
             parent: Some("/home/me/code".into()),
             git: path.ends_with("web"),
             worktree: false,
+            held: false,
             dirs: dirs.iter().map(|(n, g)| protocol::DirEntry { name: (*n).into(), git: *g, worktree: false }).collect(),
             error: None,
         }))
@@ -2458,6 +2462,7 @@ fn the_folder_picker_tells_a_worktree_from_a_repository() {
             parent: Some("/home/me".into()),
             git: true,
             worktree,
+            held: false,
             dirs: vec![],
             error: None,
         }))
@@ -2470,7 +2475,7 @@ fn the_folder_picker_tells_a_worktree_from_a_repository() {
     h.get_by_label("Dossier personnel").click();
     steps(&mut h, 2);
     let Some(protocol::AgentCmd::ListDir { path: home }) = h.state().agent_sent().last().cloned() else { panic!("the picker asks the agent") };
-    let repo = protocol::DirListing { request: home, path: Some("/home/me/shop".into()), parent: Some("/home/me".into()), git: true, worktree: false, dirs: vec![], error: None };
+    let repo = protocol::DirListing { request: home, path: Some("/home/me/shop".into()), parent: Some("/home/me".into()), git: true, worktree: false, held: false, dirs: vec![], error: None };
     h.state_mut().dispatch(vec![Event::Agent(AgentEvent::DirListing(repo))]);
     steps(&mut h, 2);
     assert!(h.query_by_label("dépôt git").is_some());
@@ -3010,6 +3015,7 @@ fn group_with_messages(h: &mut Harness<'_, App>, messages: &[(&str, &str, bool)]
     h.state_mut().dispatch(vec![
         Event::Agent(AgentEvent::Hello {
             version: "1".into(),
+            add_repo: true,
             hooks: protocol::Hooks::Installed,
             send_text: true,
             tasks: true,
@@ -3924,6 +3930,7 @@ fn shop_tasks() -> Vec<protocol::Task> {
 fn agent_hello(h: &mut Harness<'_, App>) {
     let hello = Event::Agent(AgentEvent::Hello {
         version: "1".into(),
+        add_repo: true,
         hooks: protocol::Hooks::Installed,
         send_text: true,
         tasks: true,
@@ -4333,6 +4340,7 @@ fn the_tasks_panel_in_english() {
     // An older agent: said so.
     let hello = Event::Agent(AgentEvent::Hello {
         version: "0.1".into(),
+        add_repo: true,
         hooks: protocol::Hooks::Installed,
         send_text: true,
         tasks: false,
@@ -4357,6 +4365,7 @@ fn coding_agents_get_the_tasks_only_once_enabled_from_the_panel() {
     let hello = |task_hooks| {
         Event::Agent(AgentEvent::Hello {
             version: "1".into(),
+            add_repo: true,
             hooks: protocol::Hooks::Installed,
             send_text: true,
             tasks: true,
@@ -6034,6 +6043,7 @@ fn starting_tasks_needs_bash_or_zsh_and_a_safe_command() {
     // The login shell is fish: Start is disabled, with the reason.
     let fish = Event::Agent(AgentEvent::Hello {
         version: "1".into(),
+        add_repo: true,
         hooks: protocol::Hooks::Installed,
         send_text: true,
         tasks: true,
@@ -6722,6 +6732,7 @@ fn folder_changes(key: &str, root: &str, branch: &str) -> Event {
         repos_omitted: 0,
         repos_held: vec![],
         watched: None,
+        place: None,
     }))
 }
 
@@ -6981,6 +6992,7 @@ fn an_older_agent_disables_review_and_merges_tags_and_crossed_histories_are_said
     let hello = |review| {
         Event::Agent(AgentEvent::Hello {
             version: "1".into(),
+            add_repo: true,
             hooks: protocol::Hooks::Installed,
             send_text: true,
             tasks: true,
@@ -7301,6 +7313,7 @@ fn the_merge_button_says_why_it_cannot_merge() {
     steps(&mut h, 2);
     h.state_mut().dispatch(vec![Event::Agent(AgentEvent::Hello {
         version: "1".into(),
+        add_repo: true,
         hooks: protocol::Hooks::Installed,
         send_text: true,
         tasks: true,
@@ -12222,6 +12235,7 @@ fn every_node_of_the_activity_view_has_its_own_name() {
 fn activity_hello(h: &mut Harness<'_, App>, activity: bool) {
     let hello = Event::Agent(AgentEvent::Hello {
         version: "1".into(),
+        add_repo: true,
         hooks: protocol::Hooks::Installed,
         send_text: true,
         tasks: true,
@@ -12962,6 +12976,276 @@ fn the_repository_picked_holds_for_commands_zones_and_full_screen() {
 }
 
 #[test]
+fn a_repository_is_added_without_relinking_the_folder() {
+    use protocol::AgentCmd;
+    use protocol::add_repo::NewRepo;
+    let dir = temp_dir("add-repo");
+    let mut h = harness(&dir);
+    shop_of_repos(&mut h);
+    let open = |h: &mut Harness<'_, App>| {
+        h.get_by_label(&project_menu("shop")).click();
+        steps(h, 3);
+        h.get_by_label("Ajouter un dépôt…").click();
+        steps(h, 5);
+    };
+    let asked = |h: &Harness<'_, App>| {
+        h.state().agent_sent().iter().filter_map(|c| if let AgentCmd::AddRepo { id, folder, repo } = c { Some((*id, folder.clone(), repo.clone())) } else { None }).collect::<Vec<_>>()
+    };
+
+    // A new one, in the project's folder: said before it is made.
+    open(&mut h);
+    h.event(egui::Event::Text("shop-site".into()));
+    steps(&mut h, 3);
+    assert!(h.query_by_label("Il ira dans /home/me/shop/shop-site").is_some());
+    h.key_press(Key::Enter);
+    steps(&mut h, 3);
+    let (id, folder, repo) = asked(&h).pop().expect("asked");
+    assert_eq!((folder.as_str(), repo), ("/home/me/shop", NewRepo::Create { name: "shop-site".into() }));
+    // Refused: said there, to try again.
+    let path = "/home/me/shop/shop-site";
+    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::RepoAdded { id, path: None, problem: Some(protocol::Problem::RepositoryExists { path: path.into() }) })]);
+    steps(&mut h, 3);
+    assert!(h.query_by_label_contains("il y a déjà un dépôt").is_some());
+    h.get_by_label("Créer").click();
+    steps(&mut h, 3);
+    let (id, ..) = asked(&h).pop().unwrap();
+    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::RepoAdded { id, path: Some(path.into()), problem: None })]);
+    steps(&mut h, 3);
+    assert!(h.query_by_label("Ajouter un dépôt à shop").is_none(), "closed");
+    let p = &h.state().world.projects[0];
+    assert_eq!((p.cwd.as_deref(), p.added_repos.len()), (Some("/home/me/shop"), 0), "in its folder: the agent finds it");
+
+    // A clone, the dialog closed meanwhile: a toast says how it went.
+    open(&mut h);
+    h.get_by_label("Cloner").click();
+    steps(&mut h, 3);
+    h.event(egui::Event::Text("me/shop-docs".into()));
+    steps(&mut h, 3);
+    h.key_press(Key::Enter);
+    steps(&mut h, 3);
+    let (id, _, repo) = asked(&h).pop().unwrap();
+    assert_eq!(repo, NewRepo::Clone { url: "https://github.com/me/shop-docs.git".into(), name: "shop-docs".into() });
+    h.key_press(Key::Escape);
+    steps(&mut h, 3);
+    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::RepoAdded { id, path: None, problem: Some(protocol::Problem::GitFailed { detail: "not found".into() }) })]);
+    steps(&mut h, 3);
+    assert!(h.query_all_by_label_contains("shop-docs non ajouté").next().is_some());
+}
+
+#[test]
+fn a_repository_from_elsewhere_joins_a_single_one_and_leaves_again() {
+    use protocol::{AgentCmd, DirListing};
+    let dir = temp_dir("add-repo-elsewhere");
+    let mut h = harness(&dir);
+    shop_group(&mut h);
+    h.state_mut().dispatch(vec![worktree_changes("p-shop", "/home/me/shop", "main", "front.rs"), shop_worktrees("p-shop")]);
+    steps(&mut h, 3);
+    // From the folder's own picker, where one would relink by mistake.
+    h.get_by_label("Dossier du projet shop").click();
+    steps(&mut h, 3);
+    h.get_by_label("Ajouter plutôt un dépôt à ce projet…").click();
+    steps(&mut h, 5);
+    h.get_by_label("Déjà ici…").click();
+    steps(&mut h, 3);
+    let listing = |path: &str, git: bool| {
+        Event::Agent(AgentEvent::DirListing(DirListing {
+            request: "/home/me".into(),
+            path: Some(path.into()),
+            parent: Some("/home".into()),
+            git,
+            worktree: false,
+            held: false,
+            dirs: vec![],
+            error: None,
+        }))
+    };
+    assert!(h.state().agent_sent().contains(&AgentCmd::ListDir { path: "/home/me".into() }), "beside the project's");
+    h.state_mut().dispatch(vec![listing("/home/me/site", true)]);
+    steps(&mut h, 3);
+    h.get_by_label("Ajouter ce dépôt").click();
+    steps(&mut h, 3);
+    let (own, site) = (repo_key("/home/me/shop"), repo_key("/home/me/site"));
+    assert_eq!(h.state().world.repos("p-shop"), [own.clone(), site.clone()]);
+    assert_eq!(h.state().world.projects[0].cwd.as_deref(), Some("/home/me/shop"));
+    for (key, path) in [(&own, "/home/me/shop"), (&site, "/home/me/site")] {
+        assert!(h.state().agent_sent().contains(&AgentCmd::Watch { key: key.clone(), path: path.into() }));
+    }
+    h.state_mut().dispatch(vec![worktree_changes(&own, "/home/me/shop", "main", "front.rs"), worktree_changes(&site, "/home/me/site", "main", "index.html"), Event::ShowChanges]);
+    steps(&mut h, 3);
+    repo_button(&h, "shop");
+    repo_button(&h, "site");
+    assert_eq!(h.state().world.change_counts["p-shop"], 2, "its own files once");
+    assert!(h.query_by_label("Hors des dépôts").is_none());
+
+    // Kept after a restart, then taken out: a single repository again.
+    h.state_mut().save_now();
+    drop(h);
+    let mut h = harness(&dir);
+    steps(&mut h, 3);
+    assert_eq!(h.state().world.projects[0].added_repos, ["/home/me/site"]);
+    h.state_mut().dispatch(vec![worktree_changes("p-shop", "/home/me/shop", "main", "front.rs"), shop_worktrees("p-shop")]);
+    steps(&mut h, 3);
+    assert_eq!(h.state().world.repos("p-shop").len(), 2);
+    h.state_mut().dispatch(vec![Event::RemoveRepo { project: "p-shop".into(), path: "/home/me/site".into() }]);
+    steps(&mut h, 3);
+    assert!(h.state().world.repos("p-shop").is_empty());
+    assert_eq!(h.state().world.change_counts["p-shop"], 1);
+    assert!(h.query_by_label_contains("Branche main").is_some(), "its branch button is back");
+}
+
+#[test]
+fn relinking_keeps_the_repositories_added_and_watches_them_again() {
+    use protocol::AgentCmd;
+    let dir = temp_dir("add-repo-relink");
+    let mut h = harness_in(&dir, Lang::En);
+    shop_of_repos(&mut h);
+    h.state_mut().dispatch(vec![Event::AddRepo { project: "p-shop".into(), path: "/home/me/site".into() }]);
+    steps(&mut h, 3);
+    let site = repo_key("/home/me/site");
+    assert!(h.state().world.repos("p-shop").contains(&site));
+    let before = h.state().agent_sent().len();
+    h.state_mut().dispatch(vec![Event::SetProjectCwd("p-shop".into(), Some("/home/me/other".into()))]);
+    steps(&mut h, 3);
+    let sent = &h.state().agent_sent()[before..];
+    let at = |c: &AgentCmd| sent.iter().position(|s| s == c);
+    let (gone, back) = (at(&AgentCmd::Unwatch { key: site.clone() }), at(&AgentCmd::Watch { key: site.clone(), path: "/home/me/site".into() }));
+    assert!(gone.is_some() && gone < back, "{sent:?}");
+    assert_eq!(h.state().world.repos("p-shop"), [site]);
+    h.get_by_label(&project_menu("shop")).click();
+    steps(&mut h, 3);
+    assert!(h.query_by_label("Add a repository…").is_some());
+}
+
+#[test]
+fn adding_a_repository_says_what_became_of_it() {
+    use protocol::AgentCmd;
+    let dir = temp_dir("add-repo-lost");
+    let mut h = harness(&dir);
+    shop_of_repos(&mut h);
+    let ask = |h: &mut Harness<'_, App>, name: &str| {
+        h.get_by_label(&project_menu("shop")).click();
+        steps(h, 3);
+        h.get_by_label("Ajouter un dépôt…").click();
+        steps(h, 5);
+        h.event(egui::Event::Text(name.into()));
+        steps(h, 3);
+        h.key_press(Key::Enter);
+        steps(h, 3);
+    };
+    let count = |h: &Harness<'_, App>| h.state().agent_sent().iter().filter(|c| matches!(c, AgentCmd::AddRepo { .. })).count();
+    // One closed meanwhile, one still open, when the agent stops.
+    ask(&mut h, "first");
+    h.key_press(Key::Escape);
+    steps(&mut h, 3);
+    ask(&mut h, "bad/name");
+    assert_eq!(count(&h), 1, "refused as it is typed");
+    // The field kept the keyboard.
+    for _ in 0.."/name".len() {
+        h.key_press(Key::Backspace);
+    }
+    steps(&mut h, 2);
+    h.key_press(Key::Enter);
+    steps(&mut h, 3);
+    assert_eq!(count(&h), 2);
+    h.state_mut().dispatch(vec![Event::AgentLost]);
+    steps(&mut h, 3);
+    assert!(h.query_all_by_label_contains("L'agent s'est arrêté avant de répondre").count() >= 1, "in the dialog");
+    // Enter again, without a click.
+    h.key_press(Key::Enter);
+    steps(&mut h, 3);
+    assert_eq!(count(&h), 3);
+    h.key_press(Key::Escape);
+    steps(&mut h, 3);
+
+    // A linked worktree chosen by hand joins, even right inside the folder: the agent would not tell it.
+    h.state_mut().dispatch(vec![Event::AddRepo { project: "p-shop".into(), path: "/home/me/shop/shop-api-tax".into() }]);
+    steps(&mut h, 3);
+    assert!(h.state().world.repos("p-shop").contains(&repo_key("/home/me/shop/shop-api-tax")));
+}
+
+#[test]
+fn adding_a_repository_while_one_worktree_is_shown_lists_them_all() {
+    let dir = temp_dir("add-repo-narrow");
+    let mut h = harness(&dir);
+    shop_group(&mut h);
+    h.state_mut().dispatch(vec![worktree_changes("p-shop", "/home/me/shop", "main", "front.rs"), shop_worktrees("p-shop")]);
+    steps(&mut h, 3);
+    h.state_mut().dispatch(vec![Event::ViewWorktree("p-shop".into(), Some("/home/me/shop/.claude/worktrees/invoices".into()))]);
+    steps(&mut h, 3);
+    h.state_mut().dispatch(vec![Event::AddRepo { project: "p-shop".into(), path: "/home/me/site".into() }]);
+    steps(&mut h, 3);
+    let (own, site) = (repo_key("/home/me/shop"), repo_key("/home/me/site"));
+    h.state_mut().dispatch(vec![worktree_changes(&own, "/home/me/shop", "main", "front.rs"), worktree_changes(&site, "/home/me/site", "main", "index.html")]);
+    steps(&mut h, 3);
+    for file in ["Fichier modifié front.rs dans shop", "Fichier modifié index.html dans site"] {
+        assert!(h.query_by_label(file).is_some(), "{file}");
+    }
+}
+
+#[test]
+fn the_outcome_of_a_merge_is_told_even_if_a_repository_was_added_meanwhile() {
+    for ended_first in [false, true] {
+        let dir = temp_dir(&format!("add-repo-merge-{ended_first}"));
+        let mut h = harness(&dir);
+        merge_review(&mut h, review_summary(protocol::ReviewState::Ahead));
+        assert!(click_merge(&mut h, "Fusionner…"));
+        confirm_merge(&mut h, "Fusionner");
+        let failed = protocol::MergeOutcome::Failed { problem: protocol::Problem::GitFailed { detail: "disk full".into() } };
+        let add = Event::AddRepo { project: "p-shop".into(), path: "/home/me/site".into() };
+        let before = h.state().pending_toasts();
+        // Added while it runs, or once it ended and before its outcome was closed.
+        if ended_first {
+            answer_merge(&mut h, failed);
+            h.state_mut().dispatch(vec![add]);
+        } else {
+            h.state_mut().dispatch(vec![add]);
+            steps(&mut h, 3);
+            answer_merge(&mut h, failed);
+        }
+        steps(&mut h, 3);
+        assert_eq!(h.state().pending_toasts(), before + 1, "{ended_first}");
+        assert!(h.query_all_by_label_contains("disk full").next().is_some(), "{ended_first}");
+    }
+}
+
+#[test]
+fn a_folder_that_went_is_said_and_the_picker_fits_the_smallest_window() {
+    let dir = temp_dir("add-repo-gone");
+    let mut h = harness(&dir);
+    shop_of_repos(&mut h);
+    let gone = |key: &str, path: &str| {
+        let Event::Agent(AgentEvent::Changes(set)) = shop_repos(&[]) else { unreachable!() };
+        let error = Some(protocol::Problem::DirNotFound { path: path.into() });
+        Event::Agent(AgentEvent::Changes(protocol::ChangeSet { key: key.into(), root: None, error, ..set }))
+    };
+    h.state_mut().dispatch(vec![Event::AddRepo { project: "p-shop".into(), path: "/home/me/site".into() }]);
+    steps(&mut h, 3);
+    h.state_mut().dispatch(vec![gone(&repo_key("/home/me/site"), "/home/me/site")]);
+    steps(&mut h, 3);
+    assert!(h.query_by_label_contains("Dépôt site : ").is_some());
+    assert!(h.query_by_label_contains("Dépôt site, ").is_none(), "never all committed");
+
+    // The project's own folder: the dialog says why nothing can go there.
+    h.state_mut().dispatch(vec![Event::SetProjectCwd("p-shop".into(), Some("/home/me/away".into()))]);
+    steps(&mut h, 3);
+    h.state_mut().dispatch(vec![gone("p-shop", "/home/me/away")]);
+    steps(&mut h, 3);
+    h.get_by_label(&project_menu("shop")).click();
+    steps(&mut h, 3);
+    h.get_by_label("Ajouter un dépôt…").click();
+    steps(&mut h, 5);
+    assert!(h.query_by_label("En attente de l'agent…").is_none());
+    assert!(h.query_all_by_label_contains("/home/me/away").next().is_some());
+
+    h.set_size(Vec2::new(640.0, 400.0));
+    steps(&mut h, 3);
+    h.get_by_label("Déjà ici…").click();
+    steps(&mut h, 5);
+    let add = h.get_by_label("Ajouter ce dépôt").rect();
+    assert!(add.max.y <= 400.0, "{add:?}");
+}
+
+#[test]
 fn the_strip_tells_what_one_agent_does_in_each_repository() {
     use protocol::{ActivityKind, ActivityTarget};
     let dir = temp_dir("several-repos-strip");
@@ -13311,7 +13595,7 @@ fn a_repository_held_by_the_agent_is_followed_once_the_user_says_so() {
     shop_of_repos(&mut h);
     let held = |paths: &[&str]| {
         let Event::Agent(AgentEvent::Changes(set)) = shop_repos(&[SHOP_API, SHOP_WEB]) else { unreachable!() };
-        Event::Agent(AgentEvent::Changes(protocol::ChangeSet { repos_held: paths.iter().map(|p| p.to_string()).collect(), watched: Some("/home/me/shop".into()), ..set }))
+        Event::Agent(AgentEvent::Changes(protocol::ChangeSet { repos_held: paths.iter().map(|p| p.to_string()).collect(), watched: Some("/home/me/shop".into()), place: None, ..set }))
     };
     h.state_mut().dispatch(vec![held(&[SHOP_WEB]), Event::ShowChanges]);
     steps(&mut h, 3);

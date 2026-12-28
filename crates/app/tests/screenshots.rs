@@ -383,6 +383,7 @@ fn add_project(h: &mut Harness<'_, App>, name: &str, color: [u8; 3]) -> String {
         merge_strategy: None,
         hidden_repos: Vec::new(),
         trusted_repos: Vec::new(),
+        added_repos: Vec::new(),
     });
     id
 }
@@ -532,6 +533,7 @@ fn api_changes() -> ChangeSet {
         repos_omitted: 0,
         repos_held: vec![],
         watched: None,
+        place: None,
     }
 }
 
@@ -595,6 +597,7 @@ fn demo_projects(h: &mut Harness<'_, App>, api_terminals: bool) {
         merge_strategy: None,
         hidden_repos: Vec::new(),
         trusted_repos: Vec::new(),
+        added_repos: Vec::new(),
     });
     h.state_mut().dispatch(vec![Event::AddWire(api.clone(), web), Event::AddWire(api, infra), Event::Agent(AgentEvent::Changes(api_changes()))]);
     // What the Claude Code sessions used: their model, tokens and estimated cost.
@@ -899,6 +902,15 @@ fn repositories() {
     reshow(&mut h);
     h.event(egui::Event::PointerGone);
     save(&mut h, "repositories");
+
+    // Adding one: the project's folder stays as it is.
+    h.get_by_label("Menu of project shop").click();
+    steps(&mut h, 3);
+    h.get_by_label("Add a repository…").click();
+    steps(&mut h, 5);
+    h.event(egui::Event::Text("shop-site".into()));
+    h.event(egui::Event::PointerGone);
+    save(&mut h, "add-repository");
 }
 
 const INDEX_COMMIT: &str = r#"commit 8b17d0e000000000000000000000000000000000
@@ -1107,6 +1119,7 @@ fn tasks() {
     let board = TaskBoard { key: "p-shop-api".into(), list: Some(api_tasks()), read_only: false, problem: None, found: vec![] };
     let hello = AgentEvent::Hello {
         version: "X.X.X".into(),
+        add_repo: true,
         hooks: protocol::Hooks::Installed,
         send_text: true,
         tasks: true,
@@ -1141,6 +1154,7 @@ fn queue() {
     let board = TaskBoard { key: "p-shop-api".into(), list: Some(api_tasks()), read_only: false, problem: None, found: vec![] };
     let hello = AgentEvent::Hello {
         version: "X.X.X".into(),
+        add_repo: true,
         hooks: protocol::Hooks::Installed,
         send_text: true,
         tasks: true,
@@ -1177,6 +1191,7 @@ fn reply() {
     demo_canvas(&mut h);
     let hello = AgentEvent::Hello {
         version: "X.X.X".into(),
+        add_repo: true,
         hooks: protocol::Hooks::Installed,
         send_text: true,
         tasks: true,
@@ -1224,6 +1239,7 @@ fn task_start() {
     let board = TaskBoard { key: "p-shop-api".into(), list: Some(tasks), read_only: false, problem: None, found: vec![] };
     let hello = AgentEvent::Hello {
         version: "X.X.X".into(),
+        add_repo: true,
         hooks: protocol::Hooks::Installed,
         send_text: true,
         tasks: true,
@@ -1384,6 +1400,7 @@ fn folder() {
             parent: Some(parent.into()),
             git,
             worktree: false,
+            held: false,
             dirs: dirs.iter().map(|(n, g)| protocol::DirEntry { name: (*n).into(), git: *g, worktree: false }).collect(),
             error: None,
         };
@@ -2151,6 +2168,7 @@ fn mockup_canvas(name: &str) -> Harness<'static, App> {
     };
     let hello = AgentEvent::Hello {
         version: "0.1.10".into(),
+        add_repo: true,
         hooks: protocol::Hooks::Installed,
         send_text: true,
         tasks: true,

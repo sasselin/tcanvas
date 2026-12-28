@@ -16,7 +16,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use protocol::{AgentEvent, ChangeKind, ChangeSet, CommitInfo, DirEntry, DirListing, FileChange, Problem, WorktreeList};
 
 use super::programs;
-use super::{cleanup, create, merge, recipe, review, tmux, worktrees};
+use super::{add_repo, cleanup, create, merge, recipe, review, tmux, worktrees};
 
 const SCAN_EVERY: Duration = Duration::from_secs(2);
 const MAX_FILES: usize = 500;
@@ -611,6 +611,7 @@ pub fn scan(key: &str, path: &str, since: u64, last: Option<&ChangeSet>) -> Chan
         repos_omitted: 0,
         repos_held: vec![],
         watched: Some(path.into()),
+        place: None,
     };
     let dir = match resolve(path) {
         Ok(d) => d,
@@ -625,11 +626,13 @@ pub fn scan(key: &str, path: &str, since: u64, last: Option<&ChangeSet>) -> Chan
             set.branch = git_ok(&dir, &["symbolic-ref", "--short", "-q", "HEAD"]).map(|b| b.trim().to_string());
             set.detached = set.branch.is_none();
             set.root = Some(repo.top.to_string_lossy().into_owned());
+            set.place = add_repo::place_beside(&repo.top).map(|p| p.to_string_lossy().into_owned());
             set.commits = recent_commits(&dir);
             git_files(&dir, &repo)
         }
         None => {
             set.root = Some(dir.to_string_lossy().into_owned());
+            set.place = set.root.clone();
             let inside = match repos_in(&dir) {
                 Ok(inside) => inside,
                 // Not "none any more": what was told stays.
@@ -934,7 +937,7 @@ const MAX_DIRS: usize = 2000;
 
 /// Subfolders of `path` for the picker: visible ones only, sorted case-insensitively.
 pub fn list_dir(path: &str) -> DirListing {
-    let mut listing = DirListing { request: path.into(), path: None, parent: None, git: false, worktree: false, dirs: Vec::new(), error: None };
+    let mut listing = DirListing { request: path.into(), path: None, parent: None, git: false, worktree: false, held: false, dirs: Vec::new(), error: None };
     let dir = match resolve(if path.trim().is_empty() { "~" } else { path }) {
         Ok(d) => d,
         Err(e) => {
@@ -943,6 +946,7 @@ pub fn list_dir(path: &str) -> DirListing {
         }
     };
     (listing.git, listing.worktree) = git_marker(&dir);
+    listing.held = listing.git && programs::held(&dir);
     listing.parent = dir.parent().map(|p| p.to_string_lossy().into_owned());
     match fs::read_dir(&dir) {
         Ok(entries) => {

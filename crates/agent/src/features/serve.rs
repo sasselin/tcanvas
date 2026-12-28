@@ -8,7 +8,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use protocol::{AgentCmd, AgentEvent, Problem, SessionInfo, TermStatus};
 
-use super::{activity, agent_hooks, changes, hooks, kill, merge, send as send_text, status, tasks, timing, tmux, usage};
+use super::{activity, add_repo, agent_hooks, changes, hooks, kill, merge, send as send_text, status, tasks, timing, tmux, usage};
 
 const POLL: Duration = Duration::from_secs(1);
 const TAIL_LINES: usize = 3;
@@ -70,6 +70,7 @@ fn serve() -> io::Result<()> {
     let (hooks, hooks_outdated) = hooks::state();
     send(&AgentEvent::Hello {
         version: env!("CARGO_PKG_VERSION").into(),
+        add_repo: true,
         hooks,
         hooks_outdated,
         send_text: true,
@@ -128,6 +129,7 @@ fn serve() -> io::Result<()> {
                 | AgentCmd::WorktreeSizes { .. }
                 | AgentCmd::PlanWorktree { .. }
                 | AgentCmd::CreateWorktree { .. }
+                | AgentCmd::AddRepo { .. }
                 | AgentCmd::RefreshWorktrees { .. }
                 | AgentCmd::SendText { .. }
                 | AgentCmd::WatchTasks { .. }
@@ -322,6 +324,11 @@ fn spawn_stdin_reader(watcher: Sender<changes::Cmd>, sender: Sender<send_text::R
                 Ok(AgentCmd::CreateWorktree { id, key, request }) => {
                     let _ = watcher.send(changes::Cmd::CreateWorktree { id, key, request });
                 }
+                Ok(AgentCmd::AddRepo { id, folder, repo }) => add_repo::spawn(id, folder, repo, |ev| {
+                    if send(ev).is_err() {
+                        stop();
+                    }
+                }),
                 Ok(AgentCmd::RefreshWorktrees { key, seq }) => {
                     let _ = watcher.send(changes::Cmd::Refresh { key, seq });
                 }

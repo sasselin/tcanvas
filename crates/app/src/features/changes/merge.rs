@@ -285,6 +285,12 @@ impl State {
     }
 }
 
+/// The outcome of a merge whose review shows nowhere any more.
+pub(super) fn told(draft: &Draft, outcome: &MergeOutcome) -> Event {
+    let lines: Vec<String> = outcome_lines(draft, outcome).into_iter().map(|(text, _)| text).collect();
+    Event::Inform { title: draft.summary.worktree.clone(), body: lines.join("\n") }
+}
+
 fn short(sha: &str) -> &str {
     &sha[..sha.len().min(7)]
 }
@@ -671,6 +677,7 @@ mod tests {
             merge_strategy: Some(MergeStrategy::Squash),
             hidden_repos: vec![],
             trusted_repos: Vec::new(),
+            added_repos: Vec::new(),
         });
         assert!(remember(&"p".to_string(), &world, MergeStrategy::Squash).is_none());
         assert!(matches!(remember(&"p".to_string(), &world, MergeStrategy::Merge), Some(Event::SetProjectMergeStrategy(p, MergeStrategy::Merge)) if p == "p"));

@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 pub mod activity;
+pub mod add_repo;
 pub mod coding_agent;
 pub mod task_command;
 pub mod usage;
@@ -198,6 +199,16 @@ pub enum Problem {
     /// Worktree not created: git still records a worktree at this path whose folder is missing
     /// (`git worktree prune`, from the cleanup window, forgets it).
     WorktreeRegistered {
+        path: String,
+    },
+    /// A new repository's name or address is not one the agent takes (`add_repo::NewRepo::valid`).
+    NewRepoRefused,
+    /// A new repository would be inside this one.
+    InsideRepository {
+        path: String,
+    },
+    /// There is a repository there already.
+    RepositoryExists {
         path: String,
     },
     /// A git command that writes was still running after `secs` seconds: the agent stopped
@@ -1023,6 +1034,9 @@ pub struct ChangeSet {
     /// monitor): nobody asked for them by name, so they are not to be watched before the user says so.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub repos_held: Vec<String>,
+    /// Where a new repository can go: the folder, or the first one above its repository that is in none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<String>,
     /// The folder as it was asked for (`AgentCmd::Watch`): tells a late answer about the folder the key
     /// named before (`None` from older agents).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1410,6 +1424,9 @@ pub struct DirListing {
     /// The folder is a linked worktree (`.git` is a file).
     #[serde(default)]
     pub worktree: bool,
+    /// Its own git configuration makes git run programs just by being read (`ChangeSet::repos_held`).
+    #[serde(default)]
+    pub held: bool,
     /// Visible subfolders (hidden folders are omitted), sorted by name.
     pub dirs: Vec<DirEntry>,
     pub error: Option<Problem>,
@@ -1995,6 +2012,9 @@ pub enum AgentEvent {
         /// older agents).
         #[serde(default)]
         review: bool,
+        /// The agent takes `AgentCmd::AddRepo` (missing from older agents).
+        #[serde(default)]
+        add_repo: bool,
         /// The agent takes `AgentCmd::Merge` (missing from older agents).
         #[serde(default)]
         merge: bool,
@@ -2078,6 +2098,14 @@ pub enum AgentEvent {
     /// Worktrees of a watched folder's repository (follows `AgentCmd::Watch`). An app that
     /// predates this event fails to decode the line and skips it.
     Worktrees(WorktreeList),
+    /// Answer to `AgentCmd::AddRepo`: where the repository is, or why there is none.
+    RepoAdded {
+        id: u64,
+        #[serde(default)]
+        path: Option<String>,
+        #[serde(default)]
+        problem: Option<Problem>,
+    },
     /// Answer to `AgentCmd::RefreshWorktrees`: a scan of `key` that started after the request is
     /// done, and its worktree list, if it changed, was sent before this.
     WorktreesRefreshed {
@@ -2309,6 +2337,13 @@ pub enum AgentCmd {
         key: String,
         request: CreateWorktree,
     },
+    /// Creates or clones a repository in a subfolder of `folder`. Response: `AgentEvent::RepoAdded` with
+    /// the same `id`, once done (a clone takes as long as it takes).
+    AddRepo {
+        id: u64,
+        folder: String,
+        repo: add_repo::NewRepo,
+    },
     /// Scans the watched folder `key` again as soon as possible, and says so when done
     /// (`AgentEvent::WorktreesRefreshed`), even when nothing changed.
     RefreshWorktrees {
@@ -2530,6 +2565,7 @@ mod tests {
             repos_omitted: 0,
             repos_held: vec![],
             watched: None,
+            place: None,
         });
         assert_eq!(decode::<AgentEvent>(&encode(&ev)).unwrap(), ev);
         let ev = AgentEvent::DirListing(DirListing {
@@ -2538,6 +2574,7 @@ mod tests {
             parent: Some("/home".into()),
             git: false,
             worktree: false,
+            held: false,
             dirs: vec![DirEntry { name: "api".into(), git: true, worktree: false }, DirEntry { name: "api-fix".into(), git: true, worktree: true }],
             error: Some(Problem::Unreadable { detail: "denied".into() }),
         });
@@ -2934,6 +2971,9 @@ mod tests {
             Problem::InvalidFolder { folder: "../x".into() },
             Problem::WorktreeRegistered { path: "/w".into() },
             Problem::GitStillRunning { secs: 60 },
+            Problem::NewRepoRefused,
+            Problem::InsideRepository { path: "/x".into() },
+            Problem::RepositoryExists { path: "/x".into() },
         ]);
         for problem in problems {
             let ev = AgentEvent::WorktreeCreated { id: 1, key: "p".into(), path: None, problem: Some(problem), excluded: false, recipe_pending: false };
@@ -3031,6 +3071,7 @@ mod tests {
         for hooks in [Hooks::Installed, Hooks::Missing, Hooks::Unsupported] {
             let ev = AgentEvent::Hello {
                 version: "1".into(),
+                add_repo: true,
                 hooks,
                 send_text: true,
                 tasks: true,

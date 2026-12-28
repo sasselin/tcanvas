@@ -547,6 +547,7 @@ mod tests {
             merge_strategy: None,
             hidden_repos: Vec::new(),
             trusted_repos: Vec::new(),
+            added_repos: Vec::new(),
         });
         let mut ids = vec![];
         for cwd in cwds {
@@ -798,6 +799,7 @@ mod tests {
         let id = send_creation(&mut s, &w, "r2", std::time::Instant::now());
         let hello = AgentEvent::Hello {
             version: "1".into(),
+            add_repo: true,
             hooks: protocol::Hooks::Installed,
             send_text: true,
             tasks: true,

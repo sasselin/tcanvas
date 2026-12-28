@@ -11,6 +11,9 @@ use crate::shell::theme;
 use crate::shell::widgets;
 use crate::shell::world::ProjectId;
 
+/// What the window keeps for all but the list: the title, the path, the shortcuts, the buttons.
+const AROUND_LIST: f32 = 310.0;
+
 const GIT: Color32 = theme::TEXT_DIM;
 /// A linked worktree: another checkout of a repository listed elsewhere.
 const WORKTREE: Color32 = theme::FOCUS;
@@ -26,6 +29,10 @@ pub enum Choice {
     /// Go into this folder (requests its listing from the agent).
     Navigate(String),
     Link(String),
+    /// This repository joins the project (`adding`).
+    Add(String),
+    /// From linking to adding a repository.
+    AddInstead,
     Unlink,
     Cancel,
 }
@@ -35,6 +42,10 @@ pub struct FolderPicker {
     pub title: String,
     /// The group already has a folder: also offer to unlink it.
     pub linked: bool,
+    /// Looks for a repository to add to the group, its folder left as it is.
+    pub adding: bool,
+    /// Repositories the group has already (`adding`).
+    pub present: Vec<String>,
     /// Path field, editable (Enter: go there).
     pub input: String,
     /// Requested path whose listing we are waiting for.
@@ -67,7 +78,8 @@ impl FolderPicker {
     /// Opens the picker on `start` (empty: home folder); returns the command to send.
     pub fn open(project: ProjectId, title: String, linked: bool, start: &str, shortcuts: Vec<String>) -> (Self, AgentCmd) {
         let start = if start.trim().is_empty() { "~".to_string() } else { start.trim().to_string() };
-        let picker = Self { project, title, linked, input: start.clone(), pending: Some(start.clone()), listing: None, filter: String::new(), shortcuts, fresh: true };
+        let picker =
+            Self { project, title, linked, adding: false, present: Vec::new(), input: start.clone(), pending: Some(start.clone()), listing: None, filter: String::new(), shortcuts, fresh: true };
         (picker, AgentCmd::ListDir { path: start })
     }
 
@@ -190,7 +202,9 @@ impl FolderPicker {
         if filter.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && visible.len() == 1 {
             *choice = Some(Choice::Navigate(join(&current, &visible[0].name)));
         }
-        ScrollArea::vertical().id_salt("folder-picker-list").max_height(300.0).min_scrolled_height(300.0).auto_shrink([false, false]).show(ui, |ui| {
+        // Its buttons stay in view in the smallest window.
+        let height = (ui.ctx().content_rect().height() - AROUND_LIST).clamp(60.0, 300.0);
+        ScrollArea::vertical().id_salt("folder-picker-list").max_height(height).min_scrolled_height(height).auto_shrink([false, false]).show(ui, |ui| {
             if self.pending.is_some() {
                 ui.label(RichText::new(t().loading).color(theme::TEXT_DIM));
                 return;
@@ -230,6 +244,40 @@ impl FolderPicker {
                 None => return,
             };
         });
+        if self.adding {
+            // A repository only, by its top folder, and not one that is there already.
+            let top = target.filter(|_| git.is_some());
+            let present = top.as_ref().is_some_and(|t| self.present.contains(t));
+            if git.is_some_and(|l| l.held) && !present {
+                widgets::warning(ui, t().repo_held_add, theme::WARNING);
+            }
+            ui.horizontal(|ui| {
+                let add = ui.add_enabled(top.is_some() && !present, widgets::primary(None, t().add_this_repo));
+                let why = if present { t().repo_already_there } else { t().pick_a_repo };
+                if add.on_disabled_hover_text(why).clicked()
+                    && let Some(path) = top
+                {
+                    *choice = Some(Choice::Add(path));
+                }
+                if ui.button(t().cancel).clicked() {
+                    *choice = Some(Choice::Cancel);
+                }
+                ui.label(
+                    RichText::new(if present {
+                        t().repo_already_there
+                    } else if git.is_none() {
+                        t().pick_a_repo
+                    } else {
+                        ""
+                    })
+                    .color(theme::TEXT_DIM),
+                );
+            });
+            return;
+        }
+        if self.linked && ui.link(t().add_repo_instead).on_hover_text(t().add_repo_instead_hint).clicked() {
+            *choice = Some(Choice::AddInstead);
+        }
         ui.horizontal(|ui| {
             let link = widgets::primary(None, t().link_folder);
             if ui.add_enabled(target.is_some(), link).clicked()
@@ -260,6 +308,7 @@ mod tests {
             parent: Some("/home".into()),
             git: false,
             worktree: false,
+            held: false,
             dirs: dirs.iter().map(|(n, g)| DirEntry { name: (*n).into(), git: *g, worktree: false }).collect(),
             error: None,
         }
@@ -315,6 +364,7 @@ mod tests {
             parent: None,
             git: false,
             worktree: false,
+            held: false,
             dirs: vec![],
             error: Some(protocol::Problem::DirNotFound { path: "/missing".into() }),
         });

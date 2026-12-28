@@ -26,7 +26,8 @@ impl Changes {
     /// were modified in it outside them. For most groups, the folder alone.
     pub(super) fn repos_of(&self, world: &World, project: &str) -> Vec<RepoKey> {
         let mut keys = world.repos(project);
-        if keys.is_empty() || self.sets.get(project).is_some_and(|s| !s.files.is_empty()) {
+        // In git, its folder is one of those repositories.
+        if keys.is_empty() || self.sets.get(project).is_some_and(|s| !s.git && !s.files.is_empty()) {
             keys.push(project.to_string());
         }
         keys
@@ -80,11 +81,15 @@ impl Changes {
     /// The group's count and last modification, all its repositories together.
     pub(super) fn recount(&self, project: &str, world: &mut World) {
         let repos = world.repos(project);
-        if !world.found_repos.contains_key(project) {
+        if repos.is_empty() && !self.sets.contains_key(project) {
+            // Nothing known of its folder.
+            world.change_counts.remove(project);
             return;
         }
         let of = |key: &str| self.sets.get(key).map_or(&[][..], |s| s.files.as_slice());
-        let files = || repos.iter().map(|k| of(k)).chain([of(project)]).flatten();
+        // Its own folder too, unless it is one of those repositories.
+        let own = self.sets.get(project).filter(|s| !s.git || repos.is_empty()).map_or(&[][..], |s| s.files.as_slice());
+        let files = || repos.iter().map(|k| of(k)).chain([own]).flatten();
         let (count, last) = (files().count(), files().map(|f| f.mtime).max());
         world.change_counts.insert(project.to_string(), count);
         if let Some(last) = last {

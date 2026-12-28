@@ -247,7 +247,7 @@ impl RepoWork {
         let mut found: BTreeMap<RepoKey, Vec<Work>> = BTreeMap::new();
         for (name, session) in &self.sessions {
             let Some(card) = world.card_by_session(name) else { continue };
-            let Some(project) = card.project.as_deref().filter(|p| world.found_repos.contains_key(*p)) else { continue };
+            let Some(project) = card.project.as_deref().filter(|p| !world.repos(p).is_empty()) else { continue };
             for work in session.at_work(world, card) {
                 let key = world.repo_holding(project, &work.path);
                 if repo::path_of(&key).is_some() {

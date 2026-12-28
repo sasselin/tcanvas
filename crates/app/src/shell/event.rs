@@ -193,6 +193,16 @@ pub enum Event {
     /// Picks one repository of a project that has several (its key), or its whole folder again (the
     /// project's id): the "Changes" tab lists it alone, new terminals open in it (`changes` slice).
     PickRepo(RepoKey),
+    /// Adds a repository to the project, wherever it is (its absolute path), or shows it again; or takes
+    /// one added out of the project (its files stay). Saved.
+    AddRepo {
+        project: ProjectId,
+        path: String,
+    },
+    RemoveRepo {
+        project: ProjectId,
+        path: String,
+    },
     /// Shows and follows a repository of the project's folder (its path), or no longer does (saved).
     ShowRepo {
         project: ProjectId,
