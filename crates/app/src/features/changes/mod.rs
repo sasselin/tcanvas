@@ -616,6 +616,10 @@ impl Changes {
             Event::Agent(AgentEvent::Hello { review, merge, .. }) => {
                 self.watched.clear();
                 self.lose_review_requests();
+                // Asked to the previous agent, never answered: asked again with its folder's changes.
+                if self.diff.as_ref().is_some_and(|d| d.answer.is_none() && d.problem.is_none()) {
+                    self.diff = None;
+                }
                 self.resend_reviews = true;
                 self.review_unsupported = !review;
                 self.merge_unsupported = !merge;

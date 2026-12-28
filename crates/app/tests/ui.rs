@@ -5297,6 +5297,31 @@ fn a_commit_of_one_file_has_no_row_for_all_of_them() {
 }
 
 #[test]
+fn a_commit_lost_with_the_agent_is_asked_again() {
+    let dir = temp_dir("commit-lost");
+    let mut h = harness(&dir);
+    let sha = commit_open(&mut h, "Expire in batches", &["src/main.rs"]);
+    h.get_by_label("Commit Expire in batches").click();
+    steps(&mut h, 3);
+    let ask = protocol::AgentCmd::ShowCommit { key: "p-api".into(), sha: sha.clone() };
+    let asked = |h: &Harness<'_, App>| h.state().agent_sent().iter().filter(|c| **c == ask).count();
+    assert_eq!(asked(&h), 1);
+    h.state_mut().dispatch(vec![Event::AgentLost]);
+    agent_hello(&mut h);
+    steps(&mut h, 3);
+    send_commit(&mut h, "Expire in batches", &["src/main.rs"], 60);
+    assert_eq!(asked(&h), 2);
+    answer_commit(&mut h, &sha, "aaa", "Expire in batches", &two_files(), false);
+    assert!(h.query_by_label("+dashmap").is_some());
+    // Answered: not asked again.
+    h.state_mut().dispatch(vec![Event::AgentLost]);
+    agent_hello(&mut h);
+    steps(&mut h, 3);
+    send_commit(&mut h, "Expire in batches", &["src/main.rs"], 60);
+    assert_eq!(asked(&h), 2);
+}
+
+#[test]
 fn all_files_clicked_again_keeps_the_place_read() {
     let dir = temp_dir("commit-place");
     let mut h = harness(&dir);
