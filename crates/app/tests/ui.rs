@@ -5196,6 +5196,106 @@ fn choosing_a_file_of_a_commit_shows_only_its_diff() {
     assert!(h.query_by_label("Fichier du commit Cargo.toml").is_none());
 }
 
+/// A commit of `n` files of ten lines, `extra` after them.
+fn many_files(n: usize, extra: &str) -> String {
+    let files: String = (0..n)
+        .map(|f| {
+            let lines: String = (0..10).map(|i| format!("+file {f} line {i}{}\n", if i % 3 == 0 { " some words".repeat(25) } else { String::new() })).collect();
+            diff_of(&format!("src/f{f}.rs"), &lines)
+        })
+        .collect();
+    format!("{files}{extra}")
+}
+
+#[test]
+fn a_commit_of_hundreds_of_files_is_read_to_its_end_and_keeps_its_place() {
+    let dir = temp_dir("commit-hundreds");
+    let mut h = harness_in(&dir, Lang::En);
+    let sha = commit_open(&mut h, "Move everything", &["src/main.rs"]);
+    h.get_by_label("Commit Move everything").click();
+    steps(&mut h, 3);
+    let last = "diff --git a/old.png b/new.png\nsimilarity index 90%\nrename from old.png\nrename to new.png\nBinary files a/old.png and b/new.png differ\n";
+    answer_commit(&mut h, &sha, "aaa", "Move everything", &many_files(400, last), false);
+    assert!(h.query_by_label("All files (401)").is_some() && h.query_by_label("+file 0 line 1").is_some());
+    assert!(h.query_by_label("src/f30.rs").is_none(), "only the rows in view are drawn");
+    let over = widget_rect(&h, "+file 0 line 1").left_center() + Vec2::new(5.0, 0.0);
+    // In the middle, the file read stays in view through every way to show it.
+    wheel_at(&mut h, over, -30_000.0);
+    let names = |h: &Harness<'_, App>| (0..400_usize).filter(|f| (0..10).any(|i| i % 3 != 0 && h.query_by_label(&format!("+file {f} line {i}")).is_some())).collect::<Vec<_>>();
+    let read = names(&h)[0];
+    assert!((20..390).contains(&read), "in the middle: {read}");
+    for option in ["Wrap", "Side by side", "Wrap", "Unified"] {
+        h.get_by_label(option).click();
+        steps(&mut h, 5);
+        assert!(names(&h)[0].abs_diff(read) <= 1, "{option}: {:?} vs {read}", names(&h));
+    }
+    // The same commit told again changes nothing.
+    answer_commit(&mut h, &sha, "aaa", "Move everything", &many_files(400, last), false);
+    assert_eq!(names(&h)[0], read);
+    // Its last file is a renamed binary.
+    wheel_at(&mut h, over, -1_000_000.0);
+    let name = widget_rect(&h, "old.png → new.png");
+    assert!(name.max.y <= widget_rect(&h, "Renamed from old.png.").min.y && widget_rect(&h, "Binary file: its content is not shown.").max.y <= 900.0);
+    // A file alone, then the whole again: each from its top.
+    h.get_by_label("File of the commit src/f1.rs").click();
+    steps(&mut h, 3);
+    assert!(h.query_by_label("+file 1 line 1").is_some() && h.query_by_label("src/f2.rs").is_none());
+    h.get_by_label("All files (401)").click();
+    steps(&mut h, 3);
+    assert!(h.query_by_label("src/f0.rs").is_some() && h.query_by_label("+file 0 line 1").is_some());
+}
+
+#[test]
+fn a_whole_commit_fits_a_narrow_window() {
+    for (lang, all, file) in [(Lang::Fr, "Tous les fichiers (3)", "Fichier du commit"), (Lang::En, "All files (3)", "File of the commit")] {
+        let dir = temp_dir(&format!("commit-narrow-{lang:?}"));
+        let mut h = harness_in(&dir, lang);
+        let sha = commit_open(&mut h, "Expire in batches", &["src/main.rs"]);
+        let long = format!("src/{}mod.rs", "a_very_long_folder_name/".repeat(8));
+        h.get_by_label("Commit Expire in batches").click();
+        steps(&mut h, 3);
+        answer_commit(&mut h, &sha, "aaa", "Expire in batches", &format!("{}{}", diff_of(&long, "-was\n+is\n"), two_files()), false);
+        h.get_by_label(i18n::t().side_by_side).click();
+        steps(&mut h, 3);
+        h.get_by_label(i18n::t().wrap).click();
+        // Side by side, then too narrow for it.
+        for width in [1_400.0, 756.0, 755.0, 640.0] {
+            // High enough for the name to wrap and the other files to stay in view.
+            h.set_size(Vec2::new(width, 1_800.0));
+            steps(&mut h, 6);
+            let (name, first) = (widget_rect(&h, &long), widget_rect(&h, "-was"));
+            assert!(name.max.x <= width && name.max.y <= first.min.y, "{lang:?} {width}: {name:?} {first:?}");
+            let store = widget_rect(&h, "src/store.rs");
+            assert!(widget_rect(&h, "+is").max.y <= store.min.y && store.max.y <= widget_rect(&h, "-one delete").min.y, "{lang:?} {width}");
+            assert_eq!(widget_rect(&h, "+is").min.y == first.min.y, width >= 756.0, "{lang:?} {width}: both sides only with the room for them");
+            let row = widget_rect(&h, all);
+            assert!(row.max.x <= name.min.x && row.max.y <= widget_rect(&h, &format!("{file} src/store.rs")).min.y, "{lang:?} {width}: {row:?}");
+        }
+        h.get_by_label(&format!("{file} Cargo.toml")).click();
+        steps(&mut h, 3);
+        assert!(h.query_by_label("+dashmap").is_some() && h.query_by_label("+is").is_none());
+        h.get_by_label(all).click();
+        steps(&mut h, 3);
+        assert!(h.query_by_label("+is").is_some(), "{lang:?}: the whole again");
+    }
+}
+
+#[test]
+fn a_commit_of_one_file_has_no_row_for_all_of_them() {
+    let dir = temp_dir("commit-one-file");
+    let mut h = harness_in(&dir, Lang::En);
+    let sha = commit_open(&mut h, "Add a crate", &["src/main.rs"]);
+    h.get_by_label("Commit Add a crate").click();
+    steps(&mut h, 3);
+    answer_commit(&mut h, &sha, "aaa", "Add a crate", &diff_of("Cargo.toml", "+dashmap\n"), false);
+    assert!(h.query_by_label("+dashmap").is_some() && h.query_by_label("File of the commit Cargo.toml").is_some());
+    assert!(h.query_by_label_contains("All files").is_none() && h.query_all_by_label("Cargo.toml").count() == 1, "its name is above the diff already");
+    // Cut, others may follow it: it is one of them.
+    answer_commit(&mut h, &sha, "aaa", "Add a crate", &diff_of("Cargo.toml", "+dash"), true);
+    assert!(h.query_by_label("All files").is_some() && h.query_by_label("Cargo.toml").is_some());
+    assert!(h.query_by_label("This diff is too large: it is cut here.").is_some());
+}
+
 #[test]
 fn all_files_clicked_again_keeps_the_place_read() {
     let dir = temp_dir("commit-place");
@@ -5730,6 +5830,75 @@ fn the_review_of_a_commit_has_the_same_rows_and_its_message() {
     h.get_by_label("Revue de branche").click();
     steps(&mut h, 3);
     assert_eq!(first_line(&h), line);
+}
+
+#[test]
+fn a_whole_commit_lost_with_the_agent_is_asked_again() {
+    let dir = temp_dir("review-commit-lost");
+    let mut h = harness_in(&dir, Lang::En);
+    shop_group(&mut h);
+    h.state_mut().dispatch(vec![shop_worktrees("p-shop"), folder_changes("p-shop", "/home/me/shop", "main"), Event::ReviewWorktree { project: "p-shop".into(), path: INVOICES.into() }]);
+    steps(&mut h, 3);
+    answer_review(&mut h, "p-shop", Some(review_summary(protocol::ReviewState::Ahead)), None);
+    h.get_by_label("Commit fix: rounding").click();
+    steps(&mut h, 3);
+    let (lost, scope, path, _) = last_review_diff(&h);
+    assert_eq!(path, None);
+    let hello = || {
+        Event::Agent(AgentEvent::Hello {
+            version: "1".into(),
+            add_repo: true,
+            hooks: protocol::Hooks::Installed,
+            send_text: true,
+            tasks: true,
+            task_hooks: None,
+            task_links: true,
+            worktree_refresh: true,
+            review: true,
+            merge: true,
+            activity: false,
+            hooks_outdated: false,
+            shell: None,
+            usage: false,
+        })
+    };
+    h.state_mut().dispatch(vec![Event::AgentLost, hello()]);
+    steps(&mut h, 3);
+    let (id, again, path, _) = last_review_diff(&h);
+    assert!(id != lost && again == scope && path.is_none(), "the whole commit, asked again");
+    let text = format!("commit {}\n\n    fix: rounding\n\n{}", "2".repeat(40), two_files());
+    let answer = |id: u64, text: &str| Event::Agent(AgentEvent::ReviewDiff { id, key: "p-shop".into(), text: text.into(), truncated: false, problem: None });
+    h.state_mut().dispatch(vec![answer(lost, "")]);
+    steps(&mut h, 3);
+    assert!(h.query_by_label("Loading diff…").is_some(), "the lost answer is nothing");
+    h.state_mut().dispatch(vec![answer(id, &text)]);
+    let files = ["src/store.rs", "Cargo.toml"].map(|path| protocol::FileChange { path: path.into(), kind: protocol::ChangeKind::Modified, added: Some(2), removed: Some(1), mtime: 0, binary: false });
+    let asked = review_cmds(&h).into_iter().rev().find_map(|c| if let protocol::AgentCmd::ReviewFiles { id, .. } = c { Some(id) } else { None }).expect("asked again too");
+    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::ReviewFiles {
+        id: asked,
+        key: "p-shop".into(),
+        files: protocol::ReviewFiles { files: files.to_vec(), more: 0, added: 4, removed: 2 },
+        problem: None,
+    })]);
+    steps(&mut h, 3);
+    assert!(["All files (2)", "src/store.rs", "+in batches", "Cargo.toml", "+dashmap"].iter().all(|label| h.query_by_label(label).is_some()));
+    // Going back to the whole commit without the agent: asked once it is there again.
+    let list = widget_rect(&h, "All files (2)").center();
+    wheel_at(&mut h, list, -500.0);
+    h.get_by_label("Modified file Cargo.toml").click();
+    steps(&mut h, 3);
+    h.state_mut().dispatch(vec![Event::AgentLost]);
+    h.get_by_label("All files (2)").click();
+    steps(&mut h, 3);
+    let (before, _, path, _) = last_review_diff(&h);
+    assert_eq!(path, None);
+    h.state_mut().dispatch(vec![hello()]);
+    steps(&mut h, 3);
+    let (id, _, path, _) = last_review_diff(&h);
+    assert!(id != before && path.is_none());
+    h.state_mut().dispatch(vec![answer(id, &text)]);
+    steps(&mut h, 3);
+    assert!(h.query_by_label("+in batches").is_some() && h.query_by_label("+dashmap").is_some());
 }
 
 // --- Starting tasks --------------------------------------------------------------------------

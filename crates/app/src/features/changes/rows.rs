@@ -1028,6 +1028,81 @@ mod tests {
         }
     }
 
+    /// The rows of two files, each under its name, with their counts.
+    fn two_named_files(first: &str, counts: u32) -> Vec<Row> {
+        let patch = parse("diff --git a/a b/a\n@@ -1 +1 @@\n-old a\n+new a\ndiff --git a/b b/b\nnew file mode 100644\n@@ -0,0 +1,2 @@\n+new b\n+end b\n");
+        let named = |path: &str, kind: ChangeKind| Row::file(&FileChange { path: path.into(), kind, added: Some(counts), removed: Some(counts), mtime: 0, binary: false });
+        let files = [named(first, ChangeKind::Modified), named("b", ChangeKind::Renamed("was b".into()))];
+        files.into_iter().zip(&patch.files).flat_map(|(name, file)| [vec![name], rows(&[file], false)].concat()).collect()
+    }
+
+    /// A panel this wide with the app's fonts, which the name of a file needs.
+    fn panel_with_fonts(rows: Vec<Row>, view: View, width: f32) -> Harness<'static, Shown> {
+        i18n::set(Lang::En);
+        let mut installed = false;
+        let mut h = Harness::builder().with_size(Vec2::new(width, 400.0)).with_step_dt(1.0 / 60.0).build_ui_state(
+            move |ui, s: &mut Shown| {
+                // Known from the next frame.
+                if std::mem::replace(&mut installed, true) {
+                    s.page.ui(ui, Id::unique("page"), s.view);
+                } else {
+                    fonts::install(ui.ctx());
+                }
+            },
+            Shown { page: Page::new(rows), view },
+        );
+        h.run_steps(4);
+        h
+    }
+
+    /// A selection that goes from one file to the next takes the name between them, without an empty
+    /// line around it; side by side, a side holds only its lines, and the names go with the headers.
+    #[test]
+    fn a_selection_across_two_files_copies_the_name_between_them() {
+        use egui_kittest::kittest::Queryable;
+        for view in VIEWS {
+            let mut h = panel_with_fonts(two_named_files("a", 1), view, 800.0);
+            let at = |h: &Harness<'_, Shown>, label: &str| h.get_by_label(label).rect().left_center() + vec2(1.0, 0.0);
+            let (old, new, end) = (at(&h, "-old a"), at(&h, "+new a"), at(&h, "+end b") + vec2(200.0, 0.0));
+            let across = copy(&mut h, if view.sides { new } else { old }, end);
+            let expected = if view.sides { "new a\nnew b\nend b" } else { "old a\nnew a\nwas b → b\nNew file.\nLine 1\nnew b\nend b" };
+            assert_eq!(across.as_deref(), Some(expected), "{view:?}");
+            if view.sides {
+                let name = at(&h, "a");
+                let last = at(&h, "+new b");
+                assert_eq!(copy(&mut h, name, pos2(name.x + 300.0, last.y)).as_deref(), Some("a\nLine 1\nwas b → b\nNew file.\nLine 1"), "{view:?}");
+            }
+        }
+    }
+
+    /// However long a name and narrow the panel, it shows whole and never under its counts, nor over
+    /// the first line of its file.
+    #[test]
+    fn a_long_file_name_wraps_beside_its_counts() {
+        use egui_kittest::kittest::Queryable;
+        fn texts(shape: &Shape, out: &mut Vec<(String, Rect)>) {
+            match shape {
+                Shape::Text(t) => out.push((t.galley.text().to_string(), t.galley.rect.translate(t.pos.to_vec2()))),
+                Shape::Vec(shapes) => shapes.iter().for_each(|s| texts(s, out)),
+                _ => {}
+            }
+        }
+        let long = format!("src/{}/mod.rs", "a_very_long_folder_name/".repeat(6).trim_end_matches('/'));
+        for view in VIEWS {
+            for width in [800.0, 260.0] {
+                let h = panel_with_fonts(two_named_files(&long, 99_999), view, width);
+                let mut drawn = Vec::new();
+                h.output().shapes.iter().for_each(|s| texts(&s.shape, &mut drawn));
+                let rect = |text: &str| drawn.iter().find(|(t, _)| t == text).unwrap_or_else(|| panic!("{text} not drawn: {drawn:?}")).1;
+                let (name, added, removed) = (rect(&long), rect("+99999"), rect("−99999"));
+                assert!(name.max.x <= added.min.x && added.max.x <= removed.min.x && removed.max.x <= width, "{view:?} {width}: {name:?} {added:?} {removed:?}");
+                assert!(name.max.y <= rect("Line 1").min.y && name.min.x >= 0.0, "{view:?} {width}: {name:?}");
+                assert!(width > 300.0 || name.height() > 3.0 * 14.0, "on several lines: {name:?}");
+                assert!(h.get_by_label(&long).rect().height() >= name.height());
+            }
+        }
+    }
+
     /// Where the text of a side starts, in the harness.
     fn side_x(side: Side) -> f32 {
         let start = if side == Side::Old { 0.0 } else { half(800.0 - 16.0) };
