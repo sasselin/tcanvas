@@ -224,7 +224,7 @@ Every slice ships with automated tests; a feature is not finished without them.
 - **Headless UI tests** (`crates/app/tests/ui.rs`): `egui_kittest` harness around the real
   `App`, with launcher and agent disabled through `Config` and a temp config dir.
 - **End to end** (`crates/app/tests/e2e_*.rs`: `tmux`, `command`, `send_text`, `recipe`,
-  `task_start`, `reply`, `activity`, `repos`): real PTY + real tmux (throwaway socket) + real `tcanvas-agent`. On Linux they
+  `task_start`, `reply`, `activity`, `repos`, `add_repo`): real PTY + real tmux (throwaway socket) + real `tcanvas-agent`. On Linux they
   build the agent themselves; on Windows they need `TCANVAS_E2E_AGENT` (set by
   `scripts/test-windows.sh`) and are skipped without it.
 - `crates/app/tests/english_only.rs`: the language rule above.
