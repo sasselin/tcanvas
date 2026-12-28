@@ -12875,3 +12875,73 @@ fn told_session(session: &str) -> SessionInfo {
         message_to: None,
     }
 }
+
+#[test]
+fn long_and_unusual_names_stay_in_a_narrow_window() {
+    let long = format!("/home/me/shop/{}", "a-very-long-repository-name-".repeat(8));
+    let paths = ["/home/me/shop/dépôt à part", SHOP_API, &long];
+    for (lang, clean, menu, whole, repos) in
+        [(Lang::Fr, "tout est commité", "Commandes du projet shop", "Tout le dossier", "Dépôts"), (Lang::En, "all committed", "Commands of project shop", "The whole folder", "Repositories")]
+    {
+        let dir = temp_dir(&format!("several-repos-names-{lang:?}"));
+        let mut h = harness_in(&dir, lang);
+        shop_of_repos(&mut h);
+        h.state_mut().dispatch(vec![shop_repos(&paths), Event::ShowChanges]);
+        steps(&mut h, 3);
+        for path in paths {
+            let branch = format!("feature/{}", "long-branch-".repeat(10));
+            let set = worktree_changes(&repo_key(path), path, &branch, &format!("{}/file.rs", "deep".repeat(30)));
+            h.state_mut().dispatch(vec![set, repo_worktrees(path)]);
+        }
+        h.state_mut().dispatch(vec![folder_changes(&repo_key(SHOP_API), SHOP_API, "main")]);
+        for width in [1440.0, 1000.0, 640.0] {
+            h.set_size(Vec2::new(width, 700.0));
+            steps(&mut h, 4);
+            assert!(h.query_all_by_label_contains(clean).next().is_some(), "{lang:?} {width}");
+            inside(&h, width, "header and panel");
+            h.get_by_label(menu).click();
+            steps(&mut h, 4);
+            assert!(h.query_by_label(whole).is_some(), "{lang:?} {width}");
+            inside(&h, width, "terminal menu");
+            h.key_press(Key::Escape);
+            steps(&mut h, 4);
+            h.get_by_label(&project_menu("shop")).click();
+            steps(&mut h, 4);
+            h.get_by_label_contains(repos).click();
+            steps(&mut h, 6);
+            inside(&h, width, "project menu");
+            h.key_press(Key::Escape);
+            h.key_press(Key::Escape);
+            steps(&mut h, 4);
+        }
+    }
+}
+
+/// Every named widget is within the window's width.
+fn inside(h: &Harness<'_, App>, width: f32, what: &str) {
+    for n in h.query_all_by(|n| n.label().is_some_and(|l| !l.is_empty())) {
+        let r = n.rect();
+        assert!(r.min.x >= -0.5 && r.max.x <= width + 0.5, "{what}, {width}: {:?} at {r:?}", label_of(&n));
+    }
+}
+
+#[test]
+fn a_layout_without_hidden_repositories_shows_them_all() {
+    let dir = temp_dir("several-repos-older");
+    let mut h = harness(&dir);
+    shop_of_repos(&mut h);
+    h.state_mut().dispatch(vec![Event::ShowRepo { project: "p-shop".into(), path: SHOP_WEB.into(), shown: false }]);
+    steps(&mut h, 3);
+    h.state_mut().save_now();
+    drop(h);
+    // As a version before them wrote it.
+    let file = dir.join("layout.json");
+    let mut layout: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert!(layout["projects"][0].as_object_mut().unwrap().remove("hidden_repos").is_some());
+    std::fs::write(&file, layout.to_string()).unwrap();
+    let mut h = harness(&dir);
+    steps(&mut h, 3);
+    h.state_mut().dispatch(vec![shop_repos(&[SHOP_API, SHOP_WEB])]);
+    steps(&mut h, 3);
+    assert_eq!(h.state().world.repos("p-shop"), [repo_key(SHOP_API), repo_key(SHOP_WEB)]);
+}
