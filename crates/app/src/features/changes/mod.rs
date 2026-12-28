@@ -533,8 +533,11 @@ impl Changes {
         match (same, &target) {
             // Another file of the commit shown, or all of them: already there.
             (Some(mut d), Target::Commit { .. }) => {
-                d.target = target;
-                d.page = rows::Page::new(d.rows());
+                // The same again: the reader keeps their place.
+                if d.target != target {
+                    d.target = target;
+                    d.page = rows::Page::new(d.rows());
+                }
                 self.diff = Some(d);
                 return;
             }

@@ -585,6 +585,8 @@ pub struct Texts {
     pub diff_truncated: &'static str,
     /// The files of a commit past the size limit.
     pub commit_truncated: &'static str,
+    /// The same in a review, where the list has every file and each one is asked alone.
+    pub review_commit_truncated: &'static str,
     /// Header of a hunk, from its first line.
     pub diff_hunk: fn(u32) -> String,
     /// What the line numbers of a row say: added, removed, kept (old number, new one).
@@ -941,6 +943,7 @@ pub struct Texts {
     pub key_repo_unpick: &'static str,
     pub key_repo_work: &'static str,
     pub key_commit: &'static str,
+    pub key_commit_file: &'static str,
     pub key_changes_split: &'static str,
     pub key_changes_split_reset: &'static str,
     pub key_task_menu: &'static str,
@@ -1868,6 +1871,7 @@ pub const EN: Texts = Texts {
     loading_diff: "Loading diff…",
     diff_truncated: "This diff is too large: it is cut here.",
     commit_truncated: "This commit is too large: the files after this one are missing.",
+    review_commit_truncated: "This commit is too large to show whole: its last files are missing from the diff. Click one to see it.",
     diff_hunk: |n| format!("Line {n}"),
     diff_added_line: |n| format!("added line {n}"),
     diff_removed_line: |n| format!("removed line {n}"),
@@ -2241,6 +2245,7 @@ pub const EN: Texts = Texts {
     key_repos: "Project with several repositories, one of them: pick it (its changes, new terminals open there)",
     key_repo_unpick: "Project with several repositories, the open project's row on the left: none picked, the project's folder",
     key_commit: "Changes panel, a commit: unfold it and show it whole, or fold it again",
+    key_commit_file: "Changes panel, under a commit: one of its files alone, or All files for the whole commit",
     key_repo_work: "Project with several repositories, line under the tiles: the changes where that agent works",
     key_changes_split: "Changes panel, line between the list and the diff: resize them",
     key_changes_split_reset: "Changes panel, line between the list and the diff: default size",
@@ -3088,6 +3093,7 @@ pub const FR: Texts = Texts {
     loading_diff: "Chargement du diff…",
     diff_truncated: "Ce diff est trop gros : il est coupé ici.",
     commit_truncated: "Ce commit est trop gros : les fichiers après celui-ci manquent.",
+    review_commit_truncated: "Ce commit est trop gros pour être montré au complet : ses derniers fichiers manquent dans le diff. Cliquez-en un pour le voir.",
     diff_hunk: |n| format!("Ligne {n}"),
     diff_added_line: |n| format!("ligne {n} ajoutée"),
     diff_removed_line: |n| format!("ligne {n} supprimée"),
@@ -3473,6 +3479,7 @@ pub const FR: Texts = Texts {
     key_repos: "Projet à plusieurs dépôts, l'un d'eux : le choisir (ses changements, les nouveaux terminaux s'y ouvrent)",
     key_repo_unpick: "Projet à plusieurs dépôts, ligne du projet ouvert à gauche : aucun choisi, le dossier du projet",
     key_commit: "Panneau Changements, un commit : le déplier et le montrer au complet, ou le replier",
+    key_commit_file: "Panneau Changements, sous un commit : un de ses fichiers seul, ou Tous les fichiers pour le commit au complet",
     key_repo_work: "Projet à plusieurs dépôts, ligne sous les tuiles : les changements là où cet agent travaille",
     key_changes_split: "Panneau Changements, ligne entre la liste et le diff : les redimensionner",
     key_changes_split_reset: "Panneau Changements, ligne entre la liste et le diff : taille par défaut",

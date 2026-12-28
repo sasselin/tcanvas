@@ -5197,6 +5197,23 @@ fn choosing_a_file_of_a_commit_shows_only_its_diff() {
 }
 
 #[test]
+fn all_files_clicked_again_keeps_the_place_read() {
+    let dir = temp_dir("commit-place");
+    let mut h = harness(&dir);
+    let sha = commit_open(&mut h, "Expire in batches", &["src/main.rs"]);
+    h.get_by_label("Commit Expire in batches").click();
+    steps(&mut h, 3);
+    answer_commit(&mut h, &sha, "aaa", "Expire in batches", &format!("{}{}", diff_of("a.rs", &long_lines(300, 1)), two_files()), false);
+    let over = widget_rect(&h, "line 2").left_center() + Vec2::new(5.0, 0.0);
+    wheel_at(&mut h, over, -2_000.0);
+    let line = first_line(&h);
+    assert!(line > 50, "{line}");
+    h.get_by_label("Tous les fichiers (3)").click();
+    steps(&mut h, 3);
+    assert_eq!(first_line(&h), line);
+}
+
+#[test]
 fn five_files_then_show_all_keeps_commits_in_view() {
     for (lang, all, fewer, file) in [(Lang::Fr, "Tout afficher (9)", "Afficher moins", "Fichier modifié"), (Lang::En, "Show all 9", "Show fewer", "Modified file")] {
         let dir = temp_dir(&format!("five-files-{lang:?}"));
@@ -5290,6 +5307,7 @@ fn a_commit_shows_its_whole_message_and_author() {
             && h.query_by_label("line 58, was 58").is_some()
     );
     // A long message leaves room for the files; a summary too long for its row shows whole too.
+    // (The next files are a scroll away, under "All files".)
     let long = format!("{}\n\n{}", "long summary ".repeat(8).trim_end(), "line\n".repeat(100).trim_end());
     answer_commit(&mut h, &sha, "aaa", &long, &two_files(), false);
     assert!(widget_rect(&h, "File of the commit src/store.rs").max.y < 856.0);
@@ -5672,12 +5690,21 @@ fn the_review_of_a_commit_has_the_same_rows_and_its_message() {
         problem: None,
     })]);
     steps(&mut h, 3);
+    // Too large to be sent whole: said above the files, which can still be opened.
+    let missing = "Ce commit est trop gros pour être montré au complet : ses derniers fichiers manquent dans le diff. Cliquez-en un pour le voir.";
+    assert!(h.query_by_label(missing).is_none());
+    let (cut, ..) = last_review_diff(&h);
+    let text = format!("commit {}\n\n    fix: rounding\n    \n    To the cent.\n\n{}", "2".repeat(40), two_files());
+    h.state_mut().dispatch(vec![Event::Agent(AgentEvent::ReviewDiff { id: cut, key: "p-shop".into(), text, truncated: true, problem: None })]);
+    steps(&mut h, 3);
+    assert!(h.query_by_label(missing).is_some());
     // Under the fold: the list scrolls to it.
     let list = widget_rect(&h, "Tous les fichiers (2)").center();
     wheel_at(&mut h, list, -500.0);
     h.get_by_label("Fichier modifié Cargo.toml").click();
     steps(&mut h, 3);
     answer(&mut h, diff_of("Cargo.toml", "+dashmap\n"));
+    assert!(h.query_by_label(missing).is_none(), "a file alone is whole");
     assert!(h.query_by_label("+dashmap").is_some() && h.query_by_label("To the cent.").is_some(), "the message stays");
     assert!(h.query_by_label("+in batches").is_none(), "that file alone");
     h.get_by_label("Retour à la ligne").click();

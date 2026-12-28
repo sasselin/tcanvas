@@ -898,6 +898,9 @@ fn files_list(changes: &Changes, ui: &mut Ui, r: &Review, files: &ReviewFiles, c
     {
         acts.push(Act::WholeCommit);
     }
+    if commit.is_some() && whole && r.diff.as_ref().and_then(|d| d.answer.as_ref()).is_some_and(|a| a.truncated) {
+        note(ui, t().review_commit_truncated);
+    }
     // The only file of a commit is all of it.
     let shown = r.shown_file().or(files.files.first().filter(|_| whole && n == 1)).map(|f| f.path.as_str());
     for f in &files.files {
@@ -1095,7 +1098,7 @@ mod tests {
         r.file = Some("b.rs".into());
         assert_eq!(r.wanted_diff().unwrap().path.as_deref(), Some("b.rs"));
 
-        // One commit: the whole commit until its files come, then one of them.
+        // One commit: the whole commit, until one of its files is picked.
         let sha = "1".repeat(40);
         r.selection = Selection::Commit(sha.clone());
         r.file = None;
@@ -1106,6 +1109,7 @@ mod tests {
         renamed.kind = ChangeKind::Renamed("old.rs".into());
         r.commit_files.as_mut().unwrap().files = Some(ReviewFiles { files: vec![renamed], more: 0, added: 0, removed: 0 });
         assert_eq!(totals(r.shown_files().unwrap()), (1, 0, 0));
+        assert!(r.shown_file().is_none() && r.wanted_diff().is_some_and(|ask| ask.path.is_none()), "still whole once its files are known");
         r.file = Some("new.rs".into());
         assert_eq!(r.wanted_diff(), Some(DiffAsk { scope: ReviewScope::Commit { sha: sha.clone() }, path: Some("new.rs".into()), old_path: Some("old.rs".into()) }));
         // Another commit's files do not count for this one.

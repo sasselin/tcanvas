@@ -339,8 +339,9 @@ the folder every 2 s (`git status` + `git diff HEAD`, untracked files included, 
 locking the index). The **Changes** panel lists uncommitted files, most recent first, with
 `+/−` counts; files touched in the last few seconds are highlighted. Below them, the branch's
 recent commits; click a file to see its diff, or a commit to unfold its message and its files and
-read it whole, one file after the other (**All files**), or one file at a time. Every line has its old and new numbers; a file that is new, deleted, renamed, binary or too large to be
-shown whole says so. **Side by side** puts removed lines in front of those that replace them; it needs
+read it whole, one file after the other (**All files**), or one file at a time. Every line has its
+old and new numbers; a file that is new, deleted, renamed, binary or too large to be shown whole
+says so. **Side by side** puts removed lines in front of those that replace them; it needs
 a panel at least 700 points wide (the list of files gives it room), and comes back by itself when
 the window is wide enough again. With **Follow** (on by default), the
 diff of the latest modified file or commit shows up on its own; clicking a file or a commit
